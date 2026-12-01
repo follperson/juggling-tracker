@@ -1,9 +1,32 @@
 """Three-signal drop detection (spec §4 — no prior art; first-principles design)."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import hand_line_crossings
 from juggletrack.types import Arc, DropEvent, Run
+
+
+@dataclass(frozen=True)
+class DropCandidateDiagnostic:
+    """Opt-in fitted-arc evidence, not a physical drop or catch label.
+
+    A global continuation can belong to another ball, and a low fitted
+    endpoint can be a retained ball. Neither establishes prop contact.
+    """
+
+    run_index: int
+    arc_id: int
+    miss_t: float
+    endpoint_y: float
+    floor_threshold_y: float
+    terminal_vy: float
+    collapse_window_end_t: float
+    run_continuation_ids: tuple[int, ...]
+    global_continuation_ids: tuple[int, ...]
+    signals: tuple[str, ...]
+    emitted: bool
 
 
 def is_floor_bound(arc: Arc, hand_line: float, *, floor_margin: float = FLOOR_MARGIN) -> bool:
@@ -28,11 +51,18 @@ def detect_drops(
     bounce_window: float = 0.6,
     bounce_x_tol: float = 0.10,
     collapse_factor: float = 1.5,
+    diagnostics: list[DropCandidateDiagnostic] | None = None,
 ) -> tuple[list[DropEvent], list[Run]]:
+    """Classify fitted arcs; optionally append evidence without altering decisions.
+
+    ``diagnostics`` includes every floor-bound candidate, even those with
+    too few signals to emit. It appends to the caller's list. Global
+    continuation is diagnostic only: another ball can fly after a true miss.
+    """
     drops: list[DropEvent] = []
     by_id = {a.id: a for a in arcs}
 
-    for run in runs:
+    for run_index, run in enumerate(runs):
         period = run.period_s or 0.5
         run_arcs = [by_id[i] for i in run.arc_ids if i in by_id]
         # Bounce candidates only need to be considered within this run's own
@@ -76,6 +106,28 @@ def detect_drops(
             )
             if not pattern_continued:
                 signals.append("periodicity_collapse")
+
+            if diagnostics is not None:
+                window_end = miss_t + collapse_factor * period
+                diagnostics.append(DropCandidateDiagnostic(
+                    run_index=run_index,
+                    arc_id=cand.id,
+                    miss_t=miss_t,
+                    endpoint_y=cand.y_at(cand.t_end),
+                    floor_threshold_y=hand_line + floor_margin,
+                    terminal_vy=cand.vy_at(cand.t_end),
+                    collapse_window_end_t=window_end,
+                    run_continuation_ids=tuple(
+                        a.id for a in run_arcs
+                        if a.id != cand.id and miss_t < a.t_start <= window_end
+                    ),
+                    global_continuation_ids=tuple(
+                        a.id for a in arcs
+                        if a.id != cand.id and miss_t < a.t_start <= window_end
+                    ),
+                    signals=tuple(signals),
+                    emitted=len(signals) >= 2,
+                ))
 
             if len(signals) >= 2:
                 drops.append(DropEvent(

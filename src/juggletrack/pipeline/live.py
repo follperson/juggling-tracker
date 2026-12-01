@@ -8,6 +8,7 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -20,7 +21,9 @@ from juggletrack.pipeline.draw import (
     draw_hand_line,
     draw_hud,
 )
+from juggletrack.pipeline.drop_timeline import DropTimeline
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState
+from juggletrack.types import Arc, CatchEvent
 
 
 def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list[str]:
@@ -37,12 +40,27 @@ def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list
         )
     else:
         main = (
-            f"runs {state.runs_completed}  catches {state.catches_total}"
+            f"runs {state.runs_completed}  catches {getattr(state, 'primary_catches_total', state.catches_total)}"
             f"  drops {state.drops_total}  fps {fps:.0f}"
         )
+    if hasattr(state, "supplemental_catches_total"):
+        main = "primary " + main
     lines = [main]
+    if hasattr(state, "supplemental_catches_total"):
+        lines.append(f"color cohorts {state.supplemental_cohorts_completed}"
+                     f"  catches {state.supplemental_catches_total}")
+        lines.append(f"attached support withheld {state.attached_support_withheld_catches_total}")
+        lines.append(f"combined catches {state.catches_total}"
+                     f"  primary overlaps {state.suppressed_primary_catches_total}")
+        if state.supplemental_cohort_history:
+            lines.append("color history: " + ", ".join(
+                str(c) for c in state.supplemental_cohort_history))
+    if hasattr(state, "color_enrollment_status"):
+        lines.append(f"color enrollment {state.color_enrollment_status}"
+                     f"  prefix {state.color_calibration_until:g}s")
     if run_history:
-        lines.append("history: " + ", ".join(str(c) for c in run_history[-5:]))
+        label = "primary history: " if hasattr(state, "supplemental_catches_total") else "history: "
+        lines.append(label + ", ".join(str(c) for c in run_history[-5:]))
     return lines
 
 
@@ -58,6 +76,15 @@ def run_live(
     display: bool = True,
     max_frames: int | None = None,
     on_state: Callable[[RealtimeState, np.ndarray], None] | None = None,
+    drop_timeline: DropTimeline | None = None,
+    catch_events: list[dict] | None = None,
+    recovery_profiles: list | None = None,
+    recovery_after: float = 0.,
+    learn_colors_for: float | None = None,
+    color_enrollment: dict | None = None,
+    calibration_detector: BallDetector | None = None,
+    color_support_evidence: dict | None = None,
+    color_preview=None,
 ) -> tuple[RealtimeState, float]:
     """Run the realtime engine over a webcam (``source: int``) or file
     (``source: str``) until the stream ends, ``max_frames`` is reached,
@@ -70,6 +97,17 @@ def run_live(
     frame-to-frame intervals can carry residual cap-open/backend-init
     latency and would otherwise drag a from-the-start mean down.
     """
+    if learn_colors_for is not None and (recovery_profiles or recovery_after):
+        raise ValueError("learn_colors_for cannot be combined with explicit color profiles or activation")
+    if color_preview is not None and not recovery_profiles and learn_colors_for is None:
+        raise ValueError("color previews require enrolled profiles or streaming enrollment")
+    if calibration_detector is not None and learn_colors_for is None:
+        raise ValueError("calibration_detector requires learn_colors_for")
+    learner = None
+    if learn_colors_for is not None:
+        from juggletrack.pipeline.live_enrollment import StreamingColorEnrollment
+
+        learner = StreamingColorEnrollment(learn_colors_for, config or RealtimeConfig())
     cap = cv2.VideoCapture(source)
     if not cap.isOpened():
         raise SourceOpenError(f"could not open source: {source!r}")
@@ -80,7 +118,21 @@ def run_live(
     # short-read warning in `finally` below).
     expected_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) if is_file else 0
 
+    if drop_timeline is not None:
+        drop_timeline.report.update(
+            file_fps_metadata=fps_meta if is_file else None,
+            expected_file_frames=expected_frames if is_file else None,
+        )
     analyzer = RealtimeAnalyzer(config)
+    color = None
+    if recovery_profiles:
+        from juggletrack.pipeline.live_color import LiveColorRecovery
+
+        color = LiveColorRecovery(recovery_profiles, analyzer.cfg, after=recovery_after)
+    catch_source = "primary"
+    if drop_timeline is not None and drop_timeline.provisional:
+        analyzer.capture_drop_candidates = True
+    calibration_detector_calls = 0
     idx = 0
     t_wall0: float | None = None
     frame_ts: list[float] = []
@@ -89,6 +141,51 @@ def run_live(
     prev_runs_completed = 0
     prev_catches_current_run = 0
     stream_ended = False
+    stop_reason = "source_end"
+    last_frame_idx: int | None = None
+    clock_mode = "file_pts" if is_file else "webcam_relative_monotonic"
+    last_feed_t = 0.0
+    phase = "feed"
+    if catch_events is not None:
+        # POS_MSEC can be rebased to zero even when the file's native PTS
+        # starts elsewhere. Keep the engine clock intact and bind recordings
+        # separately to exact decoded-frame PTS. Probing is optional: cameras,
+        # streams and systems without ffprobe must still run the live loop.
+        native_pts = None
+        if is_file and Path(source).is_file():
+            from juggletrack.data.review import _source_frame_pts
+
+            try:
+                native_pts = _source_frame_pts(Path(source))
+            except (OSError, ValueError):
+                pass
+
+        def record_catch(event: CatchEvent, arc: Arc, hand_line: float) -> None:
+            source_pts = (native_pts[last_frame_idx]
+                          if native_pts is not None and last_frame_idx is not None
+                          and last_frame_idx < len(native_pts) else None)
+            catch_events.append(dict(
+                estimated_event_t=event.t, x=event.x, hand_line_y=hand_line, fit=arc.model_dump(),
+                **({"evidence_source": catch_source} if color is not None or learner is not None else {}),
+                frame_idx=last_frame_idx, state_t=last_feed_t, phase=phase, clock_mode=clock_mode,
+                source_pts_s=source_pts,
+                source_pts_mode=('ffprobe_native_frame_pts' if source_pts is not None
+                                 else 'unavailable_unverified'),
+                backend_pts_s=(last_feed_t + first_msec / 1000.0)
+                if is_file and pts_ok and last_frame_idx is not None else None,
+            ))
+
+        analyzer.on_catch_confirmed = record_catch
+    if color is not None or learner is not None:
+        def primary_catch(event: CatchEvent, arc: Arc, hand_line: float) -> None:
+            accepted = (learner.primary_confirmation(event, arc) if learner is not None
+                        else color.primary_confirmation(event, arc))
+            if accepted and color_preview is not None:
+                color_preview.confirm(event, arc, last_feed_t, last_frame_idx, "primary", phase=phase)
+            if accepted and catch_events is not None:
+                record_catch(event, arc, hand_line)
+
+        analyzer.on_catch_confirmed = primary_catch
     # File-source PTS health rule -- same algorithm as VideoReader.frames()
     # (video/reader.py): trust CAP_PROP_POS_MSEC until a frame with idx>0
     # reports a non-monotonic or zero value (a common "unsupported"
@@ -113,6 +210,7 @@ def run_live(
     try:
         while True:
             if max_frames is not None and idx >= max_frames:
+                stop_reason = "max_frames"
                 break
             ok, frame = cap.read()
             if not ok:
@@ -155,7 +253,42 @@ def run_live(
                 t = now_wall - t_wall0
 
             dets = detector.detect(frame, idx, t)
+            last_frame_idx = idx
+            last_feed_t = t
+            clock_mode = (
+                ("file_pts" if pts_ok else "file_fps_fallback_rebased")
+                if is_file else "webcam_relative_monotonic"
+            )
+            if learner is not None:
+                # A separate detector supplies prefix appearance seeds only.
+                # Primary events and post-prefix tracking keep their original stream.
+                calibration_dets = (calibration_detector.detect(frame, idx, t)
+                                    if calibration_detector is not None and t <= learner.before
+                                    else dets)
+                if calibration_detector is not None and t <= learner.before:
+                    calibration_detector_calls += 1
+                learner.observe(frame, idx, t, calibration_dets, primary_detections=dets)
+                color = learner.recovery
+            if color_preview is not None and color is not None:
+                color.preview = color_preview
             state = analyzer.feed(dets, t)
+            if color is not None:
+                catch_source = "registered_color_cohort"
+                for event, arc, hand in color.feed(frame, idx, t, dets):
+                    if catch_events is not None:
+                        record_catch(event, arc, hand)
+                catch_source = "primary"
+                state = color.snapshot(state)
+            if learner is not None:
+                state = learner.snapshot(state)
+            if drop_timeline is not None:
+                drop_timeline.observe(
+                    analyzer.confirmed_drop_times, state, frame_idx=idx,
+                    clock_mode=clock_mode, phase="feed",
+                    candidate_snapshot=(analyzer.drop_candidate_snapshot
+                                        if drop_timeline.provisional else None),
+                    source_pts_s=(t + first_msec / 1000.0) if is_file and pts_ok else None,
+                )
 
             # Track completed-run catch counts for the HUD's run-history
             # line. RealtimeState only exposes the CURRENT run's catch
@@ -189,7 +322,10 @@ def run_live(
                     fps_ema = inst_fps if fps_ema == 0.0 else 0.2 * inst_fps + 0.8 * fps_ema
             frame_ts.append(now_wall)
 
-            for i, line in enumerate(_hud_lines(state, run_history, fps_ema)):
+            hud = _hud_lines(state, run_history, fps_ema)
+            if color_preview is not None:
+                hud.append(f"Tentative color catches: {color_preview.pending}")
+            for i, line in enumerate(hud):
                 draw_hud(frame, line, y=24 + 24 * i)
 
             if on_state is not None:
@@ -212,10 +348,11 @@ def run_live(
                     display = False
                     quit_pressed = False
                 if quit_pressed:
+                    stop_reason = "quit_key"
                     break
             idx += 1
     except KeyboardInterrupt:
-        pass
+        stop_reason = "keyboard_interrupt"
     finally:
         cap.release()
         if display:
@@ -244,4 +381,34 @@ def run_live(
         mean_fps = (len(frame_ts) - 1) / (frame_ts[-1] - frame_ts[0])
     else:
         mean_fps = 0.0
-    return analyzer.finalize(), mean_fps
+    phase = "finalize"
+    final = analyzer.finalize()
+    if color is not None:
+        catch_source = "registered_color_cohort"
+        for event, arc, hand in color.finalize(last_feed_t):
+            if catch_events is not None:
+                record_catch(event, arc, hand)
+        catch_source = "primary"
+        final = color.snapshot(final)
+        if color_support_evidence is not None:
+            color_support_evidence.update(color.support.report())
+    if learner is not None:
+        learner.finalize(last_feed_t)
+        final = learner.snapshot(final)
+        if color_enrollment is not None:
+            color_enrollment.update(learner.receipt)
+            color_enrollment["primary_detector_calls"] = len(frame_ts)
+            color_enrollment["separate_calibration_detector_calls"] = calibration_detector_calls
+    if drop_timeline is not None:
+        drop_timeline.observe(
+            analyzer.confirmed_drop_times, final, frame_idx=last_frame_idx,
+            clock_mode=clock_mode, phase="finalize",
+            candidate_snapshot=(analyzer.drop_candidate_snapshot
+                                if drop_timeline.provisional else None),
+            source_pts_s=(final.t + first_msec / 1000.0)
+            if is_file and pts_ok and last_frame_idx is not None else None,
+        )
+        if is_file and stream_ended and expected_frames > 0 and idx < 0.9 * expected_frames:
+            stop_reason = "short_read"
+        drop_timeline.finish(final, stop_reason=stop_reason, frames_processed=len(frame_ts))
+    return final, mean_fps

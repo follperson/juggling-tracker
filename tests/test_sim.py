@@ -119,3 +119,31 @@ def test_include_held_emits_stationary_hand_detections():
                 for hx, hy in hand_positions
             ), f"extra held detection at ({x}, {y}) on frame {f_idx} is not a hand position"
     assert checked_any, "expected at least one held-only detection to verify"
+
+
+def test_drop_with_continued_throws_preserves_prop_and_hand_identities():
+    regular = simulate_cascade(n_throws=24, fps=30, drop_at_throw=6, include_held=True)
+    continued = simulate_cascade(n_throws=24, fps=30, drop_at_throw=6, include_held=True,
+                                 continue_after_drop=True)
+    assert regular.drop_t == continued.drop_t
+    assert regular.run_end == continued.run_end == continued.missed_catch_t
+    p = continued.params
+    expected = [.5 + i*p.period_s for i in range(24) if i <= 6 or i % 3 != 0]
+    assert continued.throw_times == expected
+    assert len(continued.catch_times) == len(expected) - 1
+    # Stable appearance identity even after the first skipped beat.
+    for beat in (10, 11, 13, 14, 16, 17):
+        launch = .5 + beat*p.period_s
+        t = launch + .3*p.flight_s
+        frame = round(t*30)
+        dt = frame/30-launch
+        source_hand, dest_hand = p.hand_x(beat%2), p.hand_x(1-beat%2)
+        positions = [d for d, ball in zip(continued.detections, continued.ball_ids)
+                     if d.frame_idx == frame and ball == beat%3+1]
+        assert len(positions) == 1
+        assert positions[0].x == pytest.approx(source_hand + (dest_hand-source_hand)*dt/p.flight_s)
+        assert positions[0].y == pytest.approx(p.hand_y - p.v0*dt + p.g*dt*dt/2)
+    resting = [d.y for d, ball in zip(continued.detections, continued.ball_ids)
+               if ball == 1 and d.t > continued.drop_t + 2]
+    assert resting and all(y == p.floor_y for y in resting)
+    assert max(d.t for d in continued.detections) >= continued.catch_times[-1]

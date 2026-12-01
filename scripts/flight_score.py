@@ -43,7 +43,7 @@ from juggletrack.eval.flight_reference import (
     score_arcs,
     score_catches,
 )
-from juggletrack.events.catches import derive_events
+from juggletrack.events.catches import landing_catches, reported_catches
 from juggletrack.pipeline.offline import load_detections_jsonl
 from juggletrack.types import Arc, CatchEvent, SessionResult
 from juggletrack.video.reader import VideoReader
@@ -67,16 +67,7 @@ def _overwrites_input(out: Path, inputs: list[Path]) -> bool:
 
 def _counted_catches(result: SessionResult) -> list[CatchEvent]:
     """The catch events behind the pipeline's count: those on arcs of a kept run."""
-    in_a_run = {arc_id for run in result.runs for arc_id in run.arc_ids}
-    _, catches = derive_events(result.arcs, result.hand_line_y)
-    counted = [c for c in catches if c.arc_id in in_a_run]
-    if len(counted) != sum(run.catches for run in result.runs):
-        raise RuntimeError(
-            f"rebuilt {len(counted)} catch events but the runs count "
-            f"{sum(run.catches for run in result.runs)}; this script no longer "
-            "matches how analyze_detections counts catches"
-        )
-    return counted
+    return landing_catches(result)
 
 
 def _seeded_faults(catches: list[CatchEvent]) -> dict[str, list[CatchEvent]]:
@@ -138,8 +129,14 @@ def main() -> int:
     parser.add_argument("--video-dir", default="data/raw/meschke/videos")
     parser.add_argument("--only", action="append", default=[],
                         help="keep clips whose name contains this substring (repeatable)")
+    parser.add_argument("--clock", choices=("crossing", "reported"), default="crossing",
+                        help="Compare geometric landings (default) or reported contact times to the trajectory labels")
     parser.add_argument("--controls", action="store_true",
                         help="also score three seeded faults per clip")
+    parser.add_argument("--recover-stable-apexes", action=argparse.BooleanOptionalAction,
+                        default=AnalyzeConfig().recover_stable_apexes)
+    parser.add_argument("--recover-regular-cascades", action=argparse.BooleanOptionalAction,
+                        default=AnalyzeConfig().recover_regular_cascades)
     args = parser.parse_args()
 
     root, out = Path(args.root), Path(args.out)
@@ -160,7 +157,8 @@ def main() -> int:
         print(f"no clip with detections under {root} and Meschke labels", file=sys.stderr)
         return 2
 
-    config = AnalyzeConfig()
+    config = AnalyzeConfig(recover_stable_apexes=args.recover_stable_apexes,
+                           recover_regular_cascades=args.recover_regular_cascades)
     report: dict = {
         "meta": {
             "package": str(Path(juggletrack.__file__).parent),
@@ -174,6 +172,7 @@ def main() -> int:
             "csv_dir": str(Path(args.csv_dir).resolve()),
             "video_dir": str(Path(args.video_dir).resolve()),
             "analyze_config": config.model_dump(mode="json"),
+            "clock": args.clock,
         },
         "clips": {},
     }
@@ -195,7 +194,7 @@ def main() -> int:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", np.exceptions.RankWarning)
             result = analyze_detections(dets, config)
-        catches = _counted_catches(result)
+        catches = _counted_catches(result) if args.clock == "crossing" else reported_catches(result)
 
         row = {
             "detections_sha256": _sha256(saved[clip]),

@@ -1,6 +1,7 @@
 """Shared test utilities: synthetic videos and analytic per-ball juggling tracks."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -8,6 +9,11 @@ import cv2
 import numpy as np
 
 from juggletrack.types import Detection
+
+
+def cli_words(output: str) -> str:
+    """Normalize Rich CLI colors, box borders, and line wrapping for assertions."""
+    return " ".join(re.sub(r"\x1b\[[0-9;]*m", "", output).replace("│", " ").split())
 
 
 def write_test_video(

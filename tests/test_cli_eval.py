@@ -1,19 +1,13 @@
 import json
-import re
 
 import pytest
 from typer.testing import CliRunner
 
 from juggletrack.cli import app
 from juggletrack.types import Run, SessionResult
+from tests.helpers import cli_words
 
 runner = CliRunner()
-
-
-def words(output: str) -> str:
-    """Typer's output as plain words. It colours help and errors when
-    GITHUB_ACTIONS is set, boxes them, and wraps long paths."""
-    return " ".join(re.sub(r"\x1b\[[0-9;]*m", "", output).replace("│", " ").split())
 
 
 @pytest.fixture()
@@ -42,7 +36,7 @@ def test_eval_refuses_to_overwrite_an_input(inputs, which):
     before = [p.read_bytes() for p in inputs]
     result = runner.invoke(app, ["eval", *map(str, inputs), "--out", str(inputs[which])])
     assert result.exit_code == 2
-    assert "must not overwrite an input" in words(result.output)
+    assert "must not overwrite an input" in cli_words(result.output)
     assert [p.read_bytes() for p in inputs] == before
 
 
@@ -66,7 +60,7 @@ def test_eval_rejects_analysis_without_schema_version(inputs, document):
     analysis.write_text(json.dumps(document))
     result = runner.invoke(app, ["eval", str(analysis), str(labels)])
     assert result.exit_code == 2
-    assert "schema_version" in words(result.output)
+    assert "schema_version" in cli_words(result.output)
     assert "runs:" not in result.output
 
 
@@ -79,7 +73,7 @@ def test_eval_rejects_versioned_json_that_is_not_an_analysis(inputs, document):
     analysis.write_text(json.dumps(document))
     result = runner.invoke(app, ["eval", str(analysis), str(labels)])
     assert result.exit_code == 2, result.output
-    assert "has no runs, arcs key" in words(result.output)
+    assert "has no runs, arcs key" in cli_words(result.output)
     assert "predicted" not in result.output
 
 
@@ -89,9 +83,66 @@ def test_eval_rejects_analysis_that_is_not_an_object(inputs, text):
     analysis.write_text(text)
     result = runner.invoke(app, ["eval", str(analysis), str(labels)])
     assert result.exit_code == 2, result.output
-    assert "has no schema_version, runs, arcs key" in words(result.output)
+    assert "has no schema_version, runs, arcs key" in cli_words(result.output)
 
 
 def test_eval_has_a_help_summary():
     result = runner.invoke(app, ["--help"])
-    assert "Score a saved analysis.json" in words(result.output)
+    assert "Score a saved analysis.json" in cli_words(result.output)
+
+
+def test_eval_includes_both_contact_reports_with_exhaustive_windows(tmp_path):
+    from juggletrack.types import Arc, TimedCatch
+    analysis, labels, report = [tmp_path / f"{name}.json" for name in ("analysis", "labels", "report")]
+    session = SessionResult(
+        arcs=[Arc(id=0, t_start=0, t_end=2, ay=1, by=-2, cy=.65,
+                  bx=0, cx=.5, n_points=20, rmse=0)], hand_line_y=.65,
+        runs=[Run(start_t=0, end_t=2, catches=1, throws=1, arc_ids=[0])],
+        catches=[TimedCatch(t=2.3, crossing_t=2, crossing_x=.5, x=.5, arc_id=0,
+                            timing_source="ball_motion")],
+    )
+    analysis.write_text(session.model_dump_json())
+    labels.write_text(json.dumps({"video": "v", "catch_windows": [
+        {"start_t": 1, "end_t": 3, "catches": [{"earliest_t": 2, "latest_t": 2.1}]}]}))
+    result = runner.invoke(app, ["eval", str(analysis), str(labels), "--out", str(report),
+                                 "--catch-diagnostic-tolerance", "0.25"])
+    assert result.exit_code == 0, result.output
+    document = json.loads(report.read_text())
+    assert document["catch_timing"]["tp"] == 0
+    assert document["catch_clock_comparison"]["associated_pairs"] == 1
+    assert document["catch_clock_comparison"]["clocks"]["reported"]["inside_bracket"] == 0
+    assert document["catch_clock_comparison"]["clocks"]["reported"]["within_diagnostic_tolerance"] == 1
+
+
+def test_eval_invalid_contact_analysis_preserves_existing_output(tmp_path):
+    analysis, labels, report = [tmp_path / f"{name}.json" for name in ("analysis", "labels", "report")]
+    analysis.write_text(SessionResult(runs=[Run(start_t=0, end_t=2, catches=1, throws=1)]).model_dump_json())
+    labels.write_text(json.dumps({"video": "v", "catch_windows": []}))
+    report.write_text("preserve me")
+    result = runner.invoke(app, ["eval", str(analysis), str(labels), "--out", str(report)])
+    assert result.exit_code == 2, result.output
+    assert report.read_text() == "preserve me"
+
+
+def test_contact_only_review_does_not_label_an_unreviewed_drop_negative(tmp_path):
+    from juggletrack.types import DropEvent
+    analysis, labels, report = [tmp_path / f"{name}.json" for name in ("analysis", "labels", "report")]
+    analysis.write_text(SessionResult(
+        drops=[DropEvent(t=20, x=.5, arc_id=None)],
+    ).model_dump_json())
+    contact = {"video": "v", "catch_windows": [{"start_t": 1, "end_t": 2, "catches": []}]}
+    labels.write_text(json.dumps(contact))
+    result = runner.invoke(app, ["eval", str(analysis), str(labels), "--out", str(report)])
+    assert result.exit_code == 0, result.output
+    document = json.loads(report.read_text())
+    assert document["evaluation_scope"] == "contact_only"
+    assert "drop_fp" not in document and "n_pred_runs" not in document
+    assert "drops:" not in result.output and "runs:" not in result.output
+    assert document["catch_clock_comparison"]["extra_reports"] == 0
+    # Explicit [] preserves full-video negative labeling and its legacy metrics.
+    contact.update(runs=[], drops=[])
+    labels.write_text(json.dumps(contact))
+    result = runner.invoke(app, ["eval", str(analysis), str(labels), "--out", str(report)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(report.read_text())["drop_fp"] == 1
+    assert "drops:" in result.output

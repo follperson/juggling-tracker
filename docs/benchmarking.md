@@ -104,6 +104,67 @@ clock. It cannot establish ball identity or measure live display latency.
 The summary pools precision and recall over the reviewed windows. Use the
 ordinary run and drop labels for the whole-recording scores above.
 
+The offline benchmark and the video overlay read the same `catches[].t` from
+`analysis.json`. Each row retains the counted `arc_id` and original
+`crossing_t` and `crossing_x`. A `ball_motion` row gives the nearest observed
+source `frame_idx` and `x`, and a `motion_interval_s` around the fitted
+change in descent. A hand can receive a ball and move with it before that
+change becomes visible. The interval describes support for the change in
+ball motion. A `hand_line` row uses the original projection. Older files and
+analyses run with `--no-estimate-contact-times` use the geometric clock when
+the table is absent or null.
+
+Use the same labels to measure contact timing on a saved analysis.
+
+```bash
+uv run juggletrack eval analysis.json labels.json --out contact-report.json \
+  --catch-association-tolerance 0.14 --catch-diagnostic-tolerance 0.04
+```
+
+For a contact-only review, supply `catch_windows` and omit both `runs` and
+`drops`. The result has `evaluation_scope: contact_only` and reports only
+contact metrics. Explicit run or drop labels select the existing whole-video
+evaluation. An explicit empty list declares that category empty throughout the
+video. Within a catch window, an empty `catches` list declares that interval a
+reviewed negative. Leave ambiguous intervals out of coverage.
+
+Two measurements answer different questions.
+
+- **Did the replay show a catch during first contact?** `catch_timing`
+  matches reported times directly to reviewed brackets and counts strict
+  matches, extra reports and missed references inside the reviewed windows.
+- **Did a change in the reported time bring the same event closer to contact?**
+  `catch_clock_comparison` pairs events to brackets once using their fitted
+  landing times (`crossing_t`). For each pair it reports the signed distance of
+  both the landing time and the replay time from the bracket. Negative values
+  are early, positive values are late and zero falls inside the bracket.
+  The diagnostic tolerance adds a second timing measure for the same pairs.
+
+Choose both tolerances before comparing runs. Within each window, the
+association tolerance sets the maximum distance from a landing time to a
+bracket. The scorer pairs as many events as possible in time order, then
+minimizes their summed distances. It keeps simultaneous contacts distinct,
+using bracket midpoint, bounds and input index to order references, and
+landing time and arc ID to order reports. Each overlapping set of admissible
+time intervals is solved independently. Equal-cost paths within a set prefer
+a match, then skipping a report, then skipping a reference. The report lists
+unpaired events and missed references separately.
+
+Review windows include the start and exclude the end. Each reference bracket
+must fit entirely inside its window. Both timestamps carry their window index,
+so a change in time can be followed across a boundary. The fixed comparison
+uses the landing time for coverage and lists anchors outside coverage under
+`outside_reviewed_windows`. The strict score uses the reported time for
+coverage. Inspect source frames to decide whether two reports describe the
+same ball or whether an unpaired report represents a false catch.
+
+For the separate labeled-trajectory check, `scripts/flight_score.py --clock
+reported` scores the actual replay timestamps against the flight references.
+The default `--clock crossing` reproduces the earlier geometric comparison.
+Pair by counted arc and labeled flight across both runs. For first-contact
+accuracy use the original source-frame brackets and report the number of
+visible receptions that had no corresponding counted event.
+
 Scoring uses four constants from `src/juggletrack/eval/metrics.py`, and
 `juggletrack eval` applies the same rules. A predicted run and a labeled run can
 match only when their temporal IoU is above `RUN_MATCH_MIN_IOU` (0.1). Runs pair
@@ -295,6 +356,17 @@ Limits:
 - The check scores offline analysis only. It needs per-ball labels, which only
   the Meschke clips have.
 
+## Within-flight detection continuity
+
+See [the continuity diagnostic](tracking-continuity.md) for per-flight visible-center
+recall, consecutive detection gaps, label-gap handling and recorded controls.
+
+## Offline track identities
+
+See [the opt-in ID exporter and diagnostic](offline-track-ids.md) for per-ball
+identity changes, coverage, fragmentation and the explicit dead-gap policy.
+These IDs are independent of the catch counter.
+
 ## Detector center benchmark
 
 For Meschke footage with saved detections, run:
@@ -365,7 +437,7 @@ The test builds its own synthetic recording and exercises the command. For a rea
 
 The command checks the source file digest, displayed dimensions and reviewed timestamps against the decoder, including frames containing zero predictions. Detections on a reviewed frame must match its timestamp within one millisecond. It records hashes of the source, labels, detections and scoring implementation. A saved file without an inference manifest still lacks proof of which source and weights generated it.
 
-Matching first maximizes the number of definite ball matches within the radius, then minimizes their total distance. A remaining prediction can match an ambiguous center once and be excluded from judged counts. Both definite airborne and held centers contribute to generic ball precision and recall. The separate airborne recall answers how often the detector located an airborne ball. It does not measure whether the detector can classify flight state. Missing denominators appear as `null`. Each reviewed frame includes counts for inspecting errors back on the recording. [Experiment and decision](research-plan.md#first-controlled-experiment)
+Matching first maximizes the number of definite ball matches within the radius, then minimizes their total distance. A remaining prediction can match an ambiguous center once and be excluded from judged counts. Both definite airborne and held centers contribute to generic ball precision and recall. The separate airborne recall answers how often the detector located an airborne ball. It does not measure whether the detector can classify flight state. Missing denominators appear as `null`. Each reviewed frame includes counts for inspecting errors back on the recording. [Experiment and decision](research-plan.md#experiments-and-decisions)
 
 ## Detector improvement sequence
 
@@ -407,3 +479,44 @@ annotated data and controlled testing. See their
 [inference settings](https://docs.ultralytics.com/modes/predict/) for the
 current `imgsz`, `conf`, and `iou` controls. No detector improvement is claimed
 until the above comparisons are measured.
+
+### Review individual live catch confirmations
+
+`juggletrack live practice.mp4 --catch-events --no-display --out practice-live`
+adds a `catch_events` section to `practice-live/live_session.json`. To replay
+recorded detections, add `--detections PATH/TO/detections.jsonl`. Each row
+contains the fitted catch time and horizontal position, the local flight fit,
+the estimated hand height, and the frame and source time when the live counter
+accepted it. An event with phase `finalize` entered the final total when the
+session closed. Local arc IDs can recur across analysis windows. The rows
+record engine decisions, and a source frame is needed to establish retention.
+
+For a file, `state_t` measures the backend's session time from the first frame.
+`clock_mode` records whether playback fell back to frame rate. A separate
+probe supplies the original media timestamp in `source_pts_s` when available.
+The report records the source hash for a local file and the digest of the
+detections actually loaded on a replay. [Inspect a confirmation on the original frames](live-catch-review.md)
+
+Add `--catch-matching persistent` to try experimental live catch counting.
+It compares the shape and position of flights across windows. Once six
+confirmed catches have established a regular alternating rhythm, a catch seen
+on two analysis frames may survive until the normal confirmation delay,
+provided its fitted flight, arrival time and landing side agree with the next
+beat. If later observations extend the same flight below the hand, the
+engine can discard that pending catch. A pause or change of rhythm interrupts
+recovery. The original
+time-based matching remains the default.
+
+## Compare frame rates on the same recording
+
+Use a lossless frame subset to test how a lower sampling rate affects a counter. These two commands retain the even and odd source frames in separate recordings.
+
+```sh
+uv run python -m juggletrack.data.sample_video practice.mp4 --stride 2 --phase 0 --out private/even
+uv run python -m juggletrack.data.sample_video practice.mp4 --stride 2 --phase 1 --out private/odd
+uv run juggletrack live private/odd/video.mp4 --catch-events --no-display --out private/odd-result
+```
+
+Each output directory must be new. The sampler uses FFmpeg and FFprobe, keeps the first video stream and verifies the displayed pixels of every retained frame through the project's decoder. It checks each timestamp against the source to within one microsecond, including variable-rate phone footage. Lossless output can be considerably larger than the source. Input formats the encoder changes are rejected if the decoded verification fails.
+
+Use `frames.json` to map each sample index to its original frame and native timestamp. Add `source_session_offset_s` to sample-relative event times before comparing them with labels on the source clock. The two subsets share the same performance and test sensitivity to which images the camera retained. Recordings actually captured at a lower rate can also differ in exposure and motion blur.

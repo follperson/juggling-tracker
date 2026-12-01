@@ -1,0 +1,245 @@
+"""Recognize regular alternating throw geometry in a front-facing recorded run."""
+from __future__ import annotations
+
+from math import ceil, floor
+from typing import Literal
+
+import numpy as np
+from pydantic import BaseModel, Field
+
+from juggletrack.events.catches import hand_line_crossings
+from juggletrack.types import Arc, Run, SessionResult, run_hand_line
+
+
+class PatternFlight(BaseModel):
+    arc_id: int
+    launch_t: float
+    landing_t: float
+    launch_x: float
+    landing_x: float
+    geometry: Literal["crossing", "same-side", "unresolved", "not-assessed"] = "not-assessed"
+
+
+class RunPattern(BaseModel):
+    run_number: int
+    start_t: float
+    end_t: float
+    family: Literal["cascade-like", "asynchronous fountain-like", "alternating landings",
+                    "undetermined"] = "undetermined"
+    reason: str = ""
+    run_arcs: int
+    usable_flights: int
+    crossing: int = 0
+    same_side: int = 0
+    beat_s: float | None = None
+    hand_line_y: float | None = None
+    midpoint_x: float | None = None
+    side_margin_x: float | None = None
+    adjacent_pairs: int = 0
+    regular_launch_pairs: int = 0
+    alternating_landing_pairs: int = 0
+    overlapping_pairs: int = 0
+    duration_ratio: float | None = None
+    flights: list[PatternFlight] = Field(default_factory=list)
+
+
+class PatternPair(BaseModel):
+    """Evidence between successive usable fitted flights, not detected transitions."""
+
+    first_arc_id: int
+    second_arc_id: int
+    first_launch_t: float
+    second_launch_t: float
+    first_landing_t: float
+    second_landing_t: float
+    launch_gap_s: float
+    launch_rhythm: Literal["regular", "irregular", "unknown"]
+    landing_order: Literal["in-order", "out-of-order", "unknown"]
+    landing_sides: Literal["alternating", "same-side", "unknown"]
+    overlap: Literal["overlapping", "not-overlapping"]
+
+
+class RunPatternTimeline(RunPattern):
+    pairs: list[PatternPair] = Field(default_factory=list)
+    excluded_arc_ids: list[int] = Field(default_factory=list)
+
+
+class BallCountEvidence(BaseModel):
+    """Conditional steady-pattern arithmetic; never observed object identity."""
+
+    median_flight_s: float | None = None
+    flight_to_beat: float | None = None
+    ratio_variability_interval: tuple[float, float] | None = None
+    dwell_beats: tuple[float, float] = (0.0, 2.0)
+    candidates: list[int] | None = None
+    reason: str
+    qualification: str = (
+        "Conditional on steady single-height throws, one release per observed beat, "
+        "no missed releases, and dwell within two beats. Times are fitted hand-line "
+        "crossings, not observed contacts. The variability interval is not a confidence "
+        "interval and excludes unknown fit/hand-line error. Candidates are not verified ball counts."
+    )
+
+
+class RunPatternBallCount(RunPattern):
+    ball_count: BallCountEvidence
+
+
+class RunPatternTimelineBallCount(RunPatternTimeline):
+    ball_count: BallCountEvidence
+
+
+def _ball_count(result: RunPattern) -> BallCountEvidence:
+    evidence = BallCountEvidence(reason="No positive whole-run beat is available.")
+    if result.beat_s is None or result.beat_s <= 0 or not result.flights:
+        return evidence
+    durations = np.array([f.landing_t - f.launch_t for f in result.flights])
+    gaps = np.diff([f.launch_t for f in result.flights])
+    evidence.median_flight_s = float(np.median(durations))
+    evidence.flight_to_beat = evidence.median_flight_s / result.beat_s
+    gap_low, gap_high = np.quantile(gaps, [0.1, 0.9])
+    if gap_low <= 0:
+        evidence.reason = "Launch gaps do not establish a positive alternating clock."
+        return evidence
+    duration_low, duration_high = np.quantile(durations, [0.1, 0.9])
+    low, high = float(duration_low / gap_high), float(duration_high / gap_low)
+    evidence.ratio_variability_interval = (low, high)
+    if result.family not in ("cascade-like", "asynchronous fountain-like"):
+        evidence.reason = "A named steady alternating single-height family was not established."
+    elif result.usable_flights != result.run_arcs:
+        evidence.reason = "Some run arcs lack usable launch/landing evidence."
+    elif any(count != result.adjacent_pairs for count in (
+        result.regular_launch_pairs, result.alternating_landing_pairs, result.overlapping_pairs
+    )):
+        evidence.reason = "Some adjacent flights fail the regular, alternating, in-order overlap checks."
+    else:
+        parity = 1 if result.family == "cascade-like" else 0
+        evidence.candidates = [n for n in range(max(1, ceil(low)), floor(high + 2) + 1)
+                               if n % 2 == parity]
+        evidence.reason = ("Conditional integers from flight/beat + dwell/beat and geometry parity."
+                           if evidence.candidates else
+                           "No integer of the family parity fits the dwell/variability envelope.")
+    return evidence
+
+
+def _timeline(result: RunPattern, run: Run) -> RunPatternTimeline:
+    report = RunPatternTimeline(**result.model_dump())
+    report.excluded_arc_ids = sorted(set(run.arc_ids) - {f.arc_id for f in result.flights})
+    for first, second in zip(result.flights, result.flights[1:]):
+        gap = second.launch_t - first.launch_t
+        rhythm = "unknown"
+        if result.beat_s is not None:
+            rhythm = "regular" if 0.65 * result.beat_s <= gap <= 1.35 * result.beat_s else "irregular"
+        sides, order = "unknown", "unknown"
+        if result.midpoint_x is not None:
+            order = "in-order" if second.landing_t > first.landing_t else "out-of-order"
+            left = first.landing_x - result.midpoint_x
+            right = second.landing_x - result.midpoint_x
+            if abs(left) > result.side_margin_x and abs(right) > result.side_margin_x:
+                sides = "alternating" if left * right < 0 else "same-side"
+        report.pairs.append(PatternPair(
+            first_arc_id=first.arc_id, second_arc_id=second.arc_id,
+            first_launch_t=first.launch_t, second_launch_t=second.launch_t,
+            first_landing_t=first.landing_t, second_landing_t=second.landing_t,
+            launch_gap_s=gap, launch_rhythm=rhythm, landing_order=order,
+            landing_sides=sides,
+            overlap="overlapping" if first.landing_t > second.launch_t else "not-overlapping"))
+    return report
+
+
+def _flight(arc: Arc, run: Run, hand_y: float):
+    # Both hand-line positions may need a little extrapolation, but an
+    # apex-only fragment cannot tell us where the throw started or landed.
+    if arc.ay <= 0 or hand_y - arc.apex_y() < 0.02:
+        return None
+    launch, land = hand_line_crossings(arc, hand_y)
+    duration = land - launch
+    if not (max(0.0, run.start_t) - 1e-8 <= launch < land <= run.end_t + 1e-8):
+        return None
+    if not arc.t_start <= arc.apex_t() <= arc.t_end:
+        return None
+    if arc.t_start > launch + 0.25 * duration or arc.t_end < land - 0.25 * duration:
+        return None
+    start_x, end_x = arc.x_at(launch), arc.x_at(land)
+    if not (0 <= start_x <= 1 and 0 <= end_x <= 1):
+        return None
+    return launch, duration, start_x, end_x, arc.rmse
+
+
+def _run_pattern(number: int, run: Run, arcs: dict[int, Arc], hand_y: float) -> RunPattern:
+    ids = set(run.arc_ids)
+    flights = sorted(
+        (*flight, i) for i in ids if i in arcs and (flight := _flight(arcs[i], run, hand_y))
+    )
+    result = RunPattern(run_number=number, start_t=run.start_t, end_t=run.end_t,
+                        run_arcs=len(ids), usable_flights=len(flights), hand_line_y=hand_y,
+                        flights=[PatternFlight(arc_id=f[5], launch_t=f[0], landing_t=f[0] + f[1],
+                                               launch_x=f[2], landing_x=f[3]) for f in flights])
+    if len(flights) < 6 or len(flights) < 0.65 * len(ids):
+        result.reason = "Too few flights were observed through launch and landing."
+        return result
+
+    times, durations, starts, ends, errors = np.asarray([f[:5] for f in flights]).T
+    # Infer left and right from launch positions; a juggler can stand off
+    # center. Leave near-midline endpoints unresolved at the fit's noise scale.
+    left, right = np.quantile(starts, [0.2, 0.8])
+    middle = (left + right) / 2
+    margin = max(0.002, 2 * np.median(errors), 0.10 * (right - left))
+    result.midpoint_x, result.side_margin_x = float(middle), float(margin)
+    launch_side, land_side = starts - middle, ends - middle
+    clear = (np.abs(launch_side) > margin) & (np.abs(land_side) > margin)
+    crosses = launch_side * land_side < 0
+    result.crossing = int(np.sum(clear & crosses))
+    result.same_side = int(np.sum(clear & ~crosses))
+
+    for flight, is_clear, crosses_side in zip(result.flights, clear, crosses):
+        flight.geometry = ("crossing" if crosses_side else "same-side") if is_clear else "unresolved"
+
+    gaps = np.diff(times)
+    beat = float(np.median(gaps))
+    if beat <= 0:
+        result.reason = "The launches have no distinct alternating beat."
+        return result
+    result.beat_s = beat
+    regular = (gaps >= 0.65 * beat) & (gaps <= 1.35 * beat)
+    # Landing sides are often separated even when the hands launch close
+    # to the center. Only use successive flights that land in launch order.
+    alternating = ((land_side[:-1] * land_side[1:] < 0) & (np.diff(times + durations) > 0)
+                   & (np.abs(land_side[:-1]) > margin) & (np.abs(land_side[1:]) > margin))
+    low, high = np.quantile(durations, [0.1, 0.9])
+    result.adjacent_pairs = len(gaps)
+    result.regular_launch_pairs = int(np.sum(regular))
+    result.alternating_landing_pairs = int(np.sum(alternating))
+    result.overlapping_pairs = int(np.sum(durations[:-1] > gaps))
+    result.duration_ratio = float(high / low)
+    if np.mean(regular) < 0.8:
+        result.reason = "The launch rhythm is irregular."
+    elif np.mean(alternating) < 0.8:
+        result.reason = "Landing sides do not alternate clearly in launch order."
+    elif high > 1.35 * low:
+        result.reason = "The observed flight durations vary too much."
+    elif np.mean(durations[:-1] > gaps) < 0.8:
+        result.reason = "Too few successive flights overlap."
+    elif result.crossing >= 0.8 * len(flights):
+        result.family = "cascade-like"
+        result.reason = "Regular alternating throws cross to the opposite side."
+    elif result.same_side >= 0.8 * len(flights):
+        result.family = "asynchronous fountain-like"
+        result.reason = "Regular alternating throws return to their launch side."
+    else:
+        result.family = "alternating landings"
+        result.reason = "Landings alternate regularly. The launch-to-landing pattern is unclear."
+    return result
+
+
+def recognize_patterns(session: SessionResult, *, timeline: bool = False,
+                       ball_count: bool = False) -> list[RunPattern]:
+    arcs = {arc.id: arc for arc in session.arcs}
+    results = [_run_pattern(i, run, arcs, run_hand_line(run, session.hand_line_y))
+               for i, run in enumerate(session.runs, 1)]
+    if timeline:
+        results = [_timeline(result, run) for result, run in zip(results, session.runs)]
+    if ball_count:
+        model = RunPatternTimelineBallCount if timeline else RunPatternBallCount
+        results = [model(**result.model_dump(), ball_count=_ball_count(result)) for result in results]
+    return results

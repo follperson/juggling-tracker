@@ -36,6 +36,29 @@ Live webcam demo (press `q` to quit; prints the session summary):
 uv run juggletrack live 0 --model models/juggletrack-v3/best.pt --display
 ```
 
+To try automatic color enrollment during one live pass, add
+`--learn-colors-for 12 --catch-events --out /tmp/practice-session`. The primary
+detector starts immediately. Compact appearance samples from its first twelve
+source seconds can establish one or two prop colors for later supplemental
+cohorts. The HUD and report show calibration, activation or abstention; weak
+enrollment adds no color catches. Calibration pixels never count as supplemental
+evidence, and qualifying cohorts can surface several seconds after contact.
+The counter looks for two props in flight together. Image evidence of a hand
+remaining attached through the rise and fall can withhold a color count.
+This experimental option also accepts a file source and cannot be combined with
+explicit recovery profiles or a separate activation time.
+
+At a primary input size of 1,280, add `--color-calibration-imgsz 640` to run
+a second detector during enrollment. Add `--preview-color-catches` to show
+tentative catches while the counter is still verifying the run. The session
+report records which cues were confirmed or withdrawn. [Phone replay results and example command](docs/practice-results.md)
+
+To record when the live engine actually confirms each drop, add
+`--drop-timeline /tmp/drop-timeline.json`. This optional report separates the
+estimated crossing time from the frame and source time when the counter changes,
+and marks confirmations added only at finalization. See
+[drop confirmation timing](docs/center-review.md#record-live-drop-confirmation-times).
+
 Analyze a recorded video (writes `analysis.json` + debug overlay):
 
 ```bash
@@ -44,6 +67,13 @@ uv run juggletrack analyze path/to/video.mp4 --model models/juggletrack-v3/best.
 
 The detector runs on CUDA when it is available, otherwise on the Apple Silicon
 GPU (MPS), otherwise on the CPU. Pass `--device cpu` to force the CPU.
+
+During full-frame offline analysis, the counter can learn prop colors and sizes
+from flights it has already counted. It checks gaps between runs for additional
+visible crossing flights and estimates hand height within each recovered run.
+Use `--no-recover-color-runs` to skip the additional video passes. For a
+saved detection stream or a strided detector run, use `--recover-color-runs`
+to request this source-pixel pass. [Indoor phone results](docs/practice-results.md)
 
 ### Review a missed brightly colored ball
 
@@ -63,10 +93,77 @@ For headless use, replace `--pick` with `--circle X Y R` in upright source
 pixels. Frame numbers start at zero. Repeat `--profile` to use several colors.
 Profiles store numeric color and size, and can be reused across recordings.
 
+For an experimental low-rate color pass, add `--ballistic-apex` to `balls propose`.
+It requires five positions around an apex and adjacent-frame foreground contrast.
+It can recover dim props against a similar-colored wall, but camera motion can
+produce false positions and carried props can pass its witness. Review the
+export before using it; it does not classify catches. It cannot combine with
+`--merge-overlapping-profiles`. [Evidence and limits](docs/practice-results.md)
+
+For a reproducible calibration package, provide a source circle and a declared
+exclusive cutoff in native session seconds (zero at the first source PTS):
+
+```bash
+uv run juggletrack balls enroll-color setup.mp4 --frame 30 --circle 200 300 24 \
+  --before-s 2 --note "Held green ball, full contour visible" --out calibration
+uv run juggletrack balls propose practice.mp4 --profile calibration/profile.json --out candidates.jsonl
+```
+
+The new directory contains the reusable profile and an enrollment receipt with
+source and decoded-pixel hashes, native frame PTS, circle and note. This requires
+`ffprobe`; missing native PTS or disagreement with the decoder fails explicitly.
+The cutoff is checked against the selected frame's native timestamp. It may be
+later than the recording's final frame; the receipt records that final observed
+timestamp separately without implying recorded duration. It does not verify the selected
+prop's identity, full visibility or that juggling has not started. Choose the
+same apparent size and lighting as the later recording; moving closer during
+calibration can produce a profile that misses balls after stepping back.
+
+To pool several warmup appearances at the actual juggling distance, save a JSON
+list of `[frame, x, y, full_radius]` circles in strictly increasing frame order:
+
+```json
+[[30, 200, 300, 24], [45, 210, 260, 24], [60, 220, 300, 24]]
+```
+
+```bash
+uv run juggletrack balls enroll-palette setup.mp4 --selections circles.json \
+  --before 7 --note "Visible warmup surfaces at practice distance" --out palette
+```
+
+The new directory contains `profile-0.json`, an optional `profile-1.json`, and
+`enrollment.json` with every circle, sampled pixel hash, native timestamp and
+aggregation rule. Select at least three distinct frames. Two hues require at
+least three frames per group and sufficient hue separation; otherwise the
+command saves one supported profile. Broad mixed or near-antipodal hues are
+rejected rather than assigned an unstable circular mean. Every
+selected frame must strictly precede the declared cutoff; `--before-s` is an
+alias for `--before`. Warmup can include earlier juggling. Its cutoff does not
+establish that the samples are independent or that a new run has begun. Use
+`--profile` once per exported file when proposing candidates.
+
 This experimental workflow can miss distant, still, crossing or poorly lit
 balls and can pick up moving hands or clothing. Counts produced by replaying
 these candidates need visual review. The [registration experiment](docs/research-plan.md#ball-registration)
 records where this helped and where it lost catches.
+
+If ordinary analysis of a recording finds zero runs, supply profiles measured
+on that recording to try the experimental recovery pass. This also works with
+saved detector proposals and reads the original video frames.
+
+```bash
+uv run juggletrack analyze practice.mp4 --recovery-profile green.json --out recovered
+```
+
+Use one `--recovery-profile` per prop color. Development recordings showed
+additional confirmed catches with early timestamps; verify both identity and
+contact timing. [Results and limits](docs/practice-results.md)
+
+When the moving ball blends into a similar-colored background, add
+`--profile-motion-recovery` to that command. It compares the original frames
+on either side of the ball. Where alternate fits agree on the surrounding
+flights, it can also recover a missing catch within a run found by that pass.
+[Results on real recordings](docs/practice-results.md)
 
 ### Command reference
 
@@ -74,14 +171,23 @@ Use `--help` on any command for its options.
 
 | Command | Purpose |
 |---|---|
-| `balls register` / `balls propose` | Sample a colored prop and export moving candidates for offline review |
+| `source-review` | Mark one ball and its receiving palm on consecutive source frames. [Usage and timestamps](docs/center-review.md#inspect-a-suspected-catch-or-drop-without-an-event) |
+| `balls register` / `balls enroll-color` / `balls propose` | Sample a colored prop, save source-bound enrollment, and export moving candidates for review |
+| `balls propose-templates` | Find a moving prop from source-reviewed appearances in [both flight directions](docs/center-review.md#locate-a-familiar-moving-ball-from-reviewed-appearances) |
+| `balls review-receptions` | [Review extra receptions](docs/center-review.md#review-additional-receptions-outside-an-existing-run) outside the accepted runs |
 | `analyze` | Offline pipeline: detect → arcs → events → runs/drops, with debug overlay (`--dots all` shows raw detections) |
 | `live` | Realtime tracker: webcam index or video file, HUD overlay, `--detections` replays saved detections |
+| `patterns` | Review each recorded run for cascade-like throws, asynchronous fountain-like throws, or alternating landings ([examples and measured coverage](docs/pattern-recognition.md)) |
 | `eval` | Score an `analysis.json` against hand labels (catch error, run IoU, drop P/R) |
 | `benchmark` | Evaluate a manifest of saved detections and reviewed labels; optional realtime replay, with configuration/input hashes |
 | `label` | Arc-verified auto-labeling → COCO dataset (`--detector motion` for cold-start; `--negatives` mines hard negatives) |
 | `coverage` | Per-frame detection-count stats for a video (detector health check) |
 | `detection-eval` | Compare saved detections with Meschke ball centers: precision, recall, duplicate candidates, and localization error |
+| `tracks` | Export provisional offline detection identities for trajectory review ([format and limitations](docs/offline-track-ids.md)) |
+| `review-centers` | [Click raw ball centers](docs/center-review.md), confirm empty frames, and resume checkpointed reviews |
+| `reception-motion` | Measure displacement and relative velocity between a reviewed ball and its receiving palm. [Paired review](docs/center-review.md#mark-the-receiving-palm) |
+| `focal-proposal-eval` | Check raw detector coverage near one source-reviewed ball; report native pixel offsets. [Usage](docs/offline-track-ids.md#check-raw-proposals-around-a-missed-reception) |
+| `focal-track-eval` | Measure how long one track stays near the reviewed ball after a fixed start frame. [Usage](docs/offline-track-ids.md#follow-a-reviewed-ball-through-contact) |
 | `reviewed-detection-eval` | Compare ball centers and optional visible box extents on reviewed source frames |
 | `train` | Fine-tune YOLO on an assembled dataset |
 | `export` | Export weights to CoreML (blocked by torch/coremltools version skew as of 2026-08; see bench findings) |
@@ -94,9 +200,10 @@ schema of record.
 
 | File | Written by | Contents |
 |---|---|---|
-| `analysis.json` | `analyze` | `schema_version`, `runs`, `drops`, `arcs`, `hand_line_y`, and `meta` |
+| `analysis.json` | `analyze` | Runs, drops, fitted arcs, hand height, optional per-catch timing, schema version and metadata |
 | `overlay.mp4` | `analyze` | The input video with the hand line, arc tails, drop markers, and a counter |
 | `detections.jsonl` | `analyze --save-intermediates` | One detection per line: `frame_idx`, `t`, `x`, `y`, `w`, `h`, `confidence` |
+| `drop-timeline.json` | `live --drop-timeline FILE` | Confirmation estimates, surfaced frames/source times, HUD changes, clock modes, finalization and stop reason |
 | `live_session.json` | `live --out DIR` | The final live state, including the run, catch, and drop counters |
 
 Each run in `analysis.json` has `start_t`, `end_t`, `catches`, `throws`,
@@ -104,24 +211,37 @@ Each run in `analysis.json` has `start_t`, `end_t`, `catches`, `throws`,
 arcs. A run that was already under way when the video started has a negative
 `start_t`: the time of its first throw, extrapolated from the fitted arc. Pass
 a saved `detections.jsonl` back with `--detections` to re-run the event core
-without the detector.
+without the detector. To reproduce a run that used automatic color recovery,
+supply the original video and add `--recover-color-runs`. The saved detection
+file holds the original detector proposals. Recovered runs carry their local
+`hand_line_y` in `analysis.json`.
+
+After a complete source pass, `meta.frames_decoded` and `meta.decoded_last_t`
+give the frame count and last timestamp actually read. The video header supplies
+`meta.frame_count` and `meta.duration_s`. These values can disagree on phone
+videos and downloaded clips.
+
+In whole-recording analysis the top-level `catches` table gives the source
+time used by replay (`t`), the original hand-line projection (`crossing_t`)
+and the counted arc ID. A supported slowdown near the receiving hand uses
+`timing_source="ball_motion"`. Otherwise replay uses `"hand_line"`.
+Pass `--no-estimate-contact-times` for a geometry-only replay. See
+[how the two timestamps are measured](docs/benchmarking.md#timing-catches-against-visible-contact).
 
 ## Accuracy envelope (measured)
 
-- The recorded 22-video offline comparison at shipped defaults scores 9/26
+- An earlier 22-video offline comparison scores 9/26
   reference runs (34.6%) within one catch, including unmatched runs as failures.
   Those videos were used for parameter tuning, and the trajectory-derived
   reference events have known boundary errors. This is a diagnostic result,
   not a verified holdout accuracy claim.
-- Realtime throughput was previously measured at 32–47 fps on Apple Silicon
-  (MPS). Accuracy on long sessions remains unresolved: a direct live replay of
-  saved `ss3_id_016` detections (`juggletrack live --detections`) counts 208
-  catches and 8 drops versus offline's 41 catches and 0 drops. Both report 9
-  runs; the generated reference reports 5 runs and 52 catches. That reference
-  is built with the arc extractor. Read off the ball labels with no arc fit,
-  `ss3_id_016` holds 177 whole flights in one run, against offline's 41
-  catches (`scripts/flight_score.py`, see `docs/benchmarking.md`). Offline
-  parity alone is not sufficient.
+- On the saved v3 long cascade, the current offline counter matches all 177
+  complete flights in one run, plus a partial flight at the opening. The
+  corrected replay timestamps preserve those 177 matches. Three reviewed
+  first-contact windows and separate phone recordings measure how closely
+  those timestamps align with the hands. Earlier live replay measured 208
+  catches and eight drops on this source. The contact-timing pass runs after
+  offline counting. [Counting and timing results](docs/cascade-apex-recovery.md)
 - Scope: 3-ball patterns. The detector is trained on juggling balls — other
   thrown objects won't detect reliably.
 
@@ -144,6 +264,8 @@ small smoke-test model.
 A weekly job runs `uv audit --locked` against `uv.lock`. To clear a finding,
 upgrade only the named package with `uv lock --upgrade-package <name>`, then
 rerun both test tiers.
+
+For seeded cascades, drops, held balls and empty controls with visible masks, persistent ball IDs, training boxes and replay video, see the [synthetic dataset instructions](docs/synthetic-data.md).
 
 Dataset assembly requires an empty output directory and unique source names.
 Use a new versioned directory for each build. Split by independent recording;

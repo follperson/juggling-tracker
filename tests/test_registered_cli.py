@@ -102,8 +102,8 @@ def test_proposal_failure_after_first_write_preserves_previous_output(clip, tmp_
     import juggletrack.detect.registered as registered
     original = registered.registered_proposals
 
-    def fails_after_one(*args):
-        yield next(original(*args))
+    def fails_after_one(*args, **kwargs):
+        yield next(original(*args, **kwargs))
         raise ValueError("bad timestamp")
 
     monkeypatch.setattr(registered, "registered_proposals", fails_after_one)
@@ -123,3 +123,16 @@ def test_no_matching_color_exports_empty_replay(clip, tmp_path):
     result = invoke("balls", "propose", clip, "--profile", path, "--out", out)
     assert result.exit_code == 0 and "No moving candidates" in result.output
     assert load_detections_jsonl(out) == []
+
+
+def test_experimental_profile_merge_flag_exports_reviewable_proposals(clip, tmp_path):
+    profile = tmp_path/'green.json'
+    assert register(clip, profile, '--circle', 50, 90, 10).exit_code == 0
+    overlapping = tmp_path/'green-overlap.json'
+    p = BallProfile.model_validate_json(profile.read_bytes())
+    overlapping.write_text(p.model_copy(update={'hue': p.hue+.5}).model_dump_json())
+    out = tmp_path/'experimental.jsonl'
+    result = invoke('balls', 'propose', clip, '--profile', profile,
+                    '--profile', overlapping, '--merge-overlapping-profiles', '--out', out)
+    assert result.exit_code == 0, result.output
+    assert [d.frame_idx for d in load_detections_jsonl(out)] == list(range(12))

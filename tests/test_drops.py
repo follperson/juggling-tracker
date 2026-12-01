@@ -226,3 +226,47 @@ def test_dead_band_arc_is_drop_candidate():
     assert "floor_descent" in d.signals
     assert "periodicity_collapse" in d.signals
     assert runs[0].end_reason == "drop"
+
+
+def test_opt_in_diagnostics_expose_unowned_continuation_without_changing_events():
+    """Another run's throw explains a collapse discrepancy, not prop survival."""
+    cand = _make_floor_candidate(1, t_start=10.0)
+    _, miss_t = hand_line_crossings(cand, 0.65)
+    other = cand.model_copy(update={
+        "id": 2, "t_start": miss_t + 0.2, "t_end": miss_t + 1.3,
+    })
+    run = Run(start_t=10.0, end_t=12.0, catches=0, throws=1,
+              arc_ids=[1], period_s=0.45)
+    expected = detect_drops([cand, other], [run], 0.65)
+    diagnostics = []
+    actual = detect_drops([cand, other], [run], 0.65, diagnostics=diagnostics)
+    assert actual == expected
+    assert len(actual[0]) == 1
+    assert len(diagnostics) == 1
+    d = diagnostics[0]
+    assert d.run_continuation_ids == ()
+    assert d.global_continuation_ids == (2,)
+    assert d.emitted
+    assert d.signals == ("floor_descent", "periodicity_collapse")
+    assert d.endpoint_y > d.floor_threshold_y
+
+
+def test_diagnostics_include_suppressed_candidates_and_preserve_existing_entries():
+    cand = _make_floor_candidate(1, t_start=10.0)
+    _, miss_t = hand_line_crossings(cand, 0.65)
+    other = cand.model_copy(update={
+        "id": 2, "t_start": miss_t + 0.2, "t_end": miss_t + 1.3,
+    })
+    run = Run(start_t=10.0, end_t=13.0, catches=1, throws=2,
+              arc_ids=[1, 2], period_s=0.45)
+    diagnostics = []
+    detect_drops([cand, other], [run], 0.65, diagnostics=diagnostics)
+    first = diagnostics[0]
+    assert first.run_continuation_ids == (2,)
+    assert first.global_continuation_ids == (2,)
+    assert first.signals == ("floor_descent",)
+    assert not first.emitted
+    count = len(diagnostics)
+    detect_drops([cand, other], [run], 0.65, diagnostics=diagnostics)
+    assert len(diagnostics) == 2 * count
+    assert diagnostics[0] == first

@@ -5,7 +5,9 @@ Phone videos carry rotation metadata; OpenCV >= 4.5 applies it automatically
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -20,6 +22,30 @@ class VideoInfo(BaseModel):
     height: int
     frame_count: int
     duration: float
+
+
+@dataclass(frozen=True)
+class DecodedSpan:
+    """A completed pass's observed source clock, not a display duration."""
+
+    frames: int
+    first_t: float | None
+    last_t: float | None
+
+    @property
+    def end_exclusive_t(self) -> float:
+        # Include the final observed frame in half-open slices without inventing
+        # its unknown display duration (especially on VFR recordings).
+        return math.nextafter(self.last_t, math.inf) if self.last_t is not None else 0.
+
+    def metadata(self) -> dict[str, float | int]:
+        values: dict[str, float | int] = {
+            "frames_decoded": self.frames,
+            "decoded_end_exclusive_t": self.end_exclusive_t,
+        }
+        if self.first_t is not None and self.last_t is not None:
+            values.update(decoded_first_t=self.first_t, decoded_last_t=self.last_t)
+        return values
 
 
 class VideoReader:
@@ -43,6 +69,7 @@ class VideoReader:
             duration=frame_count / fps,
         )
         self._pass_started = False
+        self.decoded_span: DecodedSpan | None = None
 
     def frames(self) -> Iterator[tuple[int, float, np.ndarray]]:
         """Yield (frame_idx, timestamp_seconds, BGR frame) from the start.
@@ -91,6 +118,8 @@ class VideoReader:
             self._cap.release()
             self._cap = cv2.VideoCapture(self.info.path)
         self._pass_started = True
+        self.decoded_span = None
+        first_t = last_t = None
         idx = 0
         pts_ok = True
         first_msec = 0.0
@@ -100,6 +129,7 @@ class VideoReader:
         while True:
             ok, frame = self._cap.read()
             if not ok:
+                self.decoded_span = DecodedSpan(idx, first_t, last_t)
                 break
             if pts_ok:
                 msec = self._cap.get(cv2.CAP_PROP_POS_MSEC)
@@ -121,6 +151,9 @@ class VideoReader:
                     last_good_t, last_good_idx = t, idx
             else:
                 t = last_good_t + (idx - last_good_idx) / self.info.fps
+            if first_t is None:
+                first_t = t
+            last_t = t
             yield idx, t, frame
             idx += 1
 

@@ -8,7 +8,10 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
+
+if TYPE_CHECKING:
+    from juggletrack.detect.registered import BallProfile
 
 from pydantic import ValidationError
 
@@ -52,24 +55,29 @@ _FINITE_FIELDS = ("t", "x", "y", "w", "h", "confidence")
 def load_detections_jsonl(path: str | Path) -> list[Detection]:
     """Raise ValueError naming the file and line of a row that does not parse,
     or whose time, position, size or confidence is NaN or infinite."""
+    with open(path) as rows:
+        return parse_detections_jsonl(rows, path)
+
+
+def parse_detections_jsonl(rows: Iterable[bytes | str], path: str | Path) -> list[Detection]:
+    """Validate an open stream, retaining the source name in parse errors."""
     dets: list[Detection] = []
-    with open(path) as f:
-        for lineno, line in enumerate(f, start=1):
-            if not line.strip():
-                continue
-            try:
-                d = Detection.model_validate_json(line)
-            except ValidationError as exc:
-                err = exc.errors()[0]
-                field = ".".join(map(str, err["loc"]))
-                raise ValueError(
-                    f"{path}:{lineno}: {field + ': ' if field else ''}{err['msg']}"
-                ) from exc
-            bad = next((name for name in _FINITE_FIELDS if not math.isfinite(getattr(d, name))),
-                       None)
-            if bad is not None:
-                raise ValueError(f"{path}:{lineno}: {bad} is not finite ({getattr(d, bad)})")
-            dets.append(d)
+    for lineno, line in enumerate(rows, start=1):
+        if not line.strip():
+            continue
+        try:
+            d = Detection.model_validate_json(line)
+        except ValidationError as exc:
+            err = exc.errors()[0]
+            field = ".".join(map(str, err["loc"]))
+            raise ValueError(
+                f"{path}:{lineno}: {field + ': ' if field else ''}{err['msg']}"
+            ) from exc
+        bad = next((name for name in _FINITE_FIELDS if not math.isfinite(getattr(d, name))),
+                   None)
+        if bad is not None:
+            raise ValueError(f"{path}:{lineno}: {bad} is not finite ({getattr(d, bad)})")
+        dets.append(d)
     return dets
 
 
@@ -100,14 +108,48 @@ def run_offline(
     out_dir: str | Path | None = None,
     save_intermediates: bool = False,
     stride: int = 1,
+    recover_color_runs: bool | None = None,
+    recovery_profiles: list[BallProfile] | None = None,
+    profile_motion_recovery: bool = False,
+    validate_source_frames: bool = False,
 ) -> OfflineRun:
     """Detect (or take saved detections), analyse, and write artifacts.
 
-    Saved detections are taken as they are: only the video's header is read
-    and no frame is decoded. A detector run records ``frames_decoded`` in
-    meta beside the header's ``frame_count``.
+    Full-frame detector runs use color recovery by default. Saved detections
+    read only the video header unless recovery is explicitly requested. With
+    stride > 1, recovery is also opt-in because it examines every source frame.
+    Explicit recovery_profiles try source-pixel enrollment only after all other
+    analysis produces no runs, including when replaying saved detections.
+    Completed pixel decodes record their observed source bounds beside the
+    original header count/duration; the exclusive bound includes the final
+    frame timestamp without estimating its display duration. Explicit saved
+    CLI recovery can reuse this pass to validate saved frame indices. When
+    recovery has no eligible pixel work, a saved frame beyond the header
+    estimate still triggers a decode to check whether it exists.
     """
+    from juggletrack.pipeline.source_binding import (
+        save_bound_stream,
+        sha256_file,
+        write_report_atomically,
+    )
+
+    if type(profile_motion_recovery) is not bool:
+        raise ValueError("profile motion recovery must be a boolean")
+    if recovery_profiles is not None:
+        from juggletrack.detect.registered import BallProfile
+
+        if not isinstance(recovery_profiles, list) or any(
+                not isinstance(profile, BallProfile) for profile in recovery_profiles):
+            raise ValueError("recovery profiles must be a list of BallProfile objects")
+    if profile_motion_recovery and not recovery_profiles:
+        raise ValueError("profile motion recovery requires explicit recovery profiles")
+
+    # Only a detector pass establishes origin. Replaying arbitrary observations
+    # against a video must not promote them to raw detector evidence.
+    bind_detector = out_dir is not None and save_intermediates and not isinstance(source, list)
+    source_digest = sha256_file(video_path) if bind_detector else None
     frames_decoded = None
+    decoded_span = None
     with VideoReader(video_path) as reader:
         info = reader.info
         if isinstance(source, list):
@@ -116,8 +158,35 @@ def run_offline(
             )
         else:
             dets, frames_decoded = detect_frames(reader, source, stride)
+            decoded_span = reader.decoded_span
 
     session = analyze_detections(dets, config)
+    if decoded_span is not None:
+        session.meta.update(decoded_span.metadata())
+    if recover_color_runs is None:
+        recover_color_runs = stride == 1 and not isinstance(source, list)
+    if recover_color_runs:
+        from juggletrack.pipeline.color_recovery import supplement_color_runs
+
+        session = supplement_color_runs(video_path, info, dets, session, config or AnalyzeConfig())
+    if recovery_profiles and not session.runs:
+        from juggletrack.pipeline.color_recovery import supplement_registered_runs
+
+        session = supplement_registered_runs(video_path, info, session, recovery_profiles,
+                                            config or AnalyzeConfig(),
+                                            profile_motion_recovery=profile_motion_recovery)
+    if isinstance(source, list) and validate_source_frames:
+        if ("decoded_end_exclusive_t" not in session.meta
+                and any(d.frame_idx >= info.frame_count for d in source)):
+            # Pixel recovery had nothing to examine, but a saved frame past
+            # the header estimate still deserves an actual EOF check.
+            with VideoReader(video_path) as reader:
+                for _ in reader.frames():
+                    pass
+                session.meta.update(reader.decoded_span.metadata())
+        frame_count = (int(session.meta["frames_decoded"])
+                       if "decoded_end_exclusive_t" in session.meta else info.frame_count)
+        check_frames_in_video(source, frame_count)
     session.meta.update(
         video_path=info.path, fps=info.fps, width=info.width, height=info.height,
         frame_count=info.frame_count, duration_s=info.duration, stride=stride,
@@ -126,11 +195,21 @@ def run_offline(
         session.meta["frames_decoded"] = frames_decoded
 
     if out_dir is not None:
+        if bind_detector and sha256_file(video_path) != source_digest:
+            raise ValueError("source changed during detector analysis")
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
-        (out / "analysis.json").write_text(session.model_dump_json(indent=2))
         if save_intermediates:
-            save_detections_jsonl(dets, out / "detections.jsonl")
+            saved = out / "detections.jsonl"
+            if bind_detector:
+                stream_digest = save_bound_stream(dets, saved)
+                session.meta.update(detector_binding_version=1,
+                                    detector_source_sha256=source_digest,
+                                    detector_detections_filename=saved.name,
+                                    detector_detections_sha256=stream_digest)
+            else:
+                save_detections_jsonl(dets, saved)
+        write_report_atomically(out / "analysis.json", session.model_dump_json(indent=2))
     return OfflineRun(session, dets, info)
 
 

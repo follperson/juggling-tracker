@@ -12,7 +12,8 @@ from typing import TYPE_CHECKING
 import typer
 
 if TYPE_CHECKING:
-    from juggletrack.types import Detection
+    from juggletrack.practice.patterns import RunPattern
+    from juggletrack.types import Detection, SessionResult
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 
@@ -46,6 +47,11 @@ class DotsMode(str, enum.Enum):
     none = "none"
 
 
+class CatchMatching(str, enum.Enum):
+    time = "time"
+    persistent = "persistent"
+
+
 def _resolve_model(model: str | None) -> str:
     from juggletrack.detect.weights import resolve_model
 
@@ -60,21 +66,39 @@ def _is_local_path(source: str) -> bool:
     return "://" not in source and "%" not in source
 
 
-def _load_replay(detections: Path, video: Path | str | None) -> list[Detection]:
+def _load_replay(
+    detections: Path, video: Path | str | None, *, validate_frames: bool = True,
+    provenance: dict | None = None,
+) -> list[Detection]:
     """Load saved detections. With a local video, also check they fit inside it."""
-    from juggletrack.pipeline.offline import check_frames_in_video, load_detections_jsonl
+    import hashlib
+    import io
+
+    from juggletrack.pipeline.offline import check_frames_in_video, parse_detections_jsonl
+    from juggletrack.pipeline.source_binding import check_detector_source
     from juggletrack.video.reader import VideoReader
 
-    frame_count = None
+    source_bytes = detections.read_bytes()
+    digest = hashlib.sha256(source_bytes).hexdigest() if video is not None or provenance is not None else None
     if video is not None:
+        try:
+            binding = check_detector_source(detections, video, detections_sha256=digest)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--detections") from exc
+    frame_count = None
+    if validate_frames and video is not None:
         with VideoReader(video) as reader:
             frame_count = reader.info.frame_count
     try:
-        dets = load_detections_jsonl(detections)
+        dets = parse_detections_jsonl(io.BytesIO(source_bytes), detections)
         if frame_count is not None:
             check_frames_in_video(dets, frame_count)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="--detections") from exc
+    if provenance is not None:
+        provenance.update(detections_sha256=digest, detections_path=str(detections.resolve()))
+        if video is not None:
+            provenance['detector_source_binding'] = binding
     return dets
 
 
@@ -138,12 +162,36 @@ def _atomic_report(out: Path):
         path.replace(out)
 
 
+def _write_patterns(out: Path, evidence: list[RunPattern]) -> None:
+    with _atomic_report(out) as path:
+        path.write_text(json.dumps([r.model_dump() for r in evidence], indent=2) + "\n")
+
+
 @app.command()
 def analyze(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     out: Path | None = typer.Option(None, help="Output directory (default outputs/<stem>)"),
     overlay: bool = typer.Option(True, help="Render debug overlay video"),
+    show_patterns: bool = typer.Option(False, "--patterns",
+        help="Write patterns.json and show the observed pattern during each run"),
     save_intermediates: bool = typer.Option(False, help="Save detections.jsonl"),
+    recover_color_runs: bool | None = typer.Option(
+        None, "--recover-color-runs/--no-recover-color-runs", show_default=False,
+        help="Use observed prop colors to find additional runs. On by default for full-frame "
+             "detector runs. Pass explicitly to examine the source pixels with saved detections."),
+
+    recovery_profile: list[Path] | None = typer.Option(
+        None, "--recovery-profile", exists=True, dir_okay=False,
+        help="Repeat known ball-color profiles: recover only an otherwise empty result, after "
+             "normal/automatic recovery. Reads raw source pixels even with --detections."),
+    profile_motion_recovery: bool = typer.Option(False, "--profile-motion-recovery",
+        help="Experimental symmetric motion recovery with explicit --recovery-profile colors."),
+    estimate_contact_times: bool = typer.Option(True,
+        help="Estimate offline catch times from the observed ball motion"),
+    recover_regular_cascades: bool = typer.Option(True,
+        help="Recover a continuous alternating cascade across fragmented runs"),
+    recover_stable_apexes: bool = typer.Option(True,
+        help="Recover additional witnessed flights in a stable cohort"),
     detections: Path | None = typer.Option(
         None, exists=True, dir_okay=False,
         help="Replay saved detections.jsonl instead of running the detector",
@@ -169,12 +217,45 @@ def analyze(
     from juggletrack.pipeline.offline import run_offline
 
     try:
-        config = AnalyzeConfig(link_max_dist=link_max_dist)
+        config = AnalyzeConfig(link_max_dist=link_max_dist,
+                               estimate_contact_times=estimate_contact_times,
+                               recover_regular_cascades=recover_regular_cascades,
+                               recover_stable_apexes=recover_stable_apexes)
     except ValidationError as exc:
         raise typer.BadParameter(exc.errors()[0]["msg"], param_hint="--link-max-dist") from exc
     out_dir = _check_out_dir(out or Path("outputs") / video.stem)
+    if show_patterns:
+        try:
+            _check_report_output(out_dir / "patterns.json",
+                                 [p for p in (video, detections) if p is not None])
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--out") from exc
+    profiles = []
+    if profile_motion_recovery and not recovery_profile:
+        raise typer.BadParameter("requires --recovery-profile", param_hint="--profile-motion-recovery")
+    if recovery_profile:
+        from juggletrack.detect.registered import BallProfile
+
+        try:
+            written = ["analysis.json"]
+            if overlay:
+                written.append("overlay.mp4")
+            if show_patterns:
+                written.append("patterns.json")
+            if save_intermediates:
+                written.append("detections.jsonl")
+            inputs = [video, *recovery_profile]
+            for filename in written:
+                _check_report_output(out_dir / filename, inputs)
+            for path in recovery_profile:
+                profiles.append(BallProfile.model_validate_json(path.read_bytes()))
+        except (OSError, ValueError) as exc:
+            raise typer.BadParameter(str(exc), param_hint="--recovery-profile") from exc
+    explicit_pixels = bool(recover_color_runs or profiles)
     if detections is not None:
-        source = _load_replay(detections, video)
+        # Pixel recovery validates against its completed decode instead of a
+        # potentially stale header, before run_offline writes any artifacts.
+        source = _load_replay(detections, video, validate_frames=not explicit_pixels)
     else:
         from juggletrack.detect.yolo import YOLODetector
 
@@ -182,26 +263,50 @@ def analyze(
             model_path=_resolve_model(model), conf=conf, imgsz=imgsz, device=device
         )
 
-    session, analysed, info = run_offline(
-        video, source,
-        out_dir=out_dir, save_intermediates=save_intermediates, stride=stride,
-        config=config,
-    )
+    try:
+        session, analysed, info = run_offline(
+            video, source,
+            out_dir=out_dir, save_intermediates=save_intermediates, stride=stride,
+            config=config, recover_color_runs=recover_color_runs,
+            recovery_profiles=profiles, profile_motion_recovery=profile_motion_recovery,
+            validate_source_frames=explicit_pixels,
+        )
+    except ValueError as exc:
+        if detections is not None and explicit_pixels:
+            raise typer.BadParameter(str(exc), param_hint="--detections") from exc
+        raise
     if "frames_decoded" in session.meta:
         _warn_if_short(video, session.meta["frames_decoded"], info.frame_count)
 
+    evidence = []
+    if show_patterns:
+        from juggletrack.practice.patterns import recognize_patterns
+
+        evidence = recognize_patterns(session)
+        _write_patterns(out_dir / "patterns.json", evidence)
     if overlay:
         from juggletrack.pipeline.overlay import render_overlay
 
         render_overlay(video, session, out_dir / "overlay.mp4",
-                       detections=analysed, dots=dots.value)
+                       detections=analysed, dots=dots.value, patterns=evidence)
 
+    from juggletrack.practice.activity import run_activity
+
+    activity = run_activity(session)
     for i, run in enumerate(session.runs):
         # A negative start_t is a throw extrapolated to before the first frame.
         span = f"{max(run.start_t, 0.0):.2f}s to {run.end_t:.2f}s"
         if run.start_t < 0:
             span += " (began before the clip)"
-        typer.echo(f"run {i + 1}: {span}  catches {run.catches}  end={run.end_reason}")
+        pattern = f"  pattern={evidence[i].family}" if show_patterns else ""
+        typer.echo(f"run {i + 1}: {span}  catches {run.catches}  end={run.end_reason}{pattern}")
+        owned = activity[i]
+        if owned.catches_after_end:
+            typer.echo(
+                f"  owned catches continue to {owned.last_owned_catch_t:.2f}s; "
+                f"{owned.catches_after_end} after reported end "
+                "(does not establish an uninterrupted pattern)"
+            )
     typer.echo(
         f"total: {sum(r.catches for r in session.runs)} catches, "
         f"{sum(r.throws for r in session.runs)} throws"
@@ -212,13 +317,104 @@ def analyze(
     )
 
 
+def _read_analysis(analysis_json: Path) -> SessionResult:
+    from juggletrack.types import SessionResult
+
+    document = json.loads(analysis_json.read_text())
+    keys = document if isinstance(document, dict) else {}
+    missing = [key for key in ("schema_version", "runs", "arcs") if key not in keys]
+    if missing:
+        raise ValueError(
+            f"{analysis_json} has no {', '.join(missing)} key; expected an analysis.json "
+            "written by juggletrack analyze"
+        )
+    return SessionResult.model_validate(document)
+
+
+@app.command()
+def patterns(
+    analysis_json: Path = typer.Argument(..., exists=True, dir_okay=False),
+    out: Path | None = typer.Option(None, help="Write per-run pattern evidence to JSON"),
+    details: bool = typer.Option(False, help="Show usable flight times and side evidence"),
+    timeline: bool = typer.Option(False, help="Locate rhythm and landing evidence by arc pair"),
+    ball_count: bool = typer.Option(False,
+        help="Show conditional steady-pattern ball candidates and flight/beat evidence"),
+) -> None:
+    """Review a recorded run for cascade-like or asynchronous fountain-like throws."""
+    from juggletrack.practice.patterns import recognize_patterns
+
+    try:
+        if out is not None:
+            _check_report_output(out, [analysis_json])
+        evidence = recognize_patterns(_read_analysis(analysis_json), timeline=timeline,
+                                      ball_count=ball_count)
+        if out is not None:
+            _write_patterns(out, evidence)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if not evidence:
+        typer.echo("No run was detected.")
+    for r in evidence:
+        typer.echo(f"Run {r.run_number} ({max(0.0, r.start_t):.2f}–{r.end_t:.2f}s)  "
+                   f"{r.family}  |  {r.usable_flights}/{r.run_arcs} usable flights. {r.reason}")
+        if ball_count:
+            count = r.ball_count
+            ratio = "unknown" if count.flight_to_beat is None else f"{count.flight_to_beat:.3f}"
+            typer.echo(f"  Fitted flight/beat={ratio}; dwell envelope=0–2 beats.")
+            if count.median_flight_s is not None:
+                typer.echo(f"  Median fitted flight={count.median_flight_s:.3f}s; "
+                           f"median launch beat={r.beat_s:.3f}s.")
+            if count.ratio_variability_interval is not None:
+                low, high = count.ratio_variability_interval
+                typer.echo(f"  Empirical ratio variability={low:.3f}–{high:.3f}.")
+            candidates = "unknown" if count.candidates is None else str(count.candidates)
+            typer.echo(f"  Conditional ball candidates={candidates}. {count.reason}")
+            typer.echo(f"  {count.qualification}")
+        if details:
+            if r.midpoint_x is not None:
+                typer.echo(f"  Side evidence: {r.crossing} crossing, {r.same_side} same-side, "
+                           f"{r.usable_flights - r.crossing - r.same_side} unresolved; "
+                           f"midpoint x={r.midpoint_x:.3f}, margin={r.side_margin_x:.3f}.")
+            if r.adjacent_pairs:
+                typer.echo(f"  Adjacent pairs: {r.regular_launch_pairs}/{r.adjacent_pairs} "
+                           f"regular launches, {r.alternating_landing_pairs}/{r.adjacent_pairs} "
+                           f"alternating landings, {r.overlapping_pairs}/{r.adjacent_pairs} overlap; "
+                           f"90th/10th flight duration ratio={r.duration_ratio:.2f}.")
+            for flight in r.flights:
+                typer.echo(f"  Arc {flight.arc_id}: {flight.launch_t:.2f}–{flight.landing_t:.2f}s "
+                           f"x={flight.launch_x:.3f}→{flight.landing_x:.3f} {flight.geometry}")
+
+        if timeline:
+            typer.echo("  Timeline of successive usable fitted flights; times are fitted, "
+                       "not observed contacts. Rhythm uses the whole-run beat; "
+                       "these are evidence checks, not pattern change points. "
+                       "Gaps may include missed or excluded flights.")
+            if r.excluded_arc_ids:
+                typer.echo("  Unknown launch/landing evidence for excluded run arcs: "
+                           + ", ".join(map(str, r.excluded_arc_ids)))
+            if not r.pairs:
+                typer.echo("  No usable adjacent flight pairs.")
+            for pair in r.pairs:
+                typer.echo(f"  Arcs {pair.first_arc_id}→{pair.second_arc_id}: "
+                           f"launch {pair.first_launch_t:.2f}→{pair.second_launch_t:.2f}s, "
+                           f"land {pair.first_landing_t:.2f}→{pair.second_landing_t:.2f}s; "
+                           f"rhythm={pair.launch_rhythm} (gap {pair.launch_gap_s:.3f}s), "
+                           f"landing-sides={pair.landing_sides}, "
+                           f"landing-order={pair.landing_order}, {pair.overlap}")
+
+
 @app.command()
 def eval(
     analysis_json: Path = typer.Argument(..., exists=True, dir_okay=False),
     labels_json: Path = typer.Argument(..., exists=True, dir_okay=False),
-    out: Path | None = typer.Option(None, help="Write EvalReport JSON here"),
+    out: Path | None = typer.Option(None, help="Write evaluation JSON here"),
+    catch_association_tolerance: float = typer.Option(
+        0.14, min=0, help="Maximum geometric distance from a contact bracket for frozen pairing (s)"),
+    catch_diagnostic_tolerance: float = typer.Option(
+        0.0, min=0, help="Timing slack after pairing; original brackets stay unchanged (s)"),
 ) -> None:
-    """Score a saved analysis.json against hand-labeled runs and drops."""
+    """Score a saved analysis.json against reviewed runs, drops or catch times."""
+    from juggletrack.eval.catch_timing import compare_catch_clocks, evaluate_catch_timing
     from juggletrack.eval.labels import VideoLabels
     from juggletrack.eval.metrics import (
         CATCH_ERROR_PASS,
@@ -226,41 +422,56 @@ def eval(
         aggregate_scores,
         evaluate_session,
     )
-    from juggletrack.types import SessionResult
 
     try:
         if out is not None:
             _check_report_output(out, [analysis_json, labels_json])
-        document = json.loads(analysis_json.read_text())
-        keys = document if isinstance(document, dict) else {}
-        missing = [key for key in ("schema_version", "runs", "arcs") if key not in keys]
-        if missing:
-            raise ValueError(
-                f"{analysis_json} has no {', '.join(missing)} key; expected an analysis.json "
-                "written by juggletrack analyze"
-            )
-        session = SessionResult.model_validate(document)
+        session = _read_analysis(analysis_json)
         labels = VideoLabels.model_validate_json(labels_json.read_text())
-    except ValueError as exc:
+        timing = None
+        comparison = None
+        if labels.catch_windows is not None:
+            timing = evaluate_catch_timing(session, labels.catch_windows)
+            comparison = compare_catch_clocks(
+                session, labels.catch_windows,
+                association_tolerance_s=catch_association_tolerance,
+                diagnostic_tolerance_s=catch_diagnostic_tolerance,
+            )
+    except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
-    report = evaluate_session(session, labels)
-    scores = aggregate_scores([report])
-
-    def fmt(key: str, spec: str) -> str:
-        return "n/a" if scores[key] is None else format(scores[key], spec)
-
-    typer.echo(f"video: {report.video}")
-    typer.echo(f"runs: {report.n_pred_runs} predicted / {report.n_labeled_runs} labeled")
-    typer.echo(f"run boundary IoU>={RUN_IOU_PASS}: {fmt('frac_runs_iou90', '.0%')}")
-    typer.echo(f"catch count within +/-{CATCH_ERROR_PASS}: {fmt('frac_catch_within_1', '.0%')}")
-    typer.echo(
-        f"drops: precision {fmt('drop_precision', '.2f')} "
-        f"recall {fmt('drop_recall', '.2f')} "
-        f"(tp={report.drop_tp} fp={report.drop_fp} fn={report.drop_fn})"
+    contact_only = labels.catch_windows is not None and not (
+        {"runs", "drops"} & labels.model_fields_set
     )
+    document = {"video": labels.video, "evaluation_scope": "contact_only"} if contact_only else {}
+    typer.echo(f"video: {labels.video}")
+    if not contact_only:
+        report = evaluate_session(session, labels)
+        scores = aggregate_scores([report])
+
+        def fmt(key: str, spec: str) -> str:
+            return "n/a" if scores[key] is None else format(scores[key], spec)
+
+        typer.echo(f"runs: {report.n_pred_runs} predicted / {report.n_labeled_runs} labeled")
+        typer.echo(f"run boundary IoU>={RUN_IOU_PASS}: {fmt('frac_runs_iou90', '.0%')}")
+        typer.echo(f"catch count within +/-{CATCH_ERROR_PASS}: {fmt('frac_catch_within_1', '.0%')}")
+        typer.echo(
+            f"drops: precision {fmt('drop_precision', '.2f')} "
+            f"recall {fmt('drop_recall', '.2f')} "
+            f"(tp={report.drop_tp} fp={report.drop_fp} fn={report.drop_fn})"
+        )
+        document = report.model_dump()
+    if comparison is not None:
+        typer.echo(f"contact timing: {comparison['associated_pairs']} associated pairs, "
+                   f"{comparison['extra_reports']} unpaired reports, "
+                   f"{comparison['missed_references']} unpaired references (time-only)")
     if out is not None:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(report.model_dump_json(indent=2))
+        if timing is not None:
+            document.update(catch_timing=timing, catch_clock_comparison=comparison)
+        try:
+            with _atomic_report(out) as path:
+                path.write_text(json.dumps(document, indent=2, allow_nan=False) + "\n")
+        except (OSError, ValueError) as exc:
+            raise typer.BadParameter(str(exc), param_hint="--out") from exc
 
 
 @app.command()
@@ -515,6 +726,148 @@ def detection_eval(
 
 
 @app.command()
+def drop_audit(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    analysis_or_timeline: Path = typer.Argument(..., exists=True, dir_okay=False,
+                                                help="Analysis JSON or bound live timeline"),
+    detections: Path = typer.Argument(..., exists=True, dir_okay=False),
+    drop_index: int | None = typer.Option(None, min=0, help="Zero-based recorded drop index"),
+    provisional_episode: int | None = typer.Option(None, min=1, help="Live timeline episode ID"),
+    frames: tuple[int, int] = typer.Option(..., help="Inclusive native frame range: FIRST LAST"),
+    out: Path = typer.Option(..., help="New directory for original PNGs, overlays and hashes"),
+    max_frames: int = typer.Option(120, min=1, help="Maximum exported native frames"),
+) -> None:
+    """Audit a recorded drop or live provisional episode against native source frames."""
+    from juggletrack.data.drop_audit import export_drop_audit
+
+    analysis = analysis_or_timeline if provisional_episode is None else None
+    try:
+        result = export_drop_audit(video, analysis, detections, out,
+                                   drop_index=drop_index, frames=frames,
+                                   provisional_timeline=(analysis_or_timeline
+                                                         if provisional_episode is not None else None),
+                                   provisional_episode=provisional_episode,
+                                   max_frames=max_frames)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    target = (f"provisional episode {provisional_episode}" if provisional_episode is not None
+              else f"recorded drop {drop_index}")
+    typer.echo(f"{len(result['frames'])} native frames for {target} -> "
+               f"{out / 'index.html'}")
+
+
+@app.command()
+def live_catch_review(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    ledger: Path = typer.Argument(..., exists=True, dir_okay=False,
+                                  help="live_session.json saved with live --catch-events"),
+    catch_index: int = typer.Option(..., min=1, help="One-based catch confirmation index"),
+    around: str = typer.Option("contact", help="Window around contact or actual issue source frame"),
+    before: float = typer.Option(.3, min=0),
+    after: float = typer.Option(.5, min=0),
+    out: Path = typer.Option(..., help="New private native-frame review directory"),
+    max_frames: int = typer.Option(120, min=1, help="Reject larger windows; never subsample"),
+) -> None:
+    """Inspect one issued live catch with its exact fit, source clock and native pixels."""
+    from juggletrack.data.live_catch_review import export_live_catch_review
+
+    try:
+        result = export_live_catch_review(video, ledger, out, catch_index=catch_index,
+                                          around=around, before=before, after=after,
+                                          max_frames=max_frames)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{len(result['frames'])} native frames for live catch {catch_index} -> "
+               f"{out / 'index.html'}")
+
+
+@app.command()
+def source_review(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    out: Path = typer.Option(..., help="New private directory for HTML, native PNGs and manifest"),
+    at: float | None = typer.Option(None, min=0, help="Session seconds from first source frame; no event required"),
+    frames: tuple[int, int] | None = typer.Option(None, help="Inclusive decoded-frame range: FIRST LAST"),
+    before: float | None = typer.Option(None, min=0, help="Seconds before target (inclusive; --at mode)"),
+    after: float | None = typer.Option(None, min=0, help="Seconds after target (inclusive; --at mode)"),
+    max_frames: int = typer.Option(120, min=1, help="Reject larger windows; never subsample"),
+    seed_track: Path | None = typer.Option(None, help="Optional validated tracker JSON overlay"),
+) -> None:
+    """Inspect consecutive native source frames around a catch, missed catch or drop."""
+    from juggletrack.data.review import export_source_review
+
+    try:
+        if at is None and frames is None:
+            raise ValueError('choose --at seconds or --frames FIRST LAST')
+        if frames is not None and (before is not None or after is not None):
+            raise ValueError('--before/--after time windows cannot be combined with --frames')
+        result = export_source_review(video, out, at=at, before=before, after=after,
+                                      frames=frames, max_frames=max_frames, seed_track=seed_track)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    first, last = result['frames'][0], result['frames'][-1]
+    typer.echo(f"{len(result['frames'])} source frames: "
+               f"{first['frame_idx']} @ {first['t']:.6f}s through "
+               f"{last['frame_idx']} @ {last['t']:.6f}s "
+               f"(source PTS offset {result['source_pts_offset_s']:.6f}s) -> {out / 'index.html'}")
+
+
+@app.command()
+def streak_review(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    out: Path = typer.Option(..., help="New private directory for native PNGs and offline reviewer"),
+    frames: tuple[int, int] = typer.Option(..., help="Inclusive native decoded indices FIRST LAST"),
+    use: str = typer.Option("training_candidate", help="training_candidate or holdout"),
+    max_frames: int = typer.Option(120, min=1),
+) -> None:
+    """Annotate visible blur extent and uncertainty separately from center labels."""
+    from juggletrack.data.streak_review import export_streak_review
+
+    try:
+        result = export_streak_review(video, out, frames=frames, use=use, max_frames=max_frames)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{len(result['frames'])} native source frames -> {out / 'index.html'}")
+
+
+@app.command()
+def streak_samples(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    labels: Path = typer.Argument(..., exists=True, dir_okay=False),
+    out: Path = typer.Option(..., help="New directory for reviewed pixel regions and provenance"),
+) -> None:
+    """Export each marked ball, distractor or uncertain region from its original video."""
+    from juggletrack.data.streak_review import export_streak_samples
+
+    try:
+        report = export_streak_samples(video, labels, out)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{len(report['samples'])} reviewed regions ({report['use']}) -> {out / 'manifest.json'}")
+
+
+@app.command()
+def review_centers(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    out: Path = typer.Option(..., help="Checkpoint confirmed center reviews to this JSON file"),
+    start_frame: int = typer.Option(0, min=0, help="First selected source frame"),
+    stop_frame: int | None = typer.Option(None, min=1, help="Exclusive source-frame stop"),
+    stride: int = typer.Option(30, min=1, help="Use 1 for a consecutive window"),
+    max_frames: int = typer.Option(30, min=1, help="Cap selected frames before opening images"),
+    method: str = typer.Option("human", help="human, model_assisted or synthetic provenance"),
+) -> None:
+    """Click raw ball centers; confirm complete or empty frames, skip uncertain work."""
+    from juggletrack.data.review import collect_review
+
+    try:
+        result = collect_review(video, out, start=start_frame, stop=stop_frame,
+                                stride=stride, max_frames=max_frames, review_method=method)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Confirmed {result['confirmed']}/{result['selected']} selected frames "
+               f"({result['newly_saved']} newly saved); {result['pending']} pending -> {out}")
+
+
+@app.command()
 def reviewed_detection_eval(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     detections: Path = typer.Argument(..., exists=True, dir_okay=False),
@@ -623,6 +976,35 @@ def live(
     display: bool = typer.Option(True, "--display/--no-display"),
     max_frames: int | None = typer.Option(None, min=1),
     out: Path | None = typer.Option(None, help="Directory to write live_session.json into"),
+    catch_events: bool = typer.Option(False, help="Save individual catch fits and confirmation frames in --out"),
+    catch_matching: CatchMatching = typer.Option(
+        CatchMatching.time, help="Persistent matching checks flight geometry and can retain recurring cascade catches.",
+    ),
+    preview_color_catches: bool = typer.Option(False, "--preview-color-catches",
+        help="Show tentative color catches before confirmation and save their outcomes in --out."),
+    learn_colors_for: float | None = typer.Option(
+        None, help="Experimental one-pass color enrollment from primary flight observations through this many source seconds.",
+    ),
+    color_calibration_imgsz: int | None = typer.Option(
+        None, min=32, help="Separate YOLO input size for the color-learning prefix only.",
+    ),
+    color_calibration_detections: Path | None = typer.Option(
+        None, exists=True, dir_okay=False,
+        help="Source-bound saved detections for color calibration only; requires --learn-colors-for.",
+    ),
+    live_recovery_profile: list[Path] | None = typer.Option(
+        None, "--live-recovery-profile", exists=True, dir_okay=False,
+        help="Experimental separate causal color cohorts from enrolled profiles; delayed confirmation.",
+    ),
+    live_recovery_after: float | None = typer.Option(
+        None, help="Begin supplemental pixels strictly after this live source-clock time; primary starts at zero.",
+    ),
+    drop_timeline: Path | None = typer.Option(
+        None, help="Write opt-in drop confirmation timing JSON (estimated crossing vs surfaced frame)",
+    ),
+    provisional_drops: bool = typer.Option(
+        False, help="Experimental expert timeline: provisional candidate lifecycle; requires --drop-timeline",
+    ),
 ) -> None:
     """Live juggling tracker: webcam or file, realtime HUD."""
     from juggletrack.pipeline.live import SourceOpenError, run_live
@@ -641,26 +1023,146 @@ def live(
     # index has no frames to replay against.
     if detections is not None and isinstance(src, int):
         raise typer.BadParameter("--detections requires a file source")
+    from math import isfinite
+
+    if preview_color_catches and not (live_recovery_profile or learn_colors_for is not None):
+        raise typer.BadParameter("requires color enrollment or live recovery profiles",
+                                 param_hint="--preview-color-catches")
+    if learn_colors_for is not None:
+        if not isfinite(learn_colors_for) or learn_colors_for <= 0:
+            raise typer.BadParameter("must be finite and positive", param_hint="--learn-colors-for")
+        if live_recovery_profile or live_recovery_after is not None:
+            raise typer.BadParameter("cannot combine with explicit profiles or activation", param_hint="--learn-colors-for")
+    if color_calibration_imgsz is not None or color_calibration_detections is not None:
+        if learn_colors_for is None:
+            raise typer.BadParameter("separate calibration requires --learn-colors-for")
+        if color_calibration_imgsz is not None:
+            if color_calibration_detections is not None or detections is not None:
+                raise typer.BadParameter("calibration size cannot combine with saved detections")
+            if color_calibration_imgsz == imgsz:
+                raise typer.BadParameter("calibration size must differ from primary --imgsz")
+        if color_calibration_detections is not None:
+            if isinstance(src, int) or not _is_local_path(src):
+                raise typer.BadParameter("calibration detections require a local file source")
+            if detections is not None and color_calibration_detections.resolve() == detections.resolve():
+                raise typer.BadParameter("calibration detections must differ from primary detections")
+    if live_recovery_after is not None:
+        if not isfinite(live_recovery_after) or live_recovery_after < 0:
+            raise typer.BadParameter("must be finite and nonnegative", param_hint="--live-recovery-after")
+        if not live_recovery_profile:
+            raise typer.BadParameter("requires --live-recovery-profile", param_hint="--live-recovery-after")
+    live_recovery_after = live_recovery_after or 0.
     local = isinstance(src, str) and _is_local_path(src)
     if detections is not None and local and not Path(src).exists():
         raise typer.BadParameter(f"file {src} does not exist", param_hint="source")
     if out is not None:
         _check_out_dir(out)
+    if catch_events and out is None:
+        raise typer.BadParameter("requires --out", param_hint="--catch-events")
+    if provisional_drops and drop_timeline is None:
+        raise typer.BadParameter("requires --drop-timeline", param_hint="--provisional-drops")
+    timeline = None
+    selected_model = _resolve_model(model) if detections is None else None
+    provenance = {}
+    detector_info = None
+    if drop_timeline is not None or out is not None:
+        protected = ([Path(src)] if local else []) + list(live_recovery_profile or [])
+        if color_calibration_detections is not None:
+            protected += [color_calibration_detections, color_calibration_detections.with_name("analysis.json")]
+        if detections is not None:
+            protected += [detections, detections.with_name("analysis.json")]
+        elif _is_local_path(selected_model):
+            protected.append(Path(selected_model))
+        try:
+            if drop_timeline is not None:
+                _check_report_output(drop_timeline, protected + (
+                    [out / "live_session.json"] if out is not None else []
+                ))
+                if out is not None and (out.resolve().is_relative_to(drop_timeline.resolve()) or
+                        (out / "live_session.json").resolve() in drop_timeline.resolve().parents):
+                    raise ValueError("drop timeline and live session need distinct writable file paths")
+                _check_out_dir(drop_timeline.parent)
+            if out is not None:
+                _check_report_output(out / "live_session.json", protected + (
+                    [drop_timeline] if drop_timeline is not None else []
+                ))
+        except (ValueError, OSError) as exc:
+            raise typer.BadParameter(str(exc), param_hint="--drop-timeline" if drop_timeline else "--out") from exc
+    trace_catches = catch_events or learn_colors_for is not None or preview_color_catches
+    if drop_timeline is not None or trace_catches:
+        from juggletrack.pipeline.source_binding import sha256_file
+
+        if local:
+            if not Path(src).is_file():
+                raise typer.BadParameter(f"file {src} does not exist", param_hint="source")
+            provenance["source_sha256"] = sha256_file(src)
+        if trace_catches and detections is None:
+            detector_info = dict(model=selected_model, imgsz=imgsz, confidence=conf, device=device)
+            if _is_local_path(selected_model) and Path(selected_model).is_file():
+                detector_info["weights_sha256"] = sha256_file(selected_model)
+    if drop_timeline is not None:
+        from juggletrack.pipeline.drop_timeline import DropTimeline
+
+        timeline = DropTimeline(source=src, provisional=provisional_drops)
     if detections is not None:
         from juggletrack.detect.fake import FakeDetector
 
-        detector = FakeDetector(_load_replay(detections, src if local else None))
+        detector = FakeDetector(_load_replay(detections, src if local else None,
+                                            provenance=provenance if timeline is not None or trace_catches else None))
     else:
         from juggletrack.detect.yolo import YOLODetector
 
         detector = YOLODetector(
-            model_path=_resolve_model(model), conf=conf, imgsz=imgsz, device=device,
+            model_path=selected_model, conf=conf, imgsz=imgsz, device=device,
         )
 
+    calibration_detector = None
+    calibration_info = None
+    if color_calibration_detections is not None:
+        from juggletrack.detect.fake import FakeDetector
+
+        calibration_info = {}
+        calibration_detector = FakeDetector(_load_replay(
+            color_calibration_detections, src, provenance=calibration_info))
+        if calibration_info.get("detector_source_binding") != "verified_detector_source":
+            raise typer.BadParameter("calibration replay requires verified detector source provenance",
+                                     param_hint="--color-calibration-detections")
+        calibration_info["mode"] = "saved_detection_replay_no_inference"
+    elif color_calibration_imgsz is not None:
+        calibration_detector = YOLODetector(
+            model_path=selected_model, conf=conf, imgsz=color_calibration_imgsz, device=device)
+        calibration_info = dict(detector_info or {}, imgsz=color_calibration_imgsz,
+                                mode="separate_prefix_inference")
+
+    profiles = []
+    if live_recovery_profile:
+        from juggletrack.detect.registered import BallProfile
+
+        try:
+            profiles = [BallProfile.model_validate_json(p.read_bytes()) for p in live_recovery_profile]
+        except (ValueError, OSError) as exc:
+            raise typer.BadParameter(str(exc), param_hint="--live-recovery-profile") from exc
+    config = RealtimeConfig(catch_matching=catch_matching.value)
+    confirmations: list[dict] = []
+    enrollment: dict = {}
+    support: dict = {}
+    preview = None
+    if preview_color_catches:
+        from juggletrack.pipeline.color_preview import ColorCatchPreview
+
+        preview = ColorCatchPreview(record=out is not None, config=config.analyze)
     try:
         final, fps = run_live(
-            src, detector, config=RealtimeConfig(),
+            src, detector, config=config,
             display=display, max_frames=max_frames,
+            **({"recovery_profiles": profiles, "recovery_after": live_recovery_after} if profiles else {}),
+            **({"learn_colors_for": learn_colors_for, "color_enrollment": enrollment,
+                "calibration_detector": calibration_detector}
+               if learn_colors_for is not None else {}),
+            **({"drop_timeline": timeline} if timeline is not None else {}),
+            **({"catch_events": confirmations} if catch_events else {}),
+            **({"color_preview": preview} if preview is not None else {}),
+            **({"color_support_evidence": support} if profiles or learn_colors_for is not None else {}),
         )
     except SourceOpenError as exc:
         if isinstance(src, int):
@@ -670,9 +1172,53 @@ def live(
         else:
             message = f"could not open source {src}"
         raise typer.BadParameter(message, param_hint="source") from exc
+    if (timeline is not None or trace_catches) and local and sha256_file(src) != provenance["source_sha256"]:
+        raise typer.BadParameter("source changed during the timeline recording", param_hint="source")
+    if (detector_info and "weights_sha256" in detector_info
+            and sha256_file(selected_model) != detector_info["weights_sha256"]):
+        raise typer.BadParameter("weights changed during the catch recording", param_hint="--model")
+    if timeline is not None:
+        timeline.report.update(provenance)
+        with _atomic_report(drop_timeline) as temporary:
+            temporary.write_text(json.dumps(timeline.report, indent=2) + "\n")
+    if calibration_info is not None:
+        enrollment["calibration_detector"] = calibration_info
     if out is not None:
-        out.mkdir(parents=True, exist_ok=True)
-        (out / "live_session.json").write_text(final.model_dump_json(indent=2))
+        with _atomic_report(out / "live_session.json") as temporary:
+            if catch_events or catch_matching != CatchMatching.time or profiles or learn_colors_for is not None:
+                report = final.model_dump()
+                if preview is not None:
+                    report["color_catch_previews"] = dict(schema_version=1, source=src,
+                        clock="live_source_relative_seconds", events=preview.records, **provenance)
+                    if detector_info is not None:
+                        report["color_catch_previews"]["detector"] = detector_info
+                if support:
+                    report["attached_support"] = support
+                if learn_colors_for is not None:
+                    report["color_enrollment"] = {**enrollment, **provenance}
+                    if detector_info is not None:
+                        report["color_enrollment"]["detector"] = detector_info
+                    report["throws_and_runs_scope"] = "primary_detector_only"
+                if profiles:
+                    report["live_recovery_profiles"] = [p.model_dump() for p in profiles]
+                    report["live_recovery_after"] = live_recovery_after
+                    report["live_recovery_clock"] = "live_source_relative_seconds"
+                    report["throws_and_runs_scope"] = "primary_detector_only"
+                if catch_matching != CatchMatching.time:
+                    report["catch_matching"] = catch_matching.value
+                if catch_events:
+                    report["catch_events"] = dict(schema_version=1, source=src,
+                        config=config.model_dump(), confirmations=confirmations, **provenance)
+                    if learn_colors_for is not None:
+                        report["catch_events"]["color_enrollment"] = enrollment
+                    if profiles:
+                        report["catch_events"]["live_recovery_after"] = live_recovery_after
+                        report["catch_events"]["live_recovery_clock"] = "live_source_relative_seconds"
+                    if detector_info is not None:
+                        report["catch_events"]["detector"] = detector_info
+                temporary.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+            else:
+                temporary.write_text(final.model_dump_json(indent=2))
     typer.echo(
         f"{final.runs_completed} runs, {final.catches_total} catches, "
         f"{final.drops_total} drops @ {fps:.0f} fps"
@@ -706,6 +1252,88 @@ def _pick_circle(image) -> tuple[int, int, int]:
     return round((x+bw/2)*sx), round((y+bh/2)*sy), round(min(bw*sx, bh*sy)/2)
 
 
+@balls.command("enroll-palette")
+def enroll_color_palette(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    selections: Path = typer.Option(..., exists=True, dir_okay=False,
+                                    help="JSON list of chronological [frame,x,y,radius] circles"),
+    before_s: float = typer.Option(..., "--before-s", "--before",
+                                   help="Exclusive source-session timestamp for every selection"),
+    note: str = typer.Option("Manual source circles; identity and visibility unverified.",
+                             help="Describe the props, warmup and selection visibility"),
+    out: Path = typer.Option(..., help="New directory for one/two profiles and enrollment receipt"),
+) -> None:
+    """Enroll one or two supported colors from at least three original source frames."""
+    import hashlib
+    import cv2
+
+    from juggletrack.data.color_palette import enroll_palette, write_palette
+
+    try:
+        if out.exists():
+            raise ValueError("palette output must be a new directory")
+        payload = selections.read_bytes()
+        profiles, receipt = enroll_palette(video, json.loads(payload), before_s=before_s, note=note)
+        receipt["selections_file"] = str(selections.resolve())
+        receipt["selections_file_sha256"] = hashlib.sha256(payload).hexdigest()
+        write_palette(out, profiles, receipt)
+    except (ValueError, OSError, cv2.error) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Saved {len(profiles)} supported color profiles and source receipt -> {out}")
+
+
+@balls.command("enroll-color")
+def enroll_color_source(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    frame: int = typer.Option(..., min=0, help="Zero-based source frame"),
+    circle: tuple[int, int, int] = typer.Option(..., help="Center X Y and full radius in source pixels"),
+    before_s: float = typer.Option(..., help="Declared exclusive cutoff in native session seconds"),
+    note: str = typer.Option(..., help="Describe the selected prop, visibility and pose"),
+    sample_hue_width: bool = typer.Option(False, help="Estimate hue tolerance from this surface"),
+    out: Path = typer.Option(..., help="New directory for profile.json and enrollment.json"),
+) -> None:
+    """Save a color profile with source hashes and a checked native-clock cutoff.
+
+    The declared cutoff does not verify that a ball is fully exposed or that a
+    run has not started. Review the original pose before reusing the profile.
+    """
+    import cv2
+
+    from juggletrack.data.color_enrollment import enroll_color, write_enrollment
+
+    try:
+        if out.exists():
+            raise ValueError("enrollment output must be a new directory")
+        profile, receipt = enroll_color(video, frame=frame, circle=circle, before_s=before_s,
+                                       note=note, sample_hue_width=sample_hue_width)
+        write_enrollment(out, profile, receipt)
+    except (ValueError, OSError, cv2.error) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Saved source-bound profile and enrollment receipt -> {out}")
+
+
+@balls.command("enroll-flights")
+def enroll_flight_colors(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    detections: Path = typer.Option(..., exists=True, dir_okay=False),
+    before: float = typer.Option(..., help="Inclusive source-session cutoff in seconds"),
+    broaden: bool = typer.Option(False, "--broaden", help="Experimental sqrt(2) radius and .85 saturation allowance"),
+    split_hues: bool = typer.Option(False, "--split-hues", help="Use shared one-or-two-mode palette grouping of prefix samples"),
+    out: Path = typer.Option(..., help="New directory for profiles and source-bound enrollment receipt"),
+) -> None:
+    """Export experimental colors from witnessed prefix flights; may abstain."""
+    import cv2
+
+    from juggletrack.data.flight_enrollment import enroll_flights
+
+    try:
+        report = enroll_flights(video, detections, out, before=before, broaden=broaden,
+                               split_hues=split_hues)
+    except (OSError, ValueError, cv2.error) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Saved {len(report['profiles'])} profiles to {out}; abstained={report['abstained']}")
+
+
 @balls.command("register")
 def register_color(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
@@ -714,6 +1342,9 @@ def register_color(
         None, help="Center X Y and full radius in upright source pixels",
     ),
     pick: bool = typer.Option(False, "--pick", help="Drag a box around one ball on screen"),
+    sample_hue_width: bool = typer.Option(
+        False, "--sample-hue-width", help="Set hue tolerance from the sampled ball surface",
+    ),
     out: Path = typer.Option(..., help="Write the reusable color profile JSON"),
 ) -> None:
     """Sample one uniformly colored ball at a known size."""
@@ -730,12 +1361,216 @@ def register_color(
             image = next((img for i, _, img in reader.frames() if i == frame), None)
         if image is None:
             raise ValueError(f"could not decode frame {frame}")
-        profile = register_ball(image, *(_pick_circle(image) if pick else circle))
+        profile = register_ball(
+            image, *(_pick_circle(image) if pick else circle),
+            sample_hue_width=sample_hue_width,
+        )
         with _atomic_report(out) as path:
             path.write_text(profile.model_dump_json(indent=2) + "\n", encoding="utf-8")
     except (OSError, ValueError, cv2.error) as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo(f"Saved ball profile to {out}")
+
+
+@app.command("inspect-profile-flights")
+def inspect_profile_flights(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    primary: Path = typer.Option(..., exists=True, file_okay=False, help="First analyze directory with saved detections"),
+    alternate: Path = typer.Option(..., exists=True, file_okay=False, help="Second detector run on the same recording"),
+    profile: Path = typer.Option(..., exists=True, dir_okay=False, help="Color and radius profile for the target prop"),
+    out: Path = typer.Option(..., help="Write unresolved flight evidence as JSON"),
+) -> None:
+    """Find uncounted incoming flights for visual review of catches, carries and misses."""
+    from juggletrack.eval.profile_catch_review import review_profile_catches
+
+    try:
+        inputs = [d / name for d in (primary, alternate) for name in ("analysis.json", "detections.jsonl")]
+        _check_report_output(out, [video, profile, *inputs])
+        report = review_profile_catches(video, primary, alternate, profile)
+        with _atomic_report(out) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{report['candidate_count']} unresolved flights for source review -> {out}")
+
+
+@app.command()
+def review_failed_receptions(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    analysis: Path = typer.Argument(..., exists=True, dir_okay=False),
+    windows: list[Path] = typer.Argument(..., exists=True, dir_okay=False,
+        help="Pairs of gallery manifest and focal review of a known failed reception."),
+    radius_px: float = typer.Option(..., help="Maximum incoming center error in native pixels"),
+    out: Path = typer.Option(..., help="New reviewed catch ledger"),
+) -> None:
+    """Correct reported catches for reviewed failed landings on the same incoming ball."""
+    from juggletrack.detect.seed_track import write_inspection
+    from juggletrack.practice.failed_receptions import review_failed_receptions as build
+
+    if len(windows) % 2:
+        raise typer.BadParameter("supply a manifest and focal review for each failed reception")
+    try:
+        report = build(video, analysis, list(zip(windows[::2], windows[1::2])), radius_px=radius_px)
+        write_inspection(out, report)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{report['automatic_catches']} automatic catches, "
+               f"{report['reviewed_catches']} after source review -> {out}")
+
+
+@app.command()
+def review_live_failed_reception(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    ledger: Path = typer.Argument(..., exists=True, dir_okay=False),
+    manifest: Path = typer.Argument(..., exists=True, dir_okay=False),
+    labels: Path = typer.Argument(..., exists=True, dir_okay=False),
+    catch_index: int = typer.Option(..., help="One-based confirmation order"),
+    radius_px: float = typer.Option(..., help="Maximum incoming center error in native pixels"),
+    out: Path = typer.Option(..., help="New source-review outcome; original ledger is preserved"),
+) -> None:
+    """Link one issued live catch to a reviewed same-prop escape without changing its ledger."""
+    from juggletrack.detect.seed_track import write_inspection
+    from juggletrack.practice.live_failed_reception import review_live_failed_reception as build
+
+    try:
+        report = build(video, ledger, manifest, labels,
+                       catch_index=catch_index, radius_px=radius_px)
+        write_inspection(out, report)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Confirmation {catch_index} linked to source-reviewed escape; "
+               f"{report['original_confirmed_count']} original confirmations preserved -> {out}")
+
+
+@app.command()
+def review_drops(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    analysis: Path = typer.Argument(..., exists=True, dir_okay=False),
+    retained: list[str] | None = typer.Option(None, help="Observed control. Repeat DROP_INDEX:FIRST_FRAME:LAST_FRAME."),
+    confirmed: list[str] | None = typer.Option(None, help="Observed loss. Repeat DROP_INDEX:FIRST_FRAME:LAST_FRAME."),
+    observed_loss: list[str] | None = typer.Option(None, help="Source-witnessed unreported loss. Repeat zero-based inclusive FIRST_FRAME:LAST_FRAME; first < last. Adds a source-only interval, no exact time or run owner."),
+    assert_no_matching_drop: bool = typer.Option(False, help="Assert EACH observed loss has no matching existing automatic event, including unreviewed or retained events. Overlapping events/marks/additions are rejected; inspect all events first."),
+    reviewer: str = typer.Option("unspecified", help="Who checked the source frames, e.g. human or model_assisted."),
+    out: Path = typer.Option(..., help="Save the reviewed totals and run-end estimates as a separate JSON file."),
+) -> None:
+    """Review automatic drops or add visually witnessed unreported losses to a separate report.
+
+    Observed losses require --reviewer human or model_assisted and
+    --assert-no-matching-drop. Use --confirmed for matching automatic alarms.
+    Disjoint frames alone do not prove distinct losses. Source-only additions
+    never alter catches, automatic analysis or run attribution.
+    """
+    from juggletrack.practice.drop_review import review_drops as build_report
+
+    try:
+        _check_report_output(out, [video, analysis, analysis.parent / "detections.jsonl"])
+        report = build_report(video, analysis, retained or [], confirmed or [], reviewer,
+                              observed_loss or [], assert_no_matching_drop)
+        with _atomic_report(out) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{report['automatic_drops']} automatic drops, {report['drops_after_review']} after review "
+               f"({report['unreviewed_drops']} unreviewed, {report['observed_losses']} source-only), {report['counted_catches']} catches -> {out}")
+
+
+@app.command("catch-review-page")
+def catch_review_page(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    report: Path = typer.Argument(..., exists=True, dir_okay=False, help="Candidate reception report"),
+    primary_analysis: Path = typer.Option(..., exists=True, dir_okay=False, help="Original primary analysis.json"),
+    out: Path = typer.Option(..., help="New directory for the review page and source-frame previews"),
+    before: float = typer.Option(.55, min=0, help="Seconds to include before each reported catch"),
+    after: float = typer.Option(.45, min=0, help="Seconds to include after each reported catch"),
+) -> None:
+    """Inspect proposed additions, mark contact and export or reopen a reviewed count."""
+    from juggletrack.practice.catch_review import export_catch_review
+
+    try:
+        manifest = export_catch_review(video, report, primary_analysis, out, before, after)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{len(manifest['candidates'])} candidate catches to review in {out / 'index.html'}")
+
+
+@app.command("review-catch-differences")
+def catch_difference_review(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    primary: Path = typer.Option(..., exists=True, file_okay=False, help="Accepted analyze output directory"),
+    alternate: Path = typer.Option(..., exists=True, file_okay=False, help="Second analyze output for the same video"),
+    out: Path = typer.Option(..., help="Write candidate catches and source-frame evidence as JSON"),
+) -> None:
+    """Review extra catches supported by two saved detector runs, for example at two resolutions."""
+    from juggletrack.eval.catch_differences import review_catch_differences
+
+    try:
+        inputs = [d / name for d in (primary, alternate) for name in ("analysis.json", "detections.jsonl")]
+        _check_report_output(out, [video, *inputs])
+        report = review_catch_differences(video, primary, alternate)
+        with _atomic_report(out) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{report['candidate_count']} additional catches for review -> {out}")
+
+
+@balls.command("review-receptions")
+def review_template_events(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    gallery: list[Path] = typer.Option(..., exists=True, dir_okay=False),
+    review: list[Path] = typer.Option(..., exists=True, dir_okay=False, help="Focal reviews in gallery order"),
+    radius_px: float = typer.Option(..., help="Ball radius in native enrollment pixels"),
+    profile: list[Path] = typer.Option(..., exists=True, dir_okay=False, help="Registered target ball colors"),
+    accepted_analysis: Path = typer.Option(..., exists=True, dir_okay=False, help="Existing target analysis"),
+    out: Path = typer.Option(..., help="Write additional candidate receptions and source observations"),
+    enrollment_video: Path | None = typer.Option(None, exists=True, dir_okay=False),
+) -> None:
+    """Queue candidate receptions for review outside the existing runs."""
+    import cv2
+
+    from juggletrack.detect.template_receptions import review_template_receptions
+
+    enrollment = enrollment_video or video
+    try:
+        _check_report_output(out, [video, enrollment, *gallery, *review, *profile, accepted_analysis])
+        report = review_template_receptions(video, enrollment, gallery, review, radius_px, profile, accepted_analysis)
+        with _atomic_report(out) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    except (ValueError, OSError, cv2.error) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{report['candidate_count']} candidate receptions for review outside accepted runs -> {out}")
+
+
+@balls.command("propose-templates")
+def propose_reviewed_templates(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    gallery: list[Path] = typer.Option(..., exists=True, dir_okay=False, help="One source gallery per flight"),
+    review: list[Path] = typer.Option(..., exists=True, dir_okay=False, help="Focal reviews in gallery order"),
+    radius_px: float = typer.Option(..., help="Ball radius in native enrollment pixels"),
+    out: Path = typer.Option(..., help="Write experimental moving ball proposals as JSONL"),
+    enrollment_video: Path | None = typer.Option(None, exists=True, dir_okay=False,
+                                                 help="Video used for the galleries; defaults to target video"),
+) -> None:
+    """Find a familiar moving prop using reviewed airborne appearances."""
+    import cv2
+
+    from juggletrack.detect.review_templates import enroll_review_templates, template_proposals
+    from juggletrack.pipeline.offline import save_detections_jsonl
+    from juggletrack.video.reader import VideoReader
+
+    enrollment = enrollment_video or video
+    try:
+        _check_report_output(out, [video, enrollment, *gallery, *review])
+        bank, radius = enroll_review_templates(enrollment, gallery, review, radius_px)
+        with VideoReader(video) as reader, _atomic_report(out) as path:
+            save_detections_jsonl(template_proposals(reader.frames(), bank, radius), path)
+            decoded = reader.decoded_span.frames
+            if not decoded:
+                raise ValueError("could not decode any target frames")
+            _warn_if_short(video, decoded, reader.info.frame_count)
+    except (OSError, ValueError, cv2.error) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Saved proposals from {decoded} frames using {len(bank)} source appearances -> {out}")
 
 
 @balls.command("propose")
@@ -745,6 +1580,12 @@ def propose_colors(
         ..., exists=True, dir_okay=False, help="Repeat for each ball color",
     ),
     out: Path = typer.Option(..., help="Write candidate detections as JSONL"),
+    ballistic_apex: bool = typer.Option(
+        False, help="Experimental: five-position color apex witness; camera and carry artifacts remain",
+    ),
+    merge_overlapping_profiles: bool = typer.Option(
+        False, help="Experimental: merge nearby proposals from overlapping hue profiles; may miss balls",
+    ),
 ) -> None:
     """Export offline candidates for visual review with analyze --detections."""
     import cv2
@@ -755,6 +1596,8 @@ def propose_colors(
 
     try:
         _check_report_output(out, [video, *profile])
+        if ballistic_apex and merge_overlapping_profiles:
+            raise ValueError("--ballistic-apex cannot combine with --merge-overlapping-profiles")
         profiles = []
         for source in profile:
             try:
@@ -770,7 +1613,15 @@ def propose_colors(
                     decoded += 1
                     yield row
 
-            save_detections_jsonl(registered_proposals(frames(), profiles), path)
+            if ballistic_apex:
+                from juggletrack.detect.ballistic_color import ballistic_color_proposals
+                proposals = ballistic_color_proposals(frames(), profiles)
+            else:
+                proposals = registered_proposals(
+                    frames(), profiles,
+                    profile_merge_fraction=.75 if merge_overlapping_profiles else 0.,
+                )
+            save_detections_jsonl(proposals, path)
             if not decoded:
                 raise ValueError("could not decode any frames")
             _warn_if_short(video, decoded, reader.info.frame_count)
@@ -780,6 +1631,280 @@ def propose_colors(
     if empty:
         typer.echo("No moving candidates matched the registered profiles.")
     typer.echo(f"Saved candidates from {decoded} frames to {out}")
+
+
+@app.command()
+def reception_motion(
+    manifest: Path = typer.Argument(..., exists=True, dir_okay=False),
+    review: Path = typer.Argument(..., exists=True, dir_okay=False),
+    out: Path = typer.Option(..., help="Write paired positions and consecutive relative velocities"),
+) -> None:
+    """Measure one reviewed ball's position and motion relative to its receiving palm."""
+    from juggletrack.eval.focal_track import reception_motion as measure
+
+    try:
+        _check_report_output(out, [manifest, review])
+        report = measure(manifest, review)
+        with _atomic_report(out) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{report['paired_frames']} of {len(report['frames'])} frames have both centers -> {out}")
+
+
+@app.command()
+def reception_separation(
+    coordinates: Path = typer.Argument(..., exists=True, dir_okay=False,
+        help="Coordinate JSON, or a paired source review when using --manifest"),
+    out: Path = typer.Option(..., help="Write causal coordinate-only separation diagnostics"),
+    manifest: Path | None = typer.Option(None, exists=True, dir_okay=False,
+        help="Native frame gallery manifest for a paired source review"),
+    ball_error_px: float | None = typer.Option(None, min=0, help="Reviewed ball's radial error bound in pixels"),
+    palm_error_px: float | None = typer.Option(None, min=0, help="Reviewed palm's radial error bound in pixels"),
+    from_closest_approach: bool = typer.Option(False, "--from-closest-approach",
+        help="Use the nearest observed ball–palm separation 40–250 ms before each frame"),
+) -> None:
+    """Measure ball–palm separation with positional uncertainty."""
+    from juggletrack.eval.reception_separation import export_separation, reviewed_separation
+
+    try:
+        _check_report_output(out, [coordinates] if manifest is None else [coordinates, manifest])
+        if manifest is None:
+            if ball_error_px is not None or palm_error_px is not None:
+                raise ValueError("standalone coordinates specify error_px on each point")
+            report = export_separation(coordinates, from_closest_approach=from_closest_approach)
+        else:
+            report = reviewed_separation(manifest, coordinates, ball_error_px=ball_error_px,
+                                         palm_error_px=palm_error_px, from_closest_approach=from_closest_approach)
+        with _atomic_report(out) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{len(report['frames'])} coordinate rows -> {out}")
+
+
+@app.command()
+def reception_intervals(
+    manifest: Path = typer.Argument(..., exists=True, dir_okay=False),
+    review: Path = typer.Argument(..., exists=True, dir_okay=False),
+    reported_catch_t: float | None = typer.Option(None, help="Matched catch time in session seconds, if reported"),
+    out: Path = typer.Option(..., help="Write reviewed support and release interval measurements"),
+) -> None:
+    """Summarize reviewed ball/palm intervals without deciding retention or changing counts."""
+    from juggletrack.eval.reception_intervals import reception_intervals as measure
+
+    try:
+        _check_report_output(out, [manifest, review])
+        report = measure(manifest, review, reported_catch_t=reported_catch_t)
+        with _atomic_report(out) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{len(report['spans'])} reviewed state intervals -> {out}")
+
+
+@app.command()
+def focal_proposal_eval(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    manifest: Path = typer.Argument(..., exists=True, dir_okay=False),
+    review: Path = typer.Argument(..., exists=True, dir_okay=False),
+    detections: Path = typer.Argument(..., exists=True, dir_okay=False),
+    radius_px: float = typer.Option(..., help="Match radius in native displayed source pixels"),
+    conf: float = typer.Option(0.0, min=0, max=1, help="Minimum saved proposal confidence"),
+    nearest: int = typer.Option(3, min=1, help="Nearest eligible proposals retained per scored frame"),
+    compare: Path | None = typer.Option(None, exists=True, dir_okay=False,
+        help="Compare a second saved detector stream on the same reviewed centers"),
+    out: Path = typer.Option(..., help="Write focal raw detector coverage and pixel offsets to JSON"),
+) -> None:
+    """Check raw detector proposals near one reviewed ball, without track identities."""
+    from juggletrack.eval.focal_track import compare_focal_proposals, score_focal_proposals
+
+    try:
+        streams = [detections] if compare is None else [detections, compare]
+        inputs = [video, manifest, review, *streams]
+        inputs.extend(p.with_name("analysis.json") for p in streams if p.with_name("analysis.json").exists())
+        _check_report_output(out, inputs)
+        report = score_focal_proposals(video, manifest, review, detections,
+                                      radius_px=radius_px, min_conf=conf, nearest=nearest)
+        if compare is not None:
+            alternate = score_focal_proposals(video, manifest, review, compare,
+                                              radius_px=radius_px, min_conf=conf, nearest=nearest)
+            report["comparison"] = compare_focal_proposals(report, alternate)
+        with _atomic_report(out) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    counts = report["counts"]
+    typer.echo(f"Raw proposals cover {counts['matched']}/{counts['scored']} definite ball centers; "
+               f"{counts['unmatched']} unmatched, {counts['unscored']} unscored. "
+               f"Detector source {report['detector_source_binding']} -> {out}")
+    if compare is not None:
+        result = report["comparison"]
+        typer.echo(f"Either stream covered {result['either_matched']}/{result['scored']} positions. "
+                   f"Primary alone covered {len(result['frames']['primary_only'])}, "
+                   f"comparison alone covered {len(result['frames']['alternate_only'])}.")
+
+
+@app.command()
+def synthetic_catch_eval(
+    manifest: Path = typer.Argument(..., exists=True, dir_okay=False, help="Single synthetic scene manifest"),
+    analysis: Path = typer.Argument(..., exists=True, dir_okay=False),
+    tolerance_px: float = typer.Option(..., help="Maximum median flight error in native pixels"),
+    min_frames: int = typer.Option(6, min=1, help="Minimum shared airborne source frames"),
+    out: Path = typer.Option(..., help="Write per-report identity and signed clock errors to JSON"),
+) -> None:
+    """Score offline events or a live --catch-events ledger against the scripted flights."""
+    from juggletrack.eval.synthetic_catches import score_synthetic_catches
+
+    try:
+        scene = manifest.parent
+        _check_report_output(out, [manifest, analysis, scene / "scene.mp4",
+                                   scene / "annotations.json", scene / "detections.jsonl"])
+        report = score_synthetic_catches(manifest, analysis, tolerance_px=tolerance_px, min_frames=min_frames)
+        with _atomic_report(out) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{report['counts']['catch']}/{report['expected_receptions']} scripted receptions matched "
+               f"from {report['reported']} reported catches -> {out}")
+
+
+@app.command()
+def focal_arc_eval(
+    manifest: Path = typer.Argument(..., exists=True, dir_okay=False),
+    review: Path = typer.Argument(..., exists=True, dir_okay=False),
+    analysis: Path = typer.Argument(..., exists=True, dir_okay=False),
+    max_median_error_px: float = typer.Option(..., help="Maximum median native pixel error"),
+    min_frames: int = typer.Option(3, min=1, help="Minimum overlapping definite airborne marks"),
+    contact_frames: tuple[int, int] | None = typer.Option(
+        None, help="Inclusive decoded contact frame pair, both in the gallery"),
+    out: Path = typer.Option(..., help="Write fitted-arc evidence and catch timing to JSON"),
+) -> None:
+    """Evaluate fitted arc identity against one source-reviewed airborne ball."""
+    from juggletrack.eval.focal_arc import score_focal_arcs
+
+    try:
+        _check_report_output(out, [manifest, review, analysis])
+        report = score_focal_arcs(
+            manifest, review, analysis, min_frames=min_frames,
+            max_median_error_px=max_median_error_px, contact_frames=contact_frames)
+        with _atomic_report(out) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Focal arc {report['status']}: {report['candidate_arc_ids']}; "
+               f"analysis source {report['analysis_source_binding']} -> {out}")
+
+
+@app.command()
+def focal_track_eval(
+    manifest: Path = typer.Argument(..., exists=True, dir_okay=False),
+    review: Path = typer.Argument(..., exists=True, dir_okay=False),
+    tracks: Path = typer.Argument(..., exists=True, dir_okay=False),
+    radius_px: float = typer.Option(..., help="Maximum center distance in displayed source pixels"),
+    seed_frame: int | None = typer.Option(None, min=0, help="Default: first definitely visible annotation"),
+    out: Path = typer.Option(..., help="Write per-frame identity and center coverage to JSON"),
+) -> None:
+    """Follow one track ID from a marked ball and compare it with the later source frames."""
+    from juggletrack.eval.focal_track import score_focal_track
+
+    try:
+        _check_report_output(out, [manifest, review, tracks])
+        report = score_focal_track(manifest, review, tracks, radius_px=radius_px, seed_frame=seed_frame)
+        with _atomic_report(out) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    counts = report["counts"]
+    if report["seed"]["status"] == "matched":
+        typer.echo(f"{counts['matched']} fixed-ID matches in {counts['post_seed_visible']} "
+                   f"subsequent visible frames -> {out}")
+    else:
+        typer.echo(f"Seed {report['seed']['status']}. Fixed-ID coverage unavailable -> {out}")
+
+
+@app.command()
+def tracks(
+    detections: Path = typer.Argument(..., exists=True, dir_okay=False),
+    out: Path = typer.Option(..., "--out", dir_okay=False, help="New JSON output file"),
+    method: str = typer.Option("motion", help="Association method: motion or nearest"),
+    video: Path | None = typer.Option(None, exists=True, dir_okay=False,
+        help="Record the source digest and check detection frame timestamps against this video"),
+    max_gap_s: float = typer.Option(.2, min=0, help="Track retention gap in seconds"),
+    max_distance: float = typer.Option(.08, min=0, help="Maximum normalized center distance"),
+) -> None:
+    """Export provisional detection identities for trajectory review."""
+    from juggletrack.tracking.export import export_tracks
+
+    if method not in ("motion", "nearest"):
+        raise typer.BadParameter("must be motion or nearest", param_hint="--method")
+    try:
+        count = export_tracks(detections, out, method=method, max_gap_s=max_gap_s,
+                              max_distance=max_distance, video=video)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Exported {count} observed points to {out}")
+
+
+@app.command('inspect-catch-followthrough')
+def inspect_catch_followthrough_command(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    analysis: Path = typer.Option(..., exists=True, dir_okay=False),
+    detections: Path = typer.Option(..., exists=True, dir_okay=False),
+    out: Path = typer.Option(..., help='New unresolved review-proposal JSON file'),
+) -> None:
+    """Inspect observed detector descent after counted flights; no event changes."""
+    from juggletrack.detect.catch_followthrough import inspect_catch_followthrough
+    from juggletrack.detect.seed_track import write_inspection
+
+    if out.exists() or out.is_symlink():
+        raise typer.BadParameter('output must be a new file', param_hint='--out')
+    try:
+        report = inspect_catch_followthrough(video, analysis, detections)
+        write_inspection(out, report)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    coverage = report['coverage']
+    typer.echo(f"Saved {coverage['proposals']} unresolved proposals; "
+               f"{coverage['fit_supported']}/{coverage['counted_reports']} reports have "
+               f"enough observed follow-through for this gate -> {out}")
+    geometry = {
+        'insufficient_overlap': 'too few overlapping positions',
+        'outside_incoming_fit': 'backward path diverges from the incoming flight',
+        'near_incoming_fit': 'backward positions lie near the incoming flight fit',
+        'near_multiple_fits': 'backward path overlaps multiple fitted flights',
+    }
+    for proposal in report['proposals']:
+        summary = proposal['reverse_summary']
+        distance = summary['median_distance_px']
+        detail = (f" ({distance:.1f} px median over {summary['overlapping_positions']} positions)"
+                  if distance is not None else '')
+        first, last = proposal['suggested_review_frames']
+        typer.echo(f"Arc {proposal['arc_id']} · {geometry[summary['status']]}{detail}. "
+                   f"Inspect source frames {first}–{last}.")
+
+
+@app.command('inspect-seed-track')
+def inspect_seed_track_command(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    detections: Path = typer.Option(..., exists=True, dir_okay=False),
+    seed_row: int | None = typer.Option(None, min=0, help='Zero-based nonempty raw detector row'),
+    at_pixel: tuple[int, int, int] | None = typer.Option(
+        None, help='Select the detector box containing this native source pixel.', metavar='FRAME X Y'),
+    out: Path = typer.Option(..., help='New inspection JSON file'),
+    max_frames: int = typer.Option(30, min=1, max=300),
+) -> None:
+    """Experimentally follow source pixels after one raw detector seed; no event counts."""
+    from juggletrack.detect.seed_track import inspect_seed_track, write_inspection
+
+    if out.exists() or out.is_symlink():
+        raise typer.BadParameter('output must be a new file', param_hint='--out')
+    try:
+        report = inspect_seed_track(video, detections, seed_row=seed_row, at_pixel=at_pixel, max_frames=max_frames)
+        write_inspection(out, report)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Saved {len(report['frames'])} inspection rows to {out}")
 
 
 if __name__ == "__main__":

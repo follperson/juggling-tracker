@@ -76,6 +76,16 @@ class CatchEvent(BaseModel):
     arc_id: int
 
 
+class TimedCatch(CatchEvent):
+    """Reported source time and the geometric landing that established this catch."""
+
+    crossing_t: float
+    crossing_x: float
+    timing_source: Literal["hand_line", "ball_motion"]
+    frame_idx: int | None = Field(default=None, ge=0)
+    motion_interval_s: tuple[float, float] | None = None
+
+
 class DropEvent(BaseModel):
     t: float
     x: float
@@ -101,10 +111,21 @@ class Run(BaseModel):
     quality: float = 0.0
 
 
+class ColorRecoveredRun(Run):
+    """A separately witnessed crossing sequence with its own measured hand height."""
+
+    hand_line_y: float
+
+
 class SessionResult(BaseModel):
     schema_version: str = SCHEMA_VERSION
-    runs: list[Run] = Field(default_factory=list)
+    runs: list[ColorRecoveredRun | Run] = Field(default_factory=list)
     drops: list[DropEvent] = Field(default_factory=list)
     arcs: list[Arc] = Field(default_factory=list)
     hand_line_y: float = 0.0
+    catches: list[TimedCatch] | None = None
     meta: dict[str, float | int | str] = Field(default_factory=dict)
+
+
+def run_hand_line(run: Run, session_height: float) -> float:
+    return run.hand_line_y if isinstance(run, ColorRecoveredRun) else session_height

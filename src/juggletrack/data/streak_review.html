@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Visible streak support review</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #17212b; color: #eef3f6; }
+    body { max-width: 1180px; margin: 0 auto; padding: 1rem; }
+    h1 { margin-bottom: .25rem; }
+    p { max-width: 1000px; }
+    button, input, select { font: inherit; padding: .45rem .6rem; margin: .2rem; }
+    button { cursor: pointer; }
+    button:disabled { cursor: default; opacity: .5; }
+    label { display: inline-flex; align-items: center; gap: .35rem; margin: .25rem .6rem .25rem 0; }
+    #toolbar, #annotation-controls, #review-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin: .5rem 0; }
+    #position { margin: 0 .5rem; }
+    #viewport { max-height: 65vh; overflow: auto; border: 1px solid #81909b; background: #0c1218; }
+    canvas { display: block; cursor: crosshair; touch-action: none; }
+    #status { min-height: 1.5em; color: #9de5ff; }
+    #saved-list { padding-left: 1.4rem; }
+    a { color: #9de5ff; }
+    input[type="number"] { width: 5.5rem; }
+    #note { min-width: min(30rem, 80vw); }
+  </style>
+</head>
+<body>
+  <h1>Visible streak support</h1>
+  <p>Annotate what is visible in each source frame. Drag around an object's visible extent, then optionally click its two visible support ends. Endpoints are unordered; they do not establish exposure endpoints or direction. Held balls and distractors are valid observations. Skip anything you cannot locate. No box means unreviewed, never a negative label. Existing annotations are saved marks; this page does not claim they were automatically or previously reviewed.</p>
+
+  <section id="toolbar" aria-label="Frame navigation">
+    <button id="prev" type="button">← Previous</button>
+    <button id="next" type="button">Next →</button>
+    <label for="zoom">Zoom
+      <select id="zoom"><option value="0.5">50%</option><option value="1" selected>100%</option><option value="2">200%</option><option value="4">400%</option></select>
+    </label>
+    <span id="position"></span>
+    <a id="original" target="_blank" rel="noopener">Open original PNG</a>
+  </section>
+
+  <div id="viewport"><canvas id="canvas" aria-label="Native resolution source frame. Drag to mark an extent; click twice inside it to add unordered visible support ends."></canvas></div>
+
+  <section id="annotation-controls" aria-label="Annotation details">
+    <label for="state">Object state
+      <select id="state"><option value="airborne">Airborne</option><option value="held">Held</option><option value="distractor">Distractor</option><option value="uncertain">Uncertain</option></select>
+    </label>
+    <label for="confidence">Confidence
+      <select id="confidence"><option value="approximate">Approximate</option><option value="clear">Clear</option><option value="uncertain">Uncertain</option></select>
+    </label>
+    <label for="uncertainty">Boundary uncertainty ± native px
+      <input id="uncertainty" type="number" min="0" step="any" value="5">
+    </label>
+    <label for="note">Annotation note
+      <input id="note" size="65" placeholder="Occlusion, color bleed, identity or other uncertainty">
+    </label>
+    <button id="save" type="button">Save object</button>
+    <button id="clear" type="button">Clear draft</button>
+    <button id="undo" type="button">Undo last saved object</button>
+  </section>
+
+  <section id="review-controls" aria-label="Review provenance and export">
+    <label for="reviewer">Reviewer identity
+      <input id="reviewer" autocomplete="name" placeholder="Required to save and export">
+    </label>
+    <label for="method">Review method
+      <select id="method"><option value="human">Human</option><option value="ai_source_review">AI source review</option><option value="synthetic">Synthetic/test</option></select>
+    </label>
+    <button id="download" type="button">Download observations JSON</button>
+  </section>
+
+  <h2>Saved objects in this package</h2>
+  <p id="saved-summary"></p>
+  <ol id="saved-list"></ol>
+  <p id="status" role="status" aria-live="polite"></p>
+
+  <script>
+    'use strict';
+
+    const manifest = __MANIFEST__;
+    const $ = (id) => document.getElementById(id);
+    const canvas = $('canvas');
+    const context = canvas.getContext('2d');
+    const image = new Image();
+    const validStates = new Set(['airborne', 'held', 'distractor', 'uncertain']);
+    const validConfidences = new Set(['clear', 'approximate', 'uncertain']);
+
+    let frameIndex = 0;
+    let gesture = null;
+    let draftBox = null;
+    let draftEnds = [];
+    let observations = [];
+    let imageReady = false;
+    let loadGeneration = 0;
+    let storageAvailable = true;
+
+    function frame() { return manifest.frames[frameIndex]; }
+    function identityKey() {
+      const reviewer = $('reviewer').value.trim();
+      const range = `${manifest.frames[0].frame_idx}-${manifest.frames[manifest.frames.length - 1].frame_idx}`;
+      return reviewer ? `streak-review:v1:${manifest.source.sha256}:${range}:${manifest.use}:${encodeURIComponent(reviewer)}` : null;
+    }
+    function status(message) { $('status').textContent = message; }
+    function validObservation(item) {
+      if (!item || !Number.isInteger(item.frame_idx) || !validStates.has(item.state) ||
+          !validConfidences.has(item.confidence) || !Array.isArray(item.extent_xyxy) ||
+          item.extent_xyxy.length !== 4 || !Number.isFinite(item.uncertainty_px) ||
+          item.uncertainty_px < 0 || typeof item.note !== 'string' || !item.note.trim()) return false;
+      const [x1, y1, x2, y2] = item.extent_xyxy;
+      if (![x1, y1, x2, y2].every(Number.isFinite) || x1 < 0 || y1 < 0 ||
+          x2 > manifest.source.width || y2 > manifest.source.height || x1 >= x2 || y1 >= y2) return false;
+      if (item.support_endpoints_xy !== null) {
+        if (!Array.isArray(item.support_endpoints_xy) || item.support_endpoints_xy.length !== 2) return false;
+        if (!item.support_endpoints_xy.every((point) => Array.isArray(point) && point.length === 2 &&
+            point.every(Number.isFinite) && point[0] >= x1 && point[0] <= x2 && point[1] >= y1 && point[1] <= y2)) return false;
+      }
+      return manifest.frames.some((entry) => entry.frame_idx === item.frame_idx);
+    }
+
+    function loadSaved() {
+      observations = [];
+      const key = identityKey();
+      if (!key) { renderSavedList(); return; }
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) { renderSavedList(); return; }
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) throw new Error('Saved data is not a list');
+        observations = parsed.filter(validObservation);
+        if (observations.length !== parsed.length) status('Some invalid saved marks were ignored.');
+      } catch (error) {
+        observations = [];
+        status('Saved browser data could not be read. Starting with no marks for this reviewer.');
+      }
+      renderSavedList();
+    }
+
+    function saveLocal() {
+      const key = identityKey();
+      if (!key) { status('Enter a reviewer identity to save marks in this browser.'); return false; }
+      try {
+        localStorage.setItem(key, JSON.stringify(observations));
+        storageAvailable = true;
+        return true;
+      } catch (error) {
+        storageAvailable = false;
+        status('Browser storage is unavailable or full; download the JSON to preserve these marks.');
+        return false;
+      }
+    }
+
+    function renderSavedList() {
+      const list = $('saved-list');
+      list.replaceChildren();
+      const onFrame = observations.filter((item) => item.frame_idx === frame().frame_idx);
+      $('saved-summary').textContent = `${observations.length} saved object${observations.length === 1 ? '' : 's'} across ${new Set(observations.map((item) => item.frame_idx)).size} frame(s). Current frame: ${onFrame.length}.`;
+      for (const item of onFrame) {
+        const row = document.createElement('li');
+        const [x1, y1, x2, y2] = item.extent_xyxy;
+        row.textContent = `${item.state}, ${item.confidence}; extent (${x1.toFixed(1)}, ${y1.toFixed(1)})–(${x2.toFixed(1)}, ${y2.toFixed(1)}); ${item.support_endpoints_xy ? 'two unordered support ends' : 'no support ends'}; ±${item.uncertainty_px}px; ${item.note}`;
+        list.appendChild(row);
+      }
+      $('undo').disabled = observations.length === 0;
+    }
+
+    function drawExtent(extent, color) {
+      context.strokeStyle = color;
+      context.strokeRect(extent[0], extent[1], extent[2] - extent[0], extent[3] - extent[1]);
+    }
+
+    function drawEnd(point, color) {
+      context.fillStyle = color;
+      context.beginPath();
+      context.arc(point[0], point[1], 5 / Number($('zoom').value), 0, Math.PI * 2);
+      context.fill();
+    }
+
+    function render() {
+      if (!imageReady || !image.naturalWidth || !image.naturalHeight) return;
+      const zoom = Number($('zoom').value);
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      canvas.style.width = `${canvas.width * zoom}px`;
+      canvas.style.height = `${canvas.height * zoom}px`;
+      context.drawImage(image, 0, 0);
+      context.lineWidth = 2 / zoom;
+      for (const item of observations.filter((entry) => entry.frame_idx === frame().frame_idx)) {
+        drawExtent(item.extent_xyxy, '#47ff86');
+        for (const point of item.support_endpoints_xy || []) drawEnd(point, '#73c9ff');
+      }
+      if (draftBox) drawExtent(draftBox, '#ffdf65');
+      for (const point of draftEnds) drawEnd(point, '#ffdf65');
+    }
+
+    function loadFrame() {
+      loadGeneration += 1;
+      const generation = loadGeneration;
+      imageReady = false;
+      gesture = null;
+      draftBox = null;
+      draftEnds = [];
+      const selected = frame();
+      $('prev').disabled = frameIndex === 0;
+      $('next').disabled = frameIndex === manifest.frames.length - 1;
+      $('position').textContent = `Frame ${selected.frame_idx}, ${Number(selected.t).toFixed(6)} s — ${manifest.source.width} × ${manifest.source.height} native pixels — ${manifest.use}`;
+      $('original').href = selected.image;
+      $('original').textContent = 'Open original PNG';
+      const expectedImageUrl = new URL(selected.image, document.baseURI).href;
+      renderSavedList();
+      status('Loading source pixels…');
+      image.onload = () => {
+        if (generation !== loadGeneration || image.currentSrc !== expectedImageUrl) return;
+        if (image.naturalWidth !== manifest.source.width || image.naturalHeight !== manifest.source.height) {
+          status('Source dimensions do not match the manifest; annotations are disabled.');
+          return;
+        }
+        imageReady = true;
+        render();
+        status('Source loaded. Drag a visible extent; optional two endpoint clicks; then save.');
+      };
+      image.onerror = () => {
+        if (generation === loadGeneration && image.src === expectedImageUrl) status('Source PNG failed to load; annotations are disabled. Use Open original PNG to inspect it.');
+      };
+      image.src = selected.image;
+    }
+
+    function pointFromEvent(event) {
+      const bounds = canvas.getBoundingClientRect();
+      if (!bounds.width || !bounds.height) return null;
+      const x = (event.clientX - bounds.left) * canvas.width / bounds.width;
+      const y = (event.clientY - bounds.top) * canvas.height / bounds.height;
+      return [Math.min(canvas.width, Math.max(0, x)), Math.min(canvas.height, Math.max(0, y))];
+    }
+
+    canvas.addEventListener('pointerdown', (event) => {
+      if (!imageReady || event.button !== 0) return;
+      const start = pointFromEvent(event);
+      if (!start) return;
+      gesture = { pointerId: event.pointerId, frameIndex, start };
+      canvas.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    });
+
+    canvas.addEventListener('pointerup', (event) => {
+      if (!gesture || gesture.pointerId !== event.pointerId || gesture.frameIndex !== frameIndex || !imageReady) return;
+      const active = gesture;
+      gesture = null;
+      const end = pointFromEvent(event);
+      if (!end) { render(); return; }
+      const width = Math.abs(end[0] - active.start[0]);
+      const height = Math.abs(end[1] - active.start[1]);
+      if (width > 0 && height > 0) {
+        draftBox = [Math.min(active.start[0], end[0]), Math.min(active.start[1], end[1]),
+          Math.max(active.start[0], end[0]), Math.max(active.start[1], end[1])];
+        draftEnds = [];
+      } else if (draftBox && end[0] >= draftBox[0] && end[0] <= draftBox[2] && end[1] >= draftBox[1] && end[1] <= draftBox[3]) {
+        if (draftEnds.length < 2) draftEnds.push(end);
+        else status('This draft already has two support ends; clear it to start again.');
+      } else {
+        status(draftBox ? 'Endpoint must lie inside the visible extent.' : 'Drag to draw an extent with nonzero width and height.');
+      }
+      render();
+    });
+
+    canvas.addEventListener('pointercancel', () => { gesture = null; render(); status('Pointer gesture cancelled; draft marks were kept.'); });
+    canvas.addEventListener('lostpointercapture', () => { gesture = null; });
+    $('zoom').addEventListener('change', render);
+    window.addEventListener('resize', () => { if (imageReady) render(); });
+
+    function navigate(delta) {
+      const next = Math.min(manifest.frames.length - 1, Math.max(0, frameIndex + delta));
+      if (next === frameIndex) return;
+      frameIndex = next;
+      loadFrame();
+    }
+    $('prev').addEventListener('click', () => navigate(-1));
+    $('next').addEventListener('click', () => navigate(1));
+    document.addEventListener('keydown', (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target?.isContentEditable) return;
+      if (event.key === 'ArrowLeft') { navigate(-1); event.preventDefault(); }
+      if (event.key === 'ArrowRight') { navigate(1); event.preventDefault(); }
+      if (event.key.toLowerCase() === 'z') { $('undo').click(); event.preventDefault(); }
+    });
+
+    $('reviewer').addEventListener('change', loadSaved);
+    $('reviewer').addEventListener('blur', loadSaved);
+    $('clear').addEventListener('click', () => { gesture = null; draftBox = null; draftEnds = []; render(); status('Draft cleared.'); });
+    $('save').addEventListener('click', () => {
+      if (!imageReady) { status('Wait for the native source image to load.'); return; }
+      if (!identityKey()) { status('Reviewer identity is required before saving.'); $('reviewer').focus(); return; }
+      const uncertainty = Number($('uncertainty').value);
+      const note = $('note').value.trim();
+      if (!draftBox || draftBox[0] >= draftBox[2] || draftBox[1] >= draftBox[3]) {
+        status('Draw a nonzero visible extent before saving.'); return;
+      }
+      if (!Number.isFinite(uncertainty) || uncertainty < 0) { status('Boundary uncertainty must be a finite number of zero or more.'); return; }
+      if (!note) { status('Add a short note describing the observation or its uncertainty.'); $('note').focus(); return; }
+      if (draftEnds.length === 1) { status('Add the second support end or clear the single endpoint.'); return; }
+      const item = {
+        frame_idx: frame().frame_idx,
+        state: $('state').value,
+        extent_xyxy: draftBox.slice(),
+        support_endpoints_xy: draftEnds.length === 2 ? draftEnds.map((entry) => entry.slice()) : null,
+        uncertainty_px: uncertainty,
+        confidence: $('confidence').value,
+        note,
+      };
+      if (!validObservation(item)) { status('Annotation values are invalid; check the extent and endpoint positions.'); return; }
+      observations.push(item);
+      draftBox = null;
+      draftEnds = [];
+      saveLocal();
+      render();
+      renderSavedList();
+      if (storageAvailable) status('Object saved for this reviewer and package. Download JSON to export a portable copy.');
+    });
+
+    $('undo').addEventListener('click', () => {
+      if (!observations.length) { status('There are no saved objects to undo.'); return; }
+      observations.pop();
+      saveLocal();
+      render();
+      renderSavedList();
+      status('Last saved object removed and browser copy updated.');
+    });
+
+    $('download').addEventListener('click', () => {
+      const reviewer = $('reviewer').value.trim();
+      if (!reviewer) { status('Reviewer identity is required to export.'); $('reviewer').focus(); return; }
+      if (observations.some((item) => !validObservation(item))) { status('Invalid saved marks were found; reload this package before exporting.'); return; }
+      const result = { ...manifest, observations: observations.map((item) => ({ ...item })),
+        reviewer, review_method: $('method').value, reviewed_at: new Date().toISOString() };
+      const blobUrl = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2) + '\n'], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = 'streak-observations.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+      status(`Exported ${observations.length} saved object(s) with source and package provenance.`);
+    });
+
+    loadSaved();
+    loadFrame();
+  </script>
+</body>
+</html>

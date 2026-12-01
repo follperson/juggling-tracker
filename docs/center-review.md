@@ -1,0 +1,726 @@
+# Collect reviewed ball centers
+
+`review-centers` opens raw video frames in an OpenCV window. It shows no
+predictions. Select frames before reviewing detector output, inspect the
+whole displayed image, and confirm a frame only after marking every visible
+ball. Start with a small sparse set or a short consecutive window.
+
+```bash
+# Sparse: source frames 30, 90, 150, 210, 270, 330.
+uv run juggletrack review-centers /path/to/recording.mp4 \
+  --out /tmp/practice-review/sparse.json \
+  --start-frame 30 --stride 60 --max-frames 6
+
+# Dense: source frames 150 through 209 (stop is exclusive).
+uv run juggletrack review-centers /path/to/recording.mp4 \
+  --out /tmp/practice-review/consecutive.json \
+  --start-frame 150 --stop-frame 210 --stride 1 --max-frames 60
+```
+
+Frame indices refer to decoded upright source frames. Selection uses no
+detector results. The maximum caps the selected list, not the number of newly
+reviewed frames on a retry. Stop must fit within the source frame count.
+The saved `.selection.json` sidecar freezes the exact indices and selection
+options before the first frame is displayed.
+
+Use these controls in the image window:
+
+| Key or mouse action | Effect |
+|---|---|
+| A / H / V / B | Choose airborne / held / visible with uncertain state / ambiguous ball |
+| Left click | Add a provisional center with the selected state |
+| Z | Magnify the area under the pointer four times, or return to the full frame |
+| Right click or U | Undo the last provisional center |
+| Enter | Confirm a complete frame containing the marked points |
+| E | Explicitly confirm a reviewed empty frame; requires zero provisional points |
+| S | Skip an incomplete frame; its points are discarded and it remains unreviewed |
+| Q, Escape or close window | Quit; confirmed frames remain saved |
+
+Choose `visible` when the object is definitely a ball but airborne versus held
+cannot be established from this frame. Choose `ambiguous` when the ball itself
+is uncertain. This distinction follows the existing scorer: definite visible
+centers contribute judged matches, while ambiguous centers can absorb residual
+predictions without becoming judged targets. The editor collects points;
+optional visible bounding boxes and persistent flight identities require a
+separate annotation workflow. Images fit within 1280 by 760 display pixels. Hover over a small ball and
+press Z for a closer view before clicking. All points use original source
+coordinates at either magnification.
+
+The command defaults to `--method human`. Use `--method model_assisted` for
+model-assisted visual review and `--method synthetic` for scripted fixtures.
+A scripted callback or simulated click is not a human annotation.
+
+Each confirmation atomically checkpoints a valid `ReviewedCenters` file with
+the source SHA-256, displayed dimensions and timestamps from the same
+`VideoReader` used by evaluation. That reader prefers decoded presentation
+times and has a documented fallback for unusable backend PTS. Confirmed empty
+frames have `centers: []`; skipped and abandoned frames are absent.
+
+Run the exact same command to resume. Completed frames are checked against
+decoded timestamps and skipped; incomplete frames are presented again. The
+source, review method and selection must match. Previously confirmed points
+are preserved. Use a new output for a changed selection or a separate reader's
+independent annotations. This entry point deliberately does not edit completed
+frames. Do not delete the selection sidecar while a review is in progress.
+A small `.lock` sidecar serializes collection on macOS/Linux; an interrupted
+process releases the advisory lock automatically. Failed writes preserve the
+previous review and temporary files are cleaned up.
+
+Score the result with the existing command:
+
+```bash
+uv run juggletrack reviewed-detection-eval /path/to/recording.mp4 \
+  /path/to/detections.jsonl /tmp/practice-review/sparse.json \
+  --tolerance-px 10 --out /tmp/practice-review/report.json
+```
+
+Freeze the matching radius before reading predictions. Source hashes,
+dimensions and reviewed-frame timestamps must agree. Unlisted frames are
+unreviewed, not negative evidence. These labels support frame-level detection
+diagnostics; they do not establish catch counts. Keep recordings, review JSON,
+selection sidecars and reports outside git and outside shared asset links.
+Follow the [research plan](research-plan.md#collect-and-label) for independent
+session splits, human sign-off and event labels.
+
+## Inspect a suspected catch or drop without an event
+
+`source-review` exports consecutive upright frames around a time in the original
+video. Install FFmpeg so the `ffprobe` executable is on your PATH. Choose a new
+output directory.
+
+```bash
+uv run juggletrack source-review recording.mp4 --at 5 --before .15 --after .3 \
+    --out review/reception
+```
+
+Open `index.html` and select **Jump to nearest frame**. Inspect the incoming
+ball and the next few frames to see which hand retains it or where it falls.
+Select an image to see its native resolution. The gallery and its images stay
+local.
+
+`--at` uses seconds since the first displayed video frame. Each caption
+includes the decoded frame index, original stream presentation timestamp
+(PTS), session time and distance from the target. For example, a video that
+starts at stream PTS 5.000 s shows session time 0.240 s at stream PTS 5.240 s.
+The exporter reads timestamp ticks and the stream time base from `ffprobe`,
+then checks the decoder session clock within 2 ms. Unavailable timestamps or
+disagreement produce an error.
+
+The export takes every decoded frame inside the inclusive time window, up to
+`--max-frames` (120 by default). At the start or end of a video the window
+can be shorter. A target beyond the final frame, an empty window or a window
+above the cap produces an error. The output contains native PNGs and a
+`manifest.json` with the source SHA-256, frame dimensions, session and source
+times, filenames, and `nearest_frame_idx`.
+
+To inspect exact decoded frame numbers, use an inclusive range:
+
+```bash
+uv run juggletrack source-review recording.mp4 --frames 115 122 \
+    --out review/frames
+```
+
+This decodes sequentially from the beginning and saves exactly frames 115
+through 122, without seeking by OpenCV frame number or estimating timestamps
+from FPS. Captions use the original per-frame ffprobe PTS and the session clock
+relative to the first source frame. In this mode, “nearest frame” points to
+the center frame of the requested range. `--before` and `--after` apply only
+to `--at` time mode; `--max-frames` applies to both modes.
+
+### Follow one ball across contact
+
+The offline page also provides a focused reviewer. Use Previous / Next or the
+arrow keys to step exactly one source frame; the selector shows decoded source
+indices. Click the selected ball's center, then choose its state: airborne,
+held, falling, occluded or uncertain. A/H/F/O/U select those states. Native
+pixels toggles a scrollable full-resolution view; Fit frame restores the
+whole image. A second click corrects the center. Clear frame or Delete removes
+that frame's mark. Clicking before choosing a state creates a visibly pending
+center; choose a state to complete it. Export refuses pending marks. Choosing
+a visible state first also requires a center. Each frame starts unreviewed;
+nothing carries forward.
+
+Use **Pin selected source frame** before stepping through an overlap. The raw
+source stays beside the selected frame as a read-only reference; each image has
+its own native frame index, source PTS and session time. For example, pin the
+last frame where two props are separate, then step through their overlap and
+separation. Only the selected frame accepts ball or palm marks. **Replace pin
+with selected frame** updates the reference; **Clear pin** closes it. On narrow
+screens the reference stacks below the selected frame. The pin contains no
+marks, trace or model overlays and creates no annotations or exported evidence.
+It lasts only for the current page session.
+
+Keep one physical ball identity across the window and give it a focal ID.
+Airborne, held and falling require visible centers. Held means visibly retained
+by a hand. Falling describes a ball visibly traveling past the expected
+receiving hand after a suspected miss. Ordinary descent remains airborne. Occluded
+means the selected ball is hidden and has no center. Uncertain records an
+explicit unresolved state or identity, with an optional center. A state mark
+alone does not establish a catch or drop. An unreviewed frame is never evidence
+of absence. This focal workflow differs from `review-centers`, which labels
+all balls in each reviewed frame for detection evaluation.
+
+Export review JSON saves a portable file; edits otherwise live only in memory.
+Import a prior export to resume or correct it, then export again. Imports
+replace marks only after validating the exact source and frame selection.
+Choose the review method honestly: scripted browser clicks are synthetic and
+model-assisted judgments are model_assisted, even when a person runs the tool.
+No external service, server or network connection is needed.
+
+A ball-only export has `kind: "focal_flight_review"`, `schema_version: 1`, `focal_id`,
+`review_method`, source SHA-256, dimensions, clock, timestamp mode, source PTS
+offset and target session time. Every manifest frame retains its original
+`frame_idx`, `source_pts_s`, `t`, `offset_s` and `image`, plus `state` and
+`center`. `center` is null or `{x, y}` normalized to source width and height,
+with each coordinate in `[0, 1)`. Unreviewed rows have both fields null;
+occluded rows have a null center. All frames, including unreviewed ones, remain
+in the export. This format is separate from the all-ball `ReviewedCenters`
+format used by `reviewed-detection-eval`.
+
+### Inspect the tracker from a selected ball
+
+If you can see the ball at the start of a difficult flight, select a native
+pixel inside its raw detector box. Use detections saved by `analyze
+--save-intermediates` for the same source. The sibling `analysis.json` binds
+those detections to the recording. Substitute a frame and pixel inside your
+selected ball’s detector box; the coordinates below are illustrative.
+
+```bash
+juggletrack inspect-seed-track "$VIDEO" --detections "$ANALYSIS/detections.jsonl" \
+  --at-pixel 90 200 300 --max-frames 20 --out review/green-track.json
+juggletrack source-review "$VIDEO" --at 3 --before .2 --after .2 \
+  --seed-track review/green-track.json --out review/green-frames
+```
+
+Open the gallery and select **Show optional model track overlay**. It starts
+hidden. A marker indicates an observed position. When the tracker stops, the
+gallery gives the reason and leaves the position blank. A pixel covered by
+multiple raw boxes needs a specific `--seed-row`; a pixel outside every box
+has no detector seed. Viewing the overlay records model assistance in the
+export, including after it is hidden again. Enter your own ball states and
+centers to create reviewed marks.
+
+### Optional three-anchor trace guide
+
+For a clearly visible airborne interval, mark the same ball at its first,
+middle and last frames. Add those three observations as anchors, confirm they
+belong to one uninterrupted flight, then freeze the guide. A separate dashed
+purple marker shows linear horizontal / quadratic vertical interpolation using
+original source PTS, including irregular frame intervals. The guide appears
+only between the selected anchors. Click the visible source ball independently;
+the guide never creates marks or enters the exported centers.
+
+A held, falling, uncertain or occluded mark anywhere in the range suspends the
+guide. Changing an anchor requires confirming and freezing it again. Changing
+the focal ID, importing marks or clearing the guide removes the frozen curve.
+A badly spaced middle anchor, insufficient rise and fall, an apex outside the
+observed interval or an offscreen curve is refused. Use a wider visible span
+or continue without the guide; never bridge a contact or hidden apex.
+
+Once a ghost is displayed, this page retains `model_assisted` provenance for
+manual reviews, including after clearing the guide or importing a human review
+in the same session. Scripted clicks remain `synthetic`. A generated trace is
+visual assistance, not a source annotation, detector output or catch event.
+Guide settings and predicted coordinates are not exported.
+
+### Mark the receiving palm
+
+Open the palm controls, choose the hand by its screen side at reception, and
+select the palm as the click target. Follow that same hand as it moves. Click
+the middle of the palm on each visible frame. Use the occluded or uncertain
+state when the center cannot be located. The blue square and the ball marker
+can be corrected independently. If the side is unclear, select the unknown
+side and retain the observations you can make.
+
+The paired export uses review version 2. It adds a `receiving_hand` and a
+`palm` object on every frame. A visible palm has a normalized center.
+Occluded, uncertain and unreviewed palms have a null center. A ball-only
+version 1 review can be imported and extended with palm marks.
+
+```bash
+uv run juggletrack reception-motion gallery/manifest.json focal-flight-review.json --out motion.json
+```
+
+The report measures ball center minus palm center in upright source pixels.
+Positive x means right and positive y means down. Distance uses both axes.
+Relative velocity needs two consecutive frames with both centers visible
+and a definite ball state. A missing or uncertain observation breaks the
+velocity series. Each measurement retains its original frame and time.
+
+## Match a reviewed flight to saved fitted arcs
+
+`focal-arc-eval` checks whether a saved analysis contains the ball marked in a
+checked focal gallery/review. It is an evaluation tool; it does not add catches,
+change counts, or infer physical retention from a fitted trajectory.
+
+```sh
+juggletrack focal-arc-eval gallery/manifest.json gallery/independent-review.json \
+  saved/analysis.json --min-frames 6 --max-median-error-px 21.6 \
+  --contact-frames 130 132 --out private/focal-arc.json
+```
+
+Choose the minimum overlapping frames and median native-pixel error before
+comparing candidates. Only marks explicitly labeled `airborne` contribute.
+Held, falling, uncertain, occluded and unreviewed marks cannot establish a fit
+match. Positions are evaluated at the gallery's measured presentation times,
+only inside each arc's saved time span, and scaled by the full displayed source
+width and height. There is no position extrapolation or frame/FPS arithmetic.
+Median error is a fit-agreement diagnostic, not proof of ball identity or an
+accuracy estimate on unseen footage.
+
+The report says `absent`, `single` or `multiple` and lists every qualifying
+arc ID, including uncounted fits. Multiple candidates remain ambiguous. Every
+saved arc also has its overlap frames, measured errors and candidate flag so a
+rejected fit can be inspected. `counted` means that the arc has a validated
+geometric catch in the saved run ledger; `run_member` separately records whether
+its ID appears in a run. An uncounted fit has no counted catch time. A catch near
+the requested time cannot match the focal ball without spatial flight evidence.
+
+For counted arcs, geometric and reported catch clocks are kept separate. The
+optional two inclusive decoded contact frame indices must both occur in the
+checked gallery, in order. Their stored times define the interval; signed error
+is negative before it, zero inside it including endpoints, and positive after
+it. This compares a user-supplied source bracket with an existing event; it does
+not infer contact. Omit `--contact-frames` if the gallery lacks either bound.
+The saved counter's geometric clock can include its existing projection margin;
+the prohibition on extrapolation applies to spatial arc matching.
+
+The checked loader rejects review/gallery source, dimension, clock and frame
+selection mismatches. Available saved analysis dimensions and source digest
+metadata must agree too. An analysis without source digest metadata is explicitly
+`unbound`; a matching declaration is `metadata_source_match`. The latter is
+metadata attribution and does **not** verify the source bytes or how the saved
+analysis was derived. Paths and plausible timestamps alone never establish
+source binding. The report hashes all three inputs, protects them from output
+overwrite including filesystem aliases, and replaces a report atomically only
+after successful validation.
+
+## Locate a familiar moving ball from reviewed appearances
+
+For props with several colors or a blurred outline, `balls propose-templates`
+can search a recording using source examples of the whole ball. Choose short
+galleries of individual flights, including both directions where possible.
+Mark at least three definite airborne centers per flight. Measure the apparent
+radius of the ball in native enrollment pixels. The example uses 49 pixels.
+
+```sh
+juggletrack balls propose-templates phone.mp4 \
+  --gallery right/manifest.json --review right/flight.json \
+  --gallery left/manifest.json --review left/flight.json \
+  --radius-px 49 --out results/template-centers.jsonl
+juggletrack focal-proposal-eval phone.mp4 held-out/manifest.json held-out/flight.json \
+  results/template-centers.jsonl --radius-px 21.6 --out results/localization.json
+```
+
+Pass the second stream with `--compare` to score both against the same review.
+
+```sh
+juggletrack focal-proposal-eval phone.mp4 held-out/manifest.json held-out/flight.json \
+  first/detections.jsonl --compare second/detections.jsonl \
+  --radius-px 21.6 --out results/comparison.json
+```
+
+The report groups reviewed frames into matches from both streams, only the
+primary, only the comparison stream, neither, and unscored review states. The
+union count is the number of definite reviewed centers covered by either
+stream. Both use the same reviewed frames, radius and confidence threshold.
+The report records each stream's source binding separately. Keeping each
+`detections.jsonl` beside its own `analysis.json` preserves that verification.
+The review labels one ball, so assessing false detections elsewhere in the
+frame requires additional labels.
+
+The command takes the first, middle and last airborne mark in each review.
+It decodes their source frames and checks the video digest, native dimensions
+and original timestamps. On the target it compares local contrast and color
+at three scales, then checks that the patch moves relative to both neighboring
+frames. It exports up to six peaks per interior frame at the center frame's
+recorded time. This is an offline detector. Keep enrollment and evaluation
+flights separate.
+
+Use `--enrollment-video earlier.mp4` to try the same prop in a second
+recording. The radius scales with the short image dimension. Clothing,
+hands, and similar props can match. A matching peak alone establishes
+neither flight identity nor a completed catch. Inspect trajectories and
+receiving hands before treating additional reports as practice results.
+
+### Review additional receptions outside an existing run
+
+Use `balls review-receptions` to produce a shortlist for a separate review.
+Give it the accepted target analysis, registered color profiles for the target
+and one or more flight reviews for template enrollment.
+
+```sh
+juggletrack balls review-receptions phone.mp4 --accepted-analysis results/analysis.json \
+  --profile green.json --profile yellow.json --radius-px 49 \
+  --gallery flight-a/manifest.json --review flight-a/flight.json \
+  --gallery flight-b/manifest.json --review flight-b/flight.json \
+  --out results/receptions-for-review.json
+```
+
+For each candidate, the JSON contains a fitted arc, a proposed catch time and
+the source frame indices and positions supporting ascent and descent. The
+template and enrolled color/motion streams must each follow the fit within
+2% of the shorter image dimension on three distinct frames in each direction.
+Each stream must see a vertical excursion of at least one enrolled radius on
+each side of the apex. The report includes the existing count separately.
+Candidates intersecting an accepted run or its observed flight span are excluded.
+
+Use a candidate's `event.t` with `source-review --at` to inspect the actual
+ball and receiving hand. This review can find isolated receptions among
+missed throws. The candidate list by itself cannot establish a continuous
+streak. Both streams observe the same camera frames, and their agreement can
+still follow the wrong object.
+
+### Review catches found at a second detector resolution
+
+Save both detector runs for the same original video. The primary directory
+is the result you already use. The alternate directory supplies incoming
+flights that might account for omissions in that result.
+
+```sh
+juggletrack analyze "$VIDEO" --model "$WEIGHTS" --imgsz 640 \
+  --no-overlay --save-intermediates --out review/640
+juggletrack analyze "$VIDEO" --model "$WEIGHTS" --imgsz 1280 \
+  --no-overlay --save-intermediates --out review/1280
+juggletrack review-catch-differences "$VIDEO" --primary review/1280 \
+  --alternate review/640 --out review/extra-catches.json
+```
+
+The JSON includes the alternate flight, its reported catch time and the
+original frame times of supporting detections in **both** streams. The
+command verifies the video and stream digests and checks observations against
+the source frame clock. Each stream must see at least three ascending and
+three descending frames, with a vertical extent of at least 2% of the short
+image dimension in each phase. The fitted flight must travel twice that
+distance horizontally. At least three frames must differ in coverage or
+nearest observed center by more than one native pixel across the streams.
+
+The comparison sets aside a candidate within 150 ms of an existing catch or
+overlapping an existing counted flight that moves in the same horizontal
+direction. It also sets aside conflicting pairs of candidates. These choices
+can exclude real simultaneous or tightly spaced catches. Swapping the input
+directories reviews the opposite set of omissions.
+
+Inspect each candidate against its incoming ball and the hand that retains
+it. Use `source-review --at` with a window before and after `event.t`. Both
+inferences see the same frames, and either clock can be early or late.
+Candidate files are for visual review. The original catch totals and streaks
+stay in the two input analyses.
+
+### Review a suggested catch and save its contact interval
+
+`catch-review-page` opens the gap between a proposed landing time and what
+actually happened in the recording. Supply the original video, a report from
+`review-catch-differences`, `balls review-receptions` or `inspect-profile-flights`,
+and the primary analysis that supplied the starting count.
+
+```sh
+juggletrack catch-review-page "$VIDEO" review/extra-catches.json \
+  --primary-analysis review/1280/analysis.json --out review/contact-page
+```
+
+Open `review/contact-page/index.html`. Select a flight and step through the
+native-size source previews. The green ring shows the fitted position during
+the observed flight. Turn it off to inspect the ball and receiving hand.
+Mark the last frame where the ball is definitely free and the first where the
+hand visibly retains it. **Accept additional catch** adds one to the starting
+count. Use **Already counted** for the same physical reception, **No catch**
+for a miss or carry, and **Uncertain** when identity or retention is unclear.
+A contact interval can span several frames when blur hides first contact.
+
+Choose the review method and **Download review** before closing the page.
+Use **Open saved review** on the same page to resume. The file preserves
+decisions, pending marks, session-relative times, original frame timestamps
+and the identities of the inputs. Accepted additions contribute to the
+reviewed total. The primary count can still contain errors. Keep the HTML
+and its `frames` directory together. A new export requires a new directory.
+
+### Look for flights missed by both detector runs
+
+Use the experimental `inspect-profile-flights` command when both runs omit
+the same flight. It searches the original video for a moving color patch,
+fits each detector stream with those additional observations, and keeps
+trajectories supported by both sets of raw detections and the color track.
+The suggested arrival can occur after retention or along the path of a
+missed ball. Check each flight on the review page.
+
+```sh
+juggletrack balls register "$VIDEO" --frame "$SAMPLE_FRAME" --pick \
+  --sample-hue-width --out review/prop.json
+juggletrack inspect-profile-flights "$VIDEO" --primary review/640 --alternate review/1280 \
+  --profile review/prop.json --out review/unresolved.json
+juggletrack catch-review-page "$VIDEO" review/unresolved.json \
+  --primary-analysis review/640/analysis.json --out review/unresolved-page
+```
+
+Choose a clear airborne prop outside the part of the clip being evaluated.
+The optional flag uses color variation inside the selected circle to set its
+hue tolerance. A ball that rotates, blurs or changes illumination can leave
+that range. The search reads the supplied profile as saved.
+
+## Inspect observed descent after a counted flight
+
+This optional inspection links saved raw detector observations to counted incoming
+fits. It nominates source-review cases when a sequence continues downward below
+the receiving height. It produces unresolved proposals and preserves all counts.
+
+```sh
+juggletrack inspect-catch-followthrough "$VIDEO" \
+  --analysis "$RUN/analysis.json" --detections "$RUN/detections.jsonl" \
+  --out review/catch-followthrough.json
+```
+
+Use an original-video analysis with source-bound raw detections from
+`analyze --save-intermediates`. The output must be a new file. Each proposal
+records the counted arc, actual observed detector rows, supporting source PTS,
+and the later source time at which its evidence becomes available. The accepted
+fit is an offline input, so this is not a measured live-counter delay.
+
+For each proposal, the inspector traces detector observations backward from
+the last box that triggered the flag. It then measures their median distance
+in native pixels from the nominated incoming flight. The report identifies
+competing nearby flights and cases with too few overlapping positions to judge.
+Use the suggested inclusive frame range with `source-review --frames FIRST LAST`
+to check whether the ball stayed in the hand, left it, or crossed another ball.
+The exported JSON preserves the alternative paths and original detector rows.
+
+Coverage reports distinguish a missing seed, insufficient observations and an
+assessed path with no flag. Sparse detections can leave every flight unassessed.
+A missing flag does not verify retention. Links can switch balls or follow a
+carried prop. A real nearby loss can involve a different physical flight from
+the nominated arc. Inspect the incoming path and physical identity in the
+original source before deciding what happened; a proposal does not establish
+that its nominated catch was false. This command neither removes a counted
+catch nor labels a drop.
+
+## Review automatic drops against the original recording
+
+Use an analysis from `analyze --save-intermediates` on the original video.
+The review command checks the source digest and reads recorded frame timestamps.
+Run it with no decisions to list the zero-based drop indices, times and nearest
+source frames. Inspect the incoming ball, the hands and what happens afterward.
+The existing source viewer displays consecutive full-resolution frames.
+
+```sh
+juggletrack review-drops "$VIDEO" "$RUN/analysis.json" --out review/drop-list.json
+juggletrack source-review "$VIDEO" --at 4 --before .35 --after .90 --out review/drop-0
+juggletrack review-drops "$VIDEO" "$RUN/analysis.json" \
+  --retained 0:116:150 --reviewer human --out review/reviewed-drops.json
+```
+
+Each mark specifies the drop index and the first and last source frames
+inspected. The interval must include the reported time and may extend to
+earlier or later physical contact. Use `--retained` when the ball was controlled
+or all the props are accounted for, and `--confirmed` when the ball was lost.
+Repeat the options to review multiple reports in one command. Omit uncertain
+events. They stay in the reviewed drop total and are labeled unreviewed.
+
+Dismissing the drop that ended a run moves its estimated end to the next
+remaining drop in that group, or to the group's last fitted landing once
+all its drops have been dismissed. That landing can be extrapolated.
+The report also records the last counted geometric catch. Other balls can
+continue after a real miss. A new launch or catch on its own cannot establish
+that the original pattern survived. Reviewing drops preserves every catch
+count and produces a separate file from the automatic analysis.
+
+For a loss visually witnessed in the source that has **no matching automatic
+report**, add `--observed-loss FIRST_FRAME:LAST_FRAME` (repeat for distinct
+losses). These are inclusive, zero-based native source frame indices with
+`first < last`; the bracket records the physical loss interval you inspected.
+It is not a precise loss timestamp or an interval inferred from a nearby arc.
+For example:
+
+```sh
+juggletrack review-drops "$VIDEO" "$RUN/analysis.json" \
+  --observed-loss 1013:1016 --reviewer model_assisted \
+  --assert-no-matching-drop --out review/observed-losses.json
+```
+
+First inspect **all** existing alarms, including unresolved and retained ones.
+`--assert-no-matching-drop` explicitly asserts that every added loss is distinct
+from every existing event, even when their reported times fall outside your
+bracket. Disjoint brackets alone do not prove distinct physical losses. Use
+`--confirmed` for an existing matching alarm. Additions overlapping any automatic
+time, any retained/confirmed review bracket, or another addition are rejected
+(inclusive endpoints). Dismissing and replacing an overlapping alarm is rejected;
+resolve the original alarm instead. The command cannot discover identity matches
+outside these intervals; the reviewer must establish their absence in the source.
+
+Additions require `--reviewer human` or `--reviewer model_assisted`. Schema 2
+records them separately in `source_only_losses`, with native frame bounds,
+physical source PTS, relative-time bounds and review method. Source and analysis
+SHA-256 hashes bind the report inputs. Exact `t`, `arc_id` and `run_index` are
+null: no run membership or run end is inferred from proximity. They increase
+`drops_after_review` and `confirmed_drops`; `confirmed_automatic_drops` separates
+confirmed existing alarms, and `observed_losses` counts source-only additions.
+Unresolved alarms remain in both the unreviewed count and the reviewed total.
+Every automatic event, catch count and automatic run attribution is preserved.
+Existing retained/confirmed decisions keep their run-end behavior above; additions
+never change those estimates. The report is a complete review of the supplied
+analysis, not an incremental update: repeat previous decisions when regenerating.
+
+## Correct a counted catch after observing the same ball fall
+
+In a source gallery, follow a single incoming ball across the receiving hand.
+Mark at least three definite airborne centers on descent and two definite
+falling centers after the failed reception. Leave uncertain contact frames
+uncertain. A caught ball that the performer later drops is a separate event.
+
+```sh
+juggletrack review-failed-receptions "$VIDEO" analysis/analysis.json \
+  first/manifest.json first/review.json later/manifest.json later/review.json \
+  --radius-px 25 --out reviewed-catches.json
+```
+
+Each manifest/review pair declares one failed reception that you identified
+in the source. Set the radius in native source pixels. The command checks
+the original video, frame timestamps, and the incoming ball's positions
+against the saved fits. Removing a reported catch requires one matching fit
+and at least three descending observations inside the radius. A loss near a
+different ball's reported catch leaves that count alone. Repeated decisions
+for the same arc debit it once. The separate ledger lists every retained and
+removed catch, the input hashes, the source brackets and the decision for each
+window. It gives the count after the supplied corrections. Other catches still
+require their own source review.
+
+### Measure a reviewed carry and subsequent release
+
+A ball can descend with the receiving hand after a successful catch. After
+marking the individual ball and receiving palm in a version 2 focal review,
+export consecutive state intervals:
+
+```bash
+juggletrack reception-intervals gallery/manifest.json paired-review.json \
+  --reported-catch-t 5 --out /tmp/reception-intervals.json
+```
+
+The report lists the observed state spans, native-pixel ball and palm
+movement, relative-offset scatter, and the lowest visible ball frame. A
+reviewed `held` to `airborne` transition records the last held and first
+released frame times. The delay column compares source evidence availability
+with the supplied report time; a negative value means the source observation
+precedes that report. It does not measure live counter latency.
+
+The reviewer supplies the states. Similar motion, appearance or an upward
+turn does not assign `held`: a slipping ball can briefly move with the hand,
+and a dropped ball can bounce. Missing individual centers remain uncertain;
+missing palm marks split the motion measurements. A one-frame segment has
+no measured motion duration. These measurements support source inspection
+and leave event counts unchanged.
+
+
+To measure an unreported loss, omit `--reported-catch-t` from
+`reception-intervals`. The report keeps the source times and leaves its
+report-relative delays empty.
+
+The same paired review can show how far the ball moved away from the palm
+after accounting for uncertainty in both marks. Supply the radial error
+bound in native pixels for each object. The example bounds are illustrative; choose them from the particular review.
+
+```sh
+juggletrack reception-separation paired-review.json --manifest gallery/manifest.json \
+  --ball-error-px 20 --palm-error-px 30 --out review/separation.json
+```
+
+Only the observed coordinates enter the calculation. Missing centers interrupt
+the measurement; with an unknown error bound the result is unmeasured.
+A deliberate release can also increase separation.
+
+Use `--from-closest-approach` to compare each frame to the closest earlier
+ball–palm pair observed 40–250 ms before it. This can preserve the point of
+contact long enough to measure a subsequent slip. The JSON identifies the
+anchor frame and measurement time for each result.
+
+### Record live drop confirmation times
+
+Use the real live loop to measure when its existing confirmation ledger changes:
+
+```bash
+juggletrack live path/to/video.mp4 --detections analyzed/detections.jsonl \
+  --no-display --drop-timeline /tmp/drop-timeline.json --out /tmp/live-replay
+```
+
+`confirmations` records each newly confirmed engine drop, its fitted
+`estimated_event_t`, the zero-based source `frame_idx`, and `state_t` when it
+surfaced. The report observes the engine's existing ledger; it does not derive
+another set of events. `hud_drop_changes` records the drop total returned during
+frame processing. A confirmation added by `finalize()` has
+`phase: "finalize"`, `finalized_only: true`, and `hud_updated: false`; it uses the
+last processed frame and was never shown in the HUD. `stop_reason` distinguishes
+end of source, an apparent short read, `--max-frames`, `q`, and Ctrl-C. Early
+termination still flushes pending events, so read the phase before interpreting
+a final counter increase.
+
+File `state_t` uses OpenCV frame PTS relative to the first successful frame.
+`clock_segments` records where that changes to the existing rebased FPS fallback;
+`source_pts_s` is null under fallback. The backend's PTS is recorded without
+claiming it has been independently checked against the source container. A
+webcam uses relative monotonic time from its first successful frame, and never
+claims file PTS. File replay includes source/detection hashes and the available
+saved detector-source binding. An `unbound` legacy stream is identified as such.
+The report cannot overwrite the source, saved detections, their analysis sidecar,
+or `live_session.json`, including symlink and hardlink aliases.
+
+An estimated crossing can precede both visible loss and confirmation by seconds.
+It is not an advance warning. Confirmation is an engine decision and still needs
+same-ball source review to establish a physical drop. Video processing FPS is
+not camera capture latency. This option does not change event settings or counts.
+
+
+For an experimental expert trace, add `--provisional-drops` to the command above.
+It requires `--drop-timeline` and adds `provisional.snapshots`, `transitions`, and
+`episodes`; it does not change the HUD or counters. Every analysis cadence saves
+its actual current nontruncated two-signal drop candidates, including empty sets.
+A candidate starts at the observed frame, updates only under unique matching
+within 0.15 seconds and 0.10 normalized x, and retracts on its first absence or
+ambiguous match. Persistence means at least two consecutive observations spanning
+0.20 source seconds. Confirmation follows the unchanged engine ledger, with its
+weaker time-only alignment marked explicitly. Session close can confirm or expire
+an active candidate but cannot create a new provisional warning.
+
+The window's arc IDs are local fit labels, not physical ball identities.
+Snapshots include fitted coefficients and support bounds; the exact contributing
+box membership is unavailable. `sparse_support` means fewer than ten fitted
+points, a review annotation rather than a rejection rule. Every transition uses
+the observed source frame/PTS, never a backdated fitted crossing. Repeated starts
+can refer to the same physical ball after a retraction. Development panels included retained balls and unresolved outcomes; this
+experimental trace is not a general drop warning.
+
+## Annotate visible blur support separately from centers
+
+`juggletrack streak-review VIDEO --frames FIRST LAST --out PRIVATE_NEW_DIR`
+exports a source-only offline HTML reviewer and lossless PNGs at the native
+post-rotation decoded dimensions. Frame indices are inclusive and zero based;
+no detector predictions are loaded. Open `index.html` locally, drag a visible
+extent rectangle, optionally click two support ends, choose state and boundary
+uncertainty in native pixels, enter a note, and save the object. Zoom changes
+display size only; scrolling retains all original pixels. A reviewer identity
+is required before downloading `streak-observations.json`. The original PNG
+link allows a separate source check. Work checkpoints in browser storage when
+available; download JSON before leaving. A new output directory is required.
+
+These labels have `annotation_kind: visible_streak_support`. Coordinates are
+native pixel `extent_xyxy` and optional **unordered visible-support endpoints**.
+They do not represent exposure trajectory endpoints, direction, hidden ball
+extent or an exact center. Round/held/occluded objects may have no endpoints.
+Each observation records confidence, boundary uncertainty, state and a note.
+Unlisted objects and frames are unreviewed, never automatic negatives. The
+format is deliberately separate from reviewed point centers and is not
+silently consumed by the detector training loader.
+
+The downloaded package carries source SHA-256, each native PNG SHA-256, decoded
+frame times, review method (`human`, `ai_source_review` or `synthetic`), reviewer
+and review timestamp. `--use holdout` marks evaluation material; keep these
+packages out of training. Validate a downloaded document with
+`StreakLabels.model_validate_json(path.read_text())` from
+`juggletrack.data.streak_review` before consuming it. Native bounds and support
+ends outside an extent are rejected. Provenance fields record a claim of
+review, not independent proof that a human inspected a frame.
+
+Use the original video and the downloaded observations to extract each marked region at its native resolution.
+
+```sh
+juggletrack streak-samples practice.mp4 streak-observations.json --out reviewed-regions
+```
+
+The command checks the source digest, frame times and original PNG hashes. Each exported patch carries its source rectangle, frame time, state, reviewer, uncertainty and dataset split in `manifest.json`. Airborne and held balls remain distinct. A distractor patch is labeled only within the reviewed rectangle. Holdout marks keep their holdout designation. Frames without marks produce no patches.

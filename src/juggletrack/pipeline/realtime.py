@@ -19,12 +19,17 @@ This module must stay cv2-free: it consumes Detections, not frames.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
+from math import hypot
+from statistics import median
+from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, Field, model_validator
 
 from juggletrack.analyze import AnalyzeConfig, _events_from_arcs, analyze_detections
-from juggletrack.events.catches import derive_events
-from juggletrack.types import Arc, Detection
+from juggletrack.events import FLOOR_MARGIN
+from juggletrack.events.catches import derive_events, hand_line_crossings
+from juggletrack.types import Arc, CatchEvent, Detection, DropEvent
 
 # window_s, window_s - edge_pad, freeze_s and RUN_CLOSE_DEBOUNCE_S are whole
 # numbers of frames at common frame rates, so a time lands exactly on a cut
@@ -35,6 +40,16 @@ from juggletrack.types import Arc, Detection
 _CLOCK_EPS_S = 1e-6
 
 
+class _CatchObservation(NamedTuple):
+    event: CatchEvent
+    arc: Arc
+    hand_line: float
+    last_frame: int
+    last_seen: float
+    witnesses: int = 1
+    contradicted: bool = False
+
+
 class RealtimeConfig(BaseModel):
     model_config = {"extra": "forbid", "allow_inf_nan": False}
 
@@ -43,6 +58,9 @@ class RealtimeConfig(BaseModel):
     freeze_s: float = 1.5
     drop_freeze_s: float = 2.5
     event_match_tol: float = 0.15
+    # Persistent matching compares fitted flight geometry across analysis windows
+    # and can retain a repeated observation during a continuing regular cascade.
+    catch_matching: Literal["time", "persistent"] = "time"
     # Left-edge guard (symmetric with the freeze horizon's right-edge guard):
     # an arc whose t_start falls within `edge_pad` of the window's trailing
     # cut (`now - window_s`) had its early history trimmed by the sliding
@@ -175,12 +193,25 @@ class RealtimeAnalyzer:
         self._frames_since_analysis = 0
         self._now = 0.0
         self._confirmed: dict[str, list[float]] = {"throw": [], "catch": [], "drop": []}
+        self._source_frame = 0
+        self._pending_catches: list[_CatchObservation] = []
+        self._persistent_known: list[_CatchObservation] = []
+        self._persistent_recent: list[_CatchObservation] = []
         self._runs_completed = 0
         self._run_start: float | None = None
         self._pending_close_t: float | None = None
         self._finalized = False
         self._last_state = RealtimeState(t=0.0)
         self._hand_line_ema: float | None = None
+        self.capture_drop_candidates = False
+        self.on_catch_confirmed: Callable[[CatchEvent, Arc, float], None] | None = None
+        self.drop_candidate_snapshot: dict | None = None
+        self._analysis_sequence = 0
+
+    @property
+    def confirmed_drop_times(self) -> tuple[float, ...]:
+        """Read-only confirmation ledger; event estimates are not emission times."""
+        return tuple(self._confirmed["drop"])
 
     def feed(self, dets: list[Detection], t: float) -> RealtimeState:
         # E5: feed() after finalize() used to silently resume analysis with
@@ -194,6 +225,7 @@ class RealtimeAnalyzer:
                 "feed() called after finalize(): RealtimeAnalyzer cannot resume "
                 "a finalized session (construct a new RealtimeAnalyzer instead)"
             )
+        self._source_frame += 1
         self._now = t
         self._buffer.extend(dets)
         cut = t - self.cfg.window_s
@@ -229,12 +261,13 @@ class RealtimeAnalyzer:
                     "run_active": False,
                     "catches_current_run": 0,
                 })
+            self._pending_catches.clear()
             self._finalized = True
         return self._state()
 
     def _analyze(self, *, freeze: float, drop_freeze: float) -> None:
         t0 = time.perf_counter()
-        session = analyze_detections(list(self._buffer), self.cfg.analyze)
+        session = analyze_detections(list(self._buffer), self.cfg.analyze, whole_recording=False)
 
         # Left-edge guard: any arc whose t_start is within edge_pad of the
         # window's trailing cut (`left_edge = now - window_s`, matching
@@ -333,8 +366,45 @@ class RealtimeAnalyzer:
             if d.arc_id is None or d.arc_id not in truncated_ids
         ]
 
+        if self.capture_drop_candidates:
+            self._analysis_sequence += 1
+            by_id = {a.id: a for a in session.arcs}
+            self.drop_candidate_snapshot = dict(
+                sequence=self._analysis_sequence,
+                candidates=[dict(
+                    estimated_event_t=d.t, x=d.x, local_arc_id=d.arc_id,
+                    signals=list(d.signals),
+                    identity="window_local_arc_not_physical_ball",
+                    fit_member_lineage="unavailable",
+                    sparse_support=(by_id[d.arc_id].n_points < 10
+                                    if d.arc_id in by_id else None),
+                    support=(dict(t_start=by_id[d.arc_id].t_start,
+                                  t_end=by_id[d.arc_id].t_end,
+                                  n_points=by_id[d.arc_id].n_points,
+                                  ay=by_id[d.arc_id].ay, by=by_id[d.arc_id].by,
+                                  cy=by_id[d.arc_id].cy, bx=by_id[d.arc_id].bx,
+                                  cx=by_id[d.arc_id].cx, rmse=by_id[d.arc_id].rmse)
+                             if d.arc_id in by_id else None),
+                ) for d in drops],
+            )
+
         self._confirm("throw", [e.t for e in throws], self._now - freeze)
-        self._confirm("catch", [e.t for e in catches], self._now - freeze)
+        if self.cfg.catch_matching == "persistent":
+            observations = self._confirm_persistent_catches(
+                catches, session.arcs, hand_line, self._now - freeze, drops=drops,
+            )
+            if self.on_catch_confirmed is not None:
+                for observation in observations:
+                    self.on_catch_confirmed(
+                        observation.event, observation.arc, observation.hand_line,
+                    )
+        else:
+            accepted = self._confirm("catch", [e.t for e in catches], self._now - freeze)
+            if self.on_catch_confirmed is not None and accepted:
+                arc_by_id = {a.id: a for a in session.arcs}
+                for index in accepted:
+                    event = catches[index]
+                    self.on_catch_confirmed(event, arc_by_id[event.arc_id], hand_line)
         self._confirm("drop", [d.t for d in drops], self._now - drop_freeze)
 
         # Run liveness: the naive `end_t > now - freeze` check is exactly
@@ -419,7 +489,7 @@ class RealtimeAnalyzer:
             last_analysis_ms=(time.perf_counter() - t0) * 1000.0,
         )
 
-    def _confirm(self, kind: str, times: list[float], horizon: float) -> None:
+    def _confirm(self, kind: str, times: list[float], horizon: float) -> list[int]:
         known = self._confirmed[kind]
         # E8: dedup only against events confirmed in PRIOR cycles (`prior`,
         # snapshotted before this call's loop starts) -- NOT against entries
@@ -451,12 +521,172 @@ class RealtimeAnalyzer:
         # cross-cycle over-count from overlapping arc candidates (§9) is a
         # separate, out-of-scope mechanism this snapshot fix does not reach.
         prior = list(known)
-        for et in sorted(times):
+        accepted = []
+        for index in sorted(range(len(times)), key=times.__getitem__):
+            et = times[index]
             if et > horizon + _CLOCK_EPS_S:
                 continue
             if any(abs(et - k) <= self.cfg.event_match_tol for k in prior):
                 continue
             known.append(et)
+            accepted.append(index)
+        return accepted
+
+    def _same_persistent_flight(self, a: _CatchObservation, b: _CatchObservation) -> bool:
+        """Frozen PR53 ea45194 geometry; local arc IDs never denote identity."""
+        if abs(a.event.t - b.event.t) <= self.cfg.event_match_tol:
+            return True
+        aa, ba = a.arc.apex_t(), b.arc.apex_t()
+        ar, br = a.hand_line - a.arc.apex_y(), b.hand_line - b.arc.apex_y()
+        return (
+            abs(aa - ba) <= .25 * min(abs(a.event.t - aa), abs(b.event.t - ba))
+            and abs(a.arc.apex_y() - b.arc.apex_y()) <= .3 * min(ar, br)
+            and abs(a.event.x - b.event.x) <= .1
+            and abs(a.arc.x_at(aa) - b.arc.x_at(ba)) <= .03
+        )
+
+    def _regular_cascade_support(self, candidate: _CatchObservation) -> bool:
+        """Authorize vanished candidates only within an established regular cascade.
+
+        Six already-issued catches must alternate landing sides, with regular
+        cadence. Gravity and rise must agree with their median flight geometry.
+        These fixed experimental gates deliberately exclude mixed patterns.
+        """
+        if len(self._persistent_recent) < 6:
+            return False
+        recent = sorted(self._persistent_recent, key=lambda o: o.event.t)[-6:]
+        intervals = [b.event.t - a.event.t for a, b in zip(recent, recent[1:])]
+        period = median(intervals)
+        if period <= 0 or any(abs(dt - period) > .3 * period for dt in intervals):
+            return False
+        dx = [b.event.x - a.event.x for a, b in zip(recent, recent[1:])]
+        if any(abs(d) < .03 for d in dx) or any(a * b >= 0 for a, b in zip(dx, dx[1:])):
+            return False
+        # The retained candidate must be the next alternating beat of this
+        # still-current rhythm, not a new run borrowing old regular history.
+        gap = candidate.event.t - recent[-1].event.t
+        step = candidate.event.x - recent[-1].event.x
+        if (gap <= 0 or gap > self.cfg.analyze.gap_factor * period
+                or abs(gap - period) > .3 * period
+                or abs(step) < .03 or step * dx[-1] >= 0):
+            return False
+        gravity = median(o.arc.ay for o in recent)
+        rise = median(o.hand_line - o.arc.apex_y() for o in recent)
+        return (
+            gravity > 0 and rise > 0
+            and abs(candidate.arc.ay - gravity) <= .3 * gravity
+            and abs(candidate.hand_line - candidate.arc.apex_y() - rise) <= .3 * rise
+        )
+
+    def _retained_flight_contradicted(
+        self, observation: _CatchObservation, arcs: list[Arc], drops: list[DropEvent],
+    ) -> bool:
+        """Latch newer contrary evidence on this flight, never adjacent event time.
+
+        Require extended observed support, compatible apex geometry and agreement
+        across the shared fitted span. A linked ordinary drop or an original
+        detection continuing below the retained hand line contradicts retention.
+        A disappeared drop candidate must not later resurrect a cached catch.
+        """
+        old = observation.arc
+        drop_ids = {d.arc_id for d in drops if d.arc_id is not None}
+        tolerance = 2 * self.cfg.analyze.resid_tol
+        for arc in arcs:
+            if arc.t_start < self._now - self.cfg.window_s + self.cfg.edge_pad - _CLOCK_EPS_S:
+                continue
+            if arc.t_end <= old.t_end + _CLOCK_EPS_S:
+                continue
+            crossings = hand_line_crossings(arc, observation.hand_line)
+            if crossings is None:
+                continue
+            landing = crossings[1]
+            apex, old_apex = arc.apex_t(), old.apex_t()
+            rise = min(observation.hand_line - arc.apex_y(),
+                       observation.hand_line - old.apex_y())
+            if (abs(apex - old_apex) > .25 * min(abs(landing - apex),
+                                                abs(observation.event.t - old_apex))
+                    or abs(arc.apex_y() - old.apex_y()) > .3 * rise
+                    or abs(arc.x_at(apex) - old.x_at(old_apex)) > .03):
+                continue
+            lo, hi = max(old.t_start, arc.t_start), min(old.t_end, arc.t_end)
+            if hi - lo < .15 or any(
+                hypot(arc.x_at(t) - old.x_at(t), arc.y_at(t) - old.y_at(t)) > tolerance
+                for t in (lo + (hi - lo) * i / 4 for i in range(5))
+            ):
+                continue
+            if arc.id in drop_ids:
+                return True
+            # Fit continuation alone is insufficient: an actual later source
+            # detection must witness the descending ball below the old hands.
+            if arc.vy_at(arc.t_end) <= 0:
+                continue
+            for detection in self._buffer:
+                if (detection.t <= max(old.t_end, observation.event.t) + _CLOCK_EPS_S
+                        or detection.t > arc.t_end + _CLOCK_EPS_S
+                        or detection.y <= observation.hand_line + FLOOR_MARGIN):
+                    continue
+                if hypot(detection.x - arc.x_at(detection.t),
+                              detection.y - arc.y_at(detection.t)) <= tolerance:
+                    return True
+        return False
+
+    def _confirm_persistent_catches(
+        self, events: list[CatchEvent], arcs: list[Arc], hand_line: float, horizon: float,
+        *, drops: list[DropEvent] | None = None,
+    ) -> list[_CatchObservation]:
+        """Retain run-supported candidates across transient rolling-window loss.
+
+        Called only with the existing run-membership/nontruncation filtered
+        candidates. Current resolved events take precedence over retained
+        estimates. A vanished candidate needs two distinct source frames and
+        regular-cascade evidence before its ordinary freeze horizon; finalize
+        never advances that horizon for vanished candidates. Exact last-seen
+        fit and hand line travel with each event, independent of reused IDs.
+        """
+        by_id = {a.id: a for a in arcs}
+        current = [_CatchObservation(e, by_id[e.arc_id], hand_line,
+                                    self._source_frame, self._now) for e in events]
+        old = [o for o in self._pending_catches
+               if o.last_seen >= self._now - self.cfg.window_s - _CLOCK_EPS_S]
+        old = [o._replace(contradicted=o.contradicted or
+                          self._retained_flight_contradicted(o, arcs, drops or [])) for o in old]
+        used = set()
+        for i, observation in enumerate(current):
+            match = next((j for j, o in enumerate(old)
+                          if j not in used and self._same_persistent_flight(observation, o)), None)
+            if match is not None:
+                previous = old[match]
+                used.add(match)
+                current[i] = observation._replace(
+                    witnesses=previous.witnesses + int(previous.last_frame != self._source_frame),
+                    contradicted=previous.contradicted,
+                )
+        vanished = [o for j, o in enumerate(old) if j not in used
+                    and not any(self._same_persistent_flight(o, c) for c in current)]
+        ordinary_horizon = self._now - self.cfg.freeze_s
+        ready = current + [o for o in vanished
+                           if o.witnesses >= 2 and not o.contradicted
+                           and o.event.t <= ordinary_horizon + _CLOCK_EPS_S
+                           and self._regular_cascade_support(o)]
+        # A bounded lookup suffices: a flight cannot reappear outside its
+        # observation window. Full public confirmation times remain available.
+        self._persistent_known = [o for o in self._persistent_known
+                                  if o.event.t >= self._now - 2 * self.cfg.window_s]
+        prior = tuple(self._persistent_known)
+        accepted = []
+        for observation in sorted(ready, key=lambda o: o.event.t):
+            if observation.event.t > horizon + _CLOCK_EPS_S:
+                continue
+            if any(self._same_persistent_flight(observation, o) for o in prior):
+                continue
+            self._confirmed["catch"].append(observation.event.t)
+            self._persistent_known.append(observation)
+            accepted.append(observation)
+        self._persistent_recent = sorted(
+            self._persistent_recent + accepted, key=lambda o: o.event.t,
+        )[-6:]
+        self._pending_catches = current + vanished
+        return accepted
 
     def _state(self) -> RealtimeState:
         return self._last_state.model_copy(update={"t": self._now})
