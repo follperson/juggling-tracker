@@ -9,12 +9,12 @@ from juggletrack.cli import app
 from juggletrack.pipeline.source_binding import sha256_file
 from juggletrack.sim import simulate_cascade
 from juggletrack.types import Arc
-from tests.helpers import write_test_video
+from tests.helpers import cli_words, write_test_video
 
 
 def test_catch_events_requires_an_output():
     result = CliRunner().invoke(app, ['live', '--catch-events'])
-    assert result.exit_code == 2 and 'requires --out' in result.output
+    assert result.exit_code == 2 and 'requires --out' in cli_words(result.output)
 
 
 def test_cli_records_exact_fit_and_confirmation_frame(tmp_path):

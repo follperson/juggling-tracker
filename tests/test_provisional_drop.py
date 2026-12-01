@@ -5,6 +5,7 @@ from typer.testing import CliRunner
 
 from juggletrack.cli import app
 from juggletrack.pipeline.provisional_drop import ProvisionalDrops
+from tests.helpers import cli_words
 
 
 def candidate(t=1.0, x=0.5, arc_id=1):
@@ -64,7 +65,7 @@ def test_confirmed_candidate_does_not_start_again_from_aging_window():
 
 def test_cli_requires_timeline():
     result = CliRunner().invoke(app, ['live', '0', '--provisional-drops'])
-    assert result.exit_code == 2 and 'requires --drop-timeline' in result.output
+    assert result.exit_code == 2 and 'requires --drop-timeline' in cli_words(result.output)
 
 
 def test_actual_cli_preserves_feed_and_final_counts(tmp_path):

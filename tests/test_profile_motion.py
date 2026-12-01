@@ -7,6 +7,7 @@ from typer.testing import CliRunner
 from juggletrack.cli import app
 from juggletrack.detect.profile_motion import profile_motion_proposals
 from juggletrack.detect.registered import BallProfile
+from tests.helpers import cli_words
 
 
 def frames(*, moving=True, falling=False, scale=1, discontinuity=False):
@@ -56,7 +57,7 @@ def test_public_option_requires_explicit_enrollment(tmp_path):
     result = CliRunner().invoke(app, ['analyze', str(video), '--detections', str(empty),
         '--no-overlay', '--profile-motion-recovery', '--out', str(tmp_path/'out')])
     assert result.exit_code == 2
-    assert 'requires --recovery-profile' in result.output
+    assert 'requires --recovery-profile' in cli_words(result.output)
 
 
 def test_public_option_recovers_flights_against_an_enrolled_color_backdrop(tmp_path):

@@ -8,7 +8,7 @@ from typer.testing import CliRunner
 from juggletrack.cli import app
 from juggletrack.data.review import export_source_review
 from juggletrack.video.reader import VideoReader
-from tests.helpers import write_test_video
+from tests.helpers import cli_words, write_test_video
 
 
 @pytest.fixture()
@@ -154,7 +154,7 @@ def test_frame_range_validation_and_cli(video, tmp_path, monkeypatch):
     ambiguous = CliRunner().invoke(app, ['source-review', str(video), '--frames', '1', '3',
                                          '--before', '.2', '--out', str(tmp_path / 'ambiguous')])
     assert ambiguous.exit_code != 0
-    assert '--before/--after' in ambiguous.output
+    assert '--before/--after' in cli_words(ambiguous.output)
 
 
 def test_missing_ffprobe_clean_failure(video, tmp_path, monkeypatch):

@@ -9,6 +9,7 @@ from juggletrack.cli import app
 from juggletrack.pipeline.live_enrollment import StreamingColorEnrollment
 from juggletrack.pipeline.realtime import RealtimeConfig
 from juggletrack.types import Detection
+from tests.helpers import cli_words
 from tests.test_registered import enrollment, image
 
 
@@ -215,7 +216,7 @@ def test_separate_calibration_is_prefix_only_and_keeps_primary_overlap_stream(mo
 ])
 def test_cli_rejects_ambiguous_calibration_detector(args, expected):
     result = CliRunner().invoke(app, ['live', *args, '--no-display'])
-    assert result.exit_code != 0 and expected in result.output
+    assert result.exit_code != 0 and expected in cli_words(result.output)
 
 
 def test_cli_separate_calibration_requires_verified_source_receipt(tmp_path):

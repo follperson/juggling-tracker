@@ -1,6 +1,5 @@
 """Confirmation timing comes from run_live, including clocks and finalization."""
 import json
-import re
 
 import numpy as np
 import pytest
@@ -11,13 +10,7 @@ from juggletrack.detect.fake import FakeDetector
 from juggletrack.pipeline.drop_timeline import DropTimeline
 from juggletrack.pipeline.live import run_live
 from juggletrack.pipeline.realtime import RealtimeState
-
-
-_ANSI = re.compile(r"\x1b\[[0-9;]*m")
-
-
-def flat(output):
-    return " ".join(_ANSI.sub("", output).replace("│", " ").split())
+from tests.helpers import cli_words
 
 
 class Capture:
@@ -181,7 +174,7 @@ def test_cli_protects_live_session_aliasing_input_with_timeline(tmp_path):
     timeline = tmp_path / 'timeline.json'
     result = CliRunner().invoke(app, ['live', str(video), '--model', 'x.pt', '--out', str(out),
                                      '--drop-timeline', str(timeline)])
-    assert result.exit_code == 2 and 'must not overwrite' in flat(result.output)
+    assert result.exit_code == 2 and 'must not overwrite' in cli_words(result.output)
     assert not timeline.exists() and video.read_text() == 'sentinel'
 
 

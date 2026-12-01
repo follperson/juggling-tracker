@@ -2,6 +2,7 @@
 from juggletrack.pipeline.live_color import LiveColorRecovery
 from juggletrack.pipeline.realtime import RealtimeConfig
 from juggletrack.detect.registered import registered_proposals
+from tests.helpers import cli_words
 from tests.test_registered import enrollment, stream
 from tests.test_color_recovery import shifted_flights
 
@@ -107,7 +108,7 @@ def test_activation_validated_and_cli_requires_profiles():
     for value in ['0', '12', 'nan', 'inf', '-1']:
         result = CliRunner().invoke(app, ['live', '--live-recovery-after', value, '--no-display'])
         assert result.exit_code != 0
-        assert 'live-recovery' in result.output
+        assert 'live-recovery' in cli_words(result.output)
 
 
 def test_activation_on_actual_video_backend_timestamps(tmp_path, monkeypatch):

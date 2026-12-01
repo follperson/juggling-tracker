@@ -10,6 +10,7 @@ from juggletrack.eval.synthetic_catches import score_synthetic_catches
 from juggletrack.events.catches import reported_catches
 from juggletrack.sim import CascadeParams
 from juggletrack.types import Arc, DropEvent, Run, SessionResult
+from tests.helpers import cli_words
 
 
 def inputs(tmp_path, *, mode="cascade", launches=(.5,), frames=90):
@@ -211,5 +212,5 @@ def test_live_ledger_counts_reused_fit_ids_and_checks_native_issue_frames(tmp_pa
     del data["catch_events"]
     ledger.write_text(json.dumps(data))
     missing = CliRunner().invoke(app, cmd)
-    assert missing.exit_code != 0 and "--catch-events" in missing.output
+    assert missing.exit_code != 0 and "--catch-events" in cli_words(missing.output)
     assert out.read_bytes() == saved
