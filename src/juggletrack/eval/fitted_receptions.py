@@ -8,7 +8,7 @@ from juggletrack.data.review import _source_frame_pts
 from juggletrack.detect.template_receptions import _phase_witness
 from juggletrack.eval.catch_differences import _conflicts, _read_run
 from juggletrack.pipeline.source_binding import sha256_file
-from juggletrack.types import CatchEvent, SessionResult
+from juggletrack.types import Arc, CatchEvent, SessionResult
 from juggletrack.video.reader import VideoReader
 
 
@@ -54,6 +54,20 @@ def review_fitted_receptions(video: Path, analysis: Path) -> dict:
         candidates.append(dict(arc=arc.model_dump(), event=anchor.model_dump(),
                                event_reference="observed_flight_end", witnesses={"detector": evidence},
                                physical_contact_verified=False))
+    # Separate fitted IDs do not establish separate physical receptions. As in
+    # catch-difference review, abstain on both sides of an ambiguous pair rather
+    # than offering two independently acceptable additions for the same flight.
+    supported = candidates
+    candidates = []
+    for index, candidate in enumerate(supported):
+        arc = Arc.model_validate(candidate["arc"])
+        anchor = CatchEvent.model_validate(candidate["event"])
+        peers = ((other["arc"], other["event"]) for i, other in enumerate(supported) if i != index)
+        if _conflicts(arc, anchor, ((Arc.model_validate(a), CatchEvent.model_validate(e))
+                                   for a, e in peers)):
+            rejected["ambiguous_uncounted_pair"] += 1
+            continue
+        candidates.append(candidate)
     if sha256_file(video) != digest:
         raise ValueError("source changed during fitted flight review")
     return dict(kind="fitted_flight_review", schema_version=1, source_sha256=digest,

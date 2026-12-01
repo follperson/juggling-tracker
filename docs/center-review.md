@@ -422,7 +422,10 @@ juggletrack catch-review-page "$VIDEO" review/uncounted-flights.json \
 This requires the original source-bound detector stream and at least three
 distinct observations on each side of a witnessed apex, with 2% of the shorter
 image dimension of vertical excursion per side. It preserves fitted coefficients
-and all automatic counts. The review anchor is the last observed flight time,
+and all automatic counts. Conflicting uncounted fits are excluded together:
+separate fitted IDs do not establish separate physical receptions. This
+conservative check can also exclude real tightly spaced catches.
+The review anchor is the last observed flight time,
 not an estimated catch. Follow the same incoming ball into visible hand retention
 before accepting it; a good ballistic fit alone can also end at a miss.
 Other candidates remain pending until separately reviewed. Reloading the saved

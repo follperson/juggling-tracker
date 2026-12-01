@@ -61,3 +61,23 @@ def test_source_binding_is_required(inputs):
         review_fitted_receptions(video, directory)
 
 
+def test_duplicate_uncounted_fit_ids_cannot_offer_two_accepted_additions(inputs):
+    video, times, points, directory, _ = inputs
+    write_run(directory, video, times, SessionResult(arcs=[flight(), flight(99)]), points)
+    report = review_fitted_receptions(video, directory)
+    assert report["candidate_count"] == 0
+    assert report["rejected"] == {"ambiguous_uncounted_pair": 2}
+
+
+def test_time_interleaved_same_direction_fits_abstain_even_with_different_coefficients(inputs):
+    video, times, points, directory, _ = inputs
+    # A partially shifted fit can represent the same physical incoming ball.
+    other = flight(99, .1)
+    observations = points + [p.model_copy(update={"frame_idx": p.frame_idx + 1, "t": p.t + .1})
+                             for p in points]
+    write_run(directory, video, times, SessionResult(arcs=[flight(), other]), observations)
+    report = review_fitted_receptions(video, directory)
+    assert report["candidate_count"] == 0
+    assert report["rejected"] == {"ambiguous_uncounted_pair": 2}
+
+
