@@ -11,7 +11,8 @@ import json
 from pathlib import Path
 
 from juggletrack.cli import _atomic_report, _check_report_output
-from juggletrack.pipeline.anchored_prefix import replay_anchored_prefix
+from juggletrack.pipeline.anchored_prefix import _propose_anchored_prefix
+from juggletrack.pipeline.prefix_review import apply_prefix_review
 from juggletrack.pipeline.offline import load_detections_jsonl
 from juggletrack.pipeline.source_binding import sha256_file
 
@@ -30,12 +31,12 @@ def reconcile(primary_path, combined_path, frames_path):
     if any(remaining.values()):
         raise ValueError("combined input must preserve every primary detection unchanged")
     frames = json.loads(frames_path.read_text())["frames"]
-    report = replay_anchored_prefix(primary, extra, [(r["frame_idx"], r["t"]) for r in frames])
+    report = _propose_anchored_prefix(primary, extra, [(r["frame_idx"], r["t"]) for r in frames])
     report["inputs"] = {
         name: dict(path=str(path.resolve()), sha256=sha256_file(path)) for name, path in
         (("primary", primary_path), ("combined", combined_path), ("frames", frames_path))
     }
-    return report
+    return apply_prefix_review(report, {key: value["sha256"] for key, value in report["inputs"].items()})
 
 
 if __name__ == "__main__":
@@ -47,4 +48,4 @@ if __name__ == "__main__":
     report = reconcile(args.primary, args.combined, args.frames)
     with _atomic_report(args.out) as output:
         output.write_text(json.dumps(report, indent=2)+"\n")
-    print(f"{report['catches_total']} catches ({report['supplemental_catches_total']} prefix additions)")
+    print(f"{report['catches_total']} catches ({report['supplemental_catches_total']} reviewed additions, {len(report['prefix_candidates'])} candidates)")

@@ -68,7 +68,7 @@ def _is_local_path(source: str) -> bool:
 
 def _load_replay(
     detections: Path, video: Path | str | None, *, validate_frames: bool = True,
-    provenance: dict | None = None,
+    provenance: dict | None = None, param_hint: str = "--detections",
 ) -> list[Detection]:
     """Load saved detections. With a local video, also check they fit inside it."""
     import hashlib
@@ -84,7 +84,7 @@ def _load_replay(
         try:
             binding = check_detector_source(detections, video, detections_sha256=digest)
         except ValueError as exc:
-            raise typer.BadParameter(str(exc), param_hint="--detections") from exc
+            raise typer.BadParameter(str(exc), param_hint=param_hint) from exc
     frame_count = None
     if validate_frames and video is not None:
         with VideoReader(video) as reader:
@@ -94,7 +94,7 @@ def _load_replay(
         if frame_count is not None:
             check_frames_in_video(dets, frame_count)
     except ValueError as exc:
-        raise typer.BadParameter(str(exc), param_hint="--detections") from exc
+        raise typer.BadParameter(str(exc), param_hint=param_hint) from exc
     if provenance is not None:
         provenance.update(detections_sha256=digest, detections_path=str(detections.resolve()))
         if video is not None:
@@ -754,6 +754,63 @@ def drop_audit(
               else f"recorded drop {drop_index}")
     typer.echo(f"{len(result['frames'])} native frames for {target} -> "
                f"{out / 'index.html'}")
+
+
+@app.command()
+def reconcile_prefix(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    detections: Path = typer.Option(..., exists=True, dir_okay=False, help="Primary detector JSONL"),
+    proposals: Path = typer.Option(..., exists=True, dir_okay=False, help="Supplemental color positions JSONL"),
+    out: Path = typer.Option(..., help="Write the offline catch report as JSON"),
+    review: Path | None = typer.Option(None, exists=True, dir_okay=False,
+        help="Reviewed outcomes from this report's prefix_review block"),
+    baseline_session: Path | None = typer.Option(None, exists=True, dir_okay=False,
+        help="Preserve this content-bound persistent live-session catch ledger"),
+) -> None:
+    """Review early catch candidates while preserving primary confirmations."""
+    from juggletrack.data.review import _source_frame_pts
+    from juggletrack.pipeline.anchored_prefix import _propose_anchored_prefix
+    from juggletrack.pipeline.prefix_review import PrefixReview, apply_prefix_review
+    from juggletrack.pipeline.source_binding import sha256_file
+
+    primary_info, proposal_info = {}, {}
+    try:
+        protected = [video, detections, proposals, detections.with_name("analysis.json"),
+                     proposals.with_name("analysis.json")]
+        if baseline_session is not None:
+            protected.append(baseline_session)
+        if review is not None:
+            protected.append(review)
+        _check_report_output(out, protected)
+        source_hash = sha256_file(video)
+        pts = _source_frame_pts(video)
+        primary = _load_replay(detections, video, validate_frames=False, provenance=primary_info)
+        extra = _load_replay(proposals, video, validate_frames=False,
+                             provenance=proposal_info, param_hint="--proposals")
+        frames = [(i, t - pts[0]) for i, t in enumerate(pts)]
+        report = _propose_anchored_prefix(primary, extra, frames)
+        if baseline_session is not None:
+            from juggletrack.pipeline.prefix_baseline import apply_baseline_session
+
+            report = apply_baseline_session(report, baseline_session, source_sha256=source_hash,
+                detections_sha256=primary_info['detections_sha256'], source_pts=pts)
+        if sha256_file(video) != source_hash:
+            raise ValueError("source video changed during replay")
+        report["inputs"] = dict(source_sha256=source_hash, frames=len(pts), first_source_pts_s=pts[0],
+                                primary=primary_info, proposals=proposal_info)
+        hashes = {"video": source_hash, "primary": primary_info["detections_sha256"],
+                  "proposals": proposal_info["detections_sha256"]}
+        if baseline_session is not None:
+            hashes["baseline_session"] = report["baseline_session"]["sha256"]
+        decisions = PrefixReview.model_validate_json(review.read_bytes()) if review is not None else None
+        report = apply_prefix_review(report, hashes, decisions)
+        with _atomic_report(out) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Saved {report['catches_total']} confirmed catches to {out}. "
+               f"Source review credited {report['supplemental_catches_total']} of "
+               f"{len(report['prefix_candidates'])} early candidates.")
 
 
 @app.command()

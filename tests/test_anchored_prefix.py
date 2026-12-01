@@ -107,9 +107,9 @@ def test_competing_prefixes_are_both_withheld(competition):
 @pytest.mark.parametrize("frames", [[], [(1, 0.)], [(0, 1.)], [(0, float('nan'))],
                                    [(0, -.1)], [(0, 0.), (2, .1)], [(0, 0.), (1, 0.)]])
 def test_replay_rejects_broken_decoded_receipts(frames):
-    from juggletrack.pipeline.anchored_prefix import replay_anchored_prefix
+    from juggletrack.pipeline.anchored_prefix import _propose_anchored_prefix
     with pytest.raises(ValueError, match="frame receipt"):
-        replay_anchored_prefix([], [], frames)
+        _propose_anchored_prefix([], [], frames)
 
 
 def test_final_primary_backfill_vetoes_provisional_prefix(monkeypatch):
@@ -126,7 +126,7 @@ def test_final_primary_backfill_vetoes_provisional_prefix(monkeypatch):
         def finalize(self):
             return []
     monkeypatch.setattr(module, 'AnchoredPrefixRecovery', FakeRecovery)
-    report = module.replay_anchored_prefix([], [], [(0, 0.), (1, 1.)])
+    report = module._propose_anchored_prefix([], [], [(0, 0.), (1, 1.)])
     assert report['catches_total'] == 1
     assert report['supplemental_catches_total'] == 0
     assert len(report['withheld_primary_backfills']) == 1
@@ -134,7 +134,37 @@ def test_final_primary_backfill_vetoes_provisional_prefix(monkeypatch):
 
 
 def test_replay_rejects_combined_stream_as_independent_proposals():
-    from juggletrack.pipeline.anchored_prefix import replay_anchored_prefix
+    from juggletrack.pipeline.anchored_prefix import _propose_anchored_prefix
     point = Detection(frame_idx=0, t=0., x=.5, y=.5)
     with pytest.raises(ValueError, match="exclude exact primary rows"):
-        replay_anchored_prefix([point], [point.model_copy()], [(0, 0.)])
+        _propose_anchored_prefix([point], [point.model_copy()], [(0, 0.)])
+
+
+@pytest.mark.parametrize("expired", ["primary_anchor", "alternate_candidate"])
+def test_expired_prefix_stops_alternate_work_and_preserves_primary(monkeypatch, expired):
+    engine = ready()
+    if expired == "primary_anchor":
+        engine._alternate_events.clear()
+    else:
+        engine._primary_events.clear()
+    monkeypatch.setattr(engine.primary, "feed", lambda positions, t: None)
+
+    def unexpected_alternate_work(*args):
+        pytest.fail("expired prefix must stop alternate analysis")
+
+    monkeypatch.setattr(engine.alternate, "feed", unexpected_alternate_work)
+    monkeypatch.setattr(engine.alternate, "finalize", unexpected_alternate_work)
+    assert engine.feed([], [], 20.) == []
+    assert engine._decided
+    assert not engine._primary_events
+    assert not engine._alternate_events
+    assert not engine._points
+
+    later = flight(21.)
+    monkeypatch.setattr(engine.primary, "feed", lambda positions, t:
+                        engine._primary_confirmation(later.event, later.arc, later.hand_line))
+    rows = engine.feed([], [], 24.)
+    assert [(row.event.t, row.source) for row in rows] == [(later.event.t, "primary")]
+    assert not engine._primary_events
+    monkeypatch.setattr(engine.primary, "finalize", lambda: None)
+    assert engine.finalize() == []

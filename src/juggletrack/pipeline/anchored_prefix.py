@@ -66,6 +66,12 @@ class AnchoredPrefixRecovery:
     def _alternate_confirmation(self, event, arc, hand):
         self._alternate_events.append(PrefixConfirmation(event, arc, hand, self._now, "alternate"))
 
+    def _close_prefix(self):
+        self._decided = True
+        self._points.clear()
+        self._alternate_events.clear()
+        self._primary_events.clear()
+
     def _reconcile(self):
         if self._decided or len(self._primary_events) < 2:
             return
@@ -120,16 +126,22 @@ class AnchoredPrefixRecovery:
         self.primary.feed(primary, t)
         if self._decided:
             return list(self._new)
-        self._points.extend(supplemental)
         cut = t - 2*self.cfg.window_s
+        # Once the leading evidence has expired, later flights cannot resolve
+        # the original prefix. Stop the alternate engine as well as releasing
+        # its buffers: otherwise unmatched first anchors grow the primary
+        # history and the reconciliation scan for the rest of a long recording.
+        if any(row.arc.t_start < cut for row in
+               (*self._primary_events, *self._alternate_events)):
+            self._close_prefix()
+            return list(self._new)
+        self._points.extend(supplemental)
         self._points = deque(p for p in self._points if p.t >= cut)
         self._alternate_events = deque(r for r in self._alternate_events if r.event.t >= cut)
         self.alternate.feed([*primary, *supplemental], t)
         self._reconcile()
         if self._decided:
-            self._points.clear()
-            self._alternate_events.clear()
-            self._primary_events.clear()
+            self._close_prefix()
         return list(self._new)
 
     def finalize(self):
@@ -138,32 +150,34 @@ class AnchoredPrefixRecovery:
         if not self._decided:
             self.alternate.finalize()
             self._reconcile()
+        self._close_prefix()
         return list(self._new)
 
 
-def replay_anchored_prefix(
+def _propose_anchored_prefix(
     primary: list[Detection], supplemental: list[Detection], frames: list[tuple[int, float]],
 ) -> dict:
-    """Offline replay on the decoded source clock, with final primary vetting.
+    """Build an intermediate proposal ledger on the decoded source clock.
 
     ``frames`` contains every decoded frame from zero with native timestamps
     rebased to zero. Proposals enter at observation time; generation/availability
-    latency is unmeasured. Only final primary-vetted prefix additions are counted.
+    latency is unmeasured. The returned hypotheses require source review before inclusion in published counts.
     """
     primary_keys = {p.model_dump_json() for p in primary}
     if any(p.model_dump_json() in primary_keys for p in supplemental):
         raise ValueError("supplemental positions must exclude exact primary rows; supply proposals only")
-    frames = [dict(frame_idx=i, t=t) for i, t in frames]
-    clocks = {r["frame_idx"]: r["t"] for r in frames}
-    if (not frames or any(type(r["frame_idx"]) is not int or r["frame_idx"] != i
-                          or not isinstance(r["t"], (int, float)) or isinstance(r["t"], bool)
-                          or not isfinite(r["t"]) or r["t"] < 0 or (i == 0 and abs(r["t"]) > 1e-6)
-                          for i, r in enumerate(frames))
-            or len(clocks) != len(frames) or any(
-        b["t"] <= a["t"] or b["frame_idx"] <= a["frame_idx"]
-        for a, b in zip(frames, frames[1:])
-    )):
+    if not frames:
         raise ValueError("frame receipt must have strictly increasing unique frames and times")
+    previous_t = None
+    for expected_index, (index, t) in enumerate(frames):
+        valid_time = (isinstance(t, (int, float)) and not isinstance(t, bool)
+                      and isfinite(t) and t >= 0)
+        if (type(index) is not int or index != expected_index or not valid_time
+                or (previous_t is None and abs(t) > 1e-6)
+                or (previous_t is not None and t <= previous_t)):
+            raise ValueError("frame receipt must have strictly increasing unique frames and times")
+        previous_t = t
+    clocks = dict(frames)
     grouped = [defaultdict(list), defaultdict(list)]
     for bank, points in zip(grouped, (primary, supplemental)):
         for detection in points:
@@ -179,9 +193,8 @@ def replay_anchored_prefix(
                             fit=r.arc.model_dump(), hand_line_y=r.hand_line,
                             issued_t=r.issued_t, issued_frame=issue_frame, source=r.source, phase=phase, evidence=r.evidence) for r in rows)
 
-    for row in frames:
-        issue_frame = row["frame_idx"]
-        append(engine.feed(grouped[0][row["frame_idx"]], grouped[1][row["frame_idx"]], row["t"]), "feed")
+    for issue_frame, t in frames:
+        append(engine.feed(grouped[0][issue_frame], grouped[1][issue_frame], t), "feed")
     append(engine.finalize(), "finalize")
     primary_fits = [Arc.model_validate(r["fit"]) for r in reports if r["source"] == "primary"]
     withheld = [r for r in reports if r["source"] == "supplemental_prefix"
@@ -191,7 +204,7 @@ def replay_anchored_prefix(
     return dict(
         experimental=True, clock_mode="observation_time_simulation",
         availability="proposal availability is unmeasured; this is not a live latency result",
-        primary_state=engine.primary._state().model_dump(),
+        primary_state=engine.primary.finalize().model_dump(),
         supplemental_catches_total=sum(r["source"] == "supplemental_prefix" for r in reports),
         withheld_primary_backfills=withheld,
         catches_total=len(reports), confirmations=reports,
