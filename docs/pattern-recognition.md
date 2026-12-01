@@ -170,3 +170,49 @@ these sources gives conditional coverage 2/9 and baseline agreement 4/9 on
 single-digit recording labels. These additional filenames were unseen by this
 timing rule; detector training overlap was not audited. No thresholds changed
 after reading any of these results.
+
+## Review fixed source-time windows
+
+```bash
+uv run juggletrack patterns practice-review/analysis.json --window-seconds 4 --timeline --details --out windows.json
+```
+
+This opt-in view retains the original whole-run verdict and adds `window_review`
+to each run. It applies the existing classifier and unchanged thresholds to
+non-overlapping windows aligned to `max(0, run.start_t)` on the original source
+clock. A four-second window beginning at source 1.2 s is [1.2, 5.2), then
+[5.2, 9.2). The final window ends at the run's end and is marked `partial` when
+shorter than the requested duration. These are fixed review intervals, not exact
+pattern change points. A short interval may not contain the six usable flights
+needed for a verdict; its `undetermined` result and reason remain visible.
+
+Each arc is assigned once by the midpoint of its **observed** `t_start`/`t_end`
+span, rather than its extrapolated launch or landing. Midpoints exactly on an
+internal boundary belong to the following window; the final run endpoint belongs
+to the final window. The denominator is every assigned arc, including fragments.
+Only arcs already usable under the whole-run flight rules with **both** fitted
+hand-line crossings inside their assigned window can contribute usable evidence.
+Crossings exactly on either edge are allowed. `boundary_excluded_arc_ids` lists
+otherwise usable flights crossing the assigned window's edge; `unusable_arc_ids`
+lists assigned arcs rejected by the original full-run flight checks, including
+fragments. Neither kind is removed from the coverage denominator. Missing IDs,
+invalid observed spans and observed midpoints outside the run are listed under
+`unassigned_arc_ids`; their window assignment is unknown. Windows use the same
+run-level hand-line estimate; beat and horizontal midpoint are recomputed locally.
+
+The JSON contains `window_seconds`, `alignment`, source `start_t`/`end_t`, and a
+sparse `windows` list. Every listed window has its zero-based `window_index`,
+bounds, `partial` flag, assigned/excluded IDs and an `evidence` report with the
+usual family, reason, coverage and fitted flights. Only windows containing an
+assigned observed midpoint are listed. Skipped indices mean **unknown pattern
+evidence**, not verified inactivity. There is no allocation proportional to video
+length divided by window duration. Durations must be finite and positive;
+durations too small to represent bounds on the source clock are rejected.
+
+`--details` displays local fitted flight geometry; `--timeline` includes local
+pair checks and exclusions; `--ball-count` adds the same conditional arithmetic
+and refusal conditions within each window. Boundary exclusions can therefore
+make candidates unknown even when a local family is named. Candidates remain
+conditional and do not establish an actual ball count. Omitting
+`--window-seconds` preserves the original report schema and behavior. This view
+helps select footage for review; it has no independent transition-accuracy claim.

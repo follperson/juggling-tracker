@@ -339,6 +339,8 @@ def patterns(
     timeline: bool = typer.Option(False, help="Locate rhythm and landing evidence by arc pair"),
     ball_count: bool = typer.Option(False,
         help="Show conditional steady-pattern ball candidates and flight/beat evidence"),
+    window_seconds: float | None = typer.Option(None,
+        help="Review occupied non-overlapping source-time windows within each run"),
 ) -> None:
     """Review a recorded run for cascade-like or asynchronous fountain-like throws."""
     from juggletrack.practice.patterns import recognize_patterns
@@ -347,7 +349,7 @@ def patterns(
         if out is not None:
             _check_report_output(out, [analysis_json])
         evidence = recognize_patterns(_read_analysis(analysis_json), timeline=timeline,
-                                      ball_count=ball_count)
+                                      ball_count=ball_count, window_seconds=window_seconds)
         if out is not None:
             _write_patterns(out, evidence)
     except (OSError, ValueError) as exc:
@@ -401,6 +403,32 @@ def patterns(
                            f"rhythm={pair.launch_rhythm} (gap {pair.launch_gap_s:.3f}s), "
                            f"landing-sides={pair.landing_sides}, "
                            f"landing-order={pair.landing_order}, {pair.overlap}")
+
+        if window_seconds is not None:
+            review = r.window_review
+            typer.echo(f"  Source-time windows ({review.window_seconds:g}s, aligned to run start). "
+                       + review.gap_semantics)
+            if review.unassigned_arc_ids:
+                typer.echo(f"  Unassigned arc IDs: {review.unassigned_arc_ids}")
+            for window in review.windows:
+                e = window.evidence
+                typer.echo(f"  Window {window.window_index} ({window.start_t:.2f}–{window.end_t:.2f}s) "
+                           f"{'partial; ' if window.partial else ''}{e.family}: "
+                           f"{e.usable_flights}/{e.run_arcs} usable. {e.reason}")
+                typer.echo(f"    Boundary exclusions: {window.boundary_excluded_arc_ids}; "
+                           f"unusable evidence: {window.unusable_arc_ids}.")
+                if ball_count:
+                    typer.echo(f"    Conditional ball candidates={e.ball_count.candidates}; "
+                               "not verified ball counts.")
+                if details:
+                    for flight in e.flights:
+                        typer.echo(f"    Arc {flight.arc_id}: {flight.launch_t:.2f}–"
+                                   f"{flight.landing_t:.2f}s {flight.geometry}")
+                if timeline:
+                    for pair in e.pairs:
+                        typer.echo(f"    Arcs {pair.first_arc_id}→{pair.second_arc_id}: "
+                                   f"rhythm={pair.launch_rhythm}, landing-sides={pair.landing_sides}, "
+                                   f"landing-order={pair.landing_order}, {pair.overlap}")
 
 
 @app.command()
