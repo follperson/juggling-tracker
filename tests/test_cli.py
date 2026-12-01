@@ -703,15 +703,16 @@ def test_live_missing_file_source_is_a_usage_error(workspace, monkeypatch, repla
     from juggletrack.cli import app
 
     sim, _, dets, tmp = workspace
+    monkeypatch.chdir(tmp)
     _replay_as_yolo(monkeypatch, sim.detections)
-    missing = tmp / "nope.mp4"
-    source = ["--detections", str(dets)] if replay else ["--model", "x.pt"]
-    result = runner.invoke(app, ["live", str(missing), *source, "--no-display"],
+    missing = "nope.mp4"
+    source = ["--detections", dets.name] if replay else ["--model", "x.pt"]
+    result = runner.invoke(app, ["live", missing, *source, "--no-display"],
                            env={"COLUMNS": "1000"})
     output = flat(result.output)
     assert result.exit_code == 2, output
     assert re.search(r"Invalid value for '?source'?", output, re.IGNORECASE), output
-    assert str(missing) in output and "does not exist" in output
+    assert f"{missing}: the file does not exist" in output or f"{missing} does not exist" in output
 
 
 def _fake_capture(monkeypatch, *, opens=True, frames=3):
@@ -824,21 +825,23 @@ def test_live_camera_that_will_not_open_is_a_usage_error(workspace, monkeypatch)
     assert "could not open source: 7" in output and "camera" in output
 
 
-def test_detections_with_a_non_finite_value_are_a_usage_error(workspace):
+def test_detections_with_a_non_finite_value_are_a_usage_error(workspace, monkeypatch):
     from juggletrack.cli import app
 
     sim, video, _, tmp = workspace
+    # Relative CLI paths avoid Rich eliding the middle of pytest's long temp path.
+    monkeypatch.chdir(tmp)
     bad = tmp / "nan.jsonl"
     save_detections_jsonl(sim.detections[:3], bad)
     with bad.open("a") as f:
         f.write('{"frame_idx": 20, "t": 0.67, "x": NaN, "y": 0.5}\n')
     result = runner.invoke(app, [
-        "analyze", str(video), "--detections", str(bad), "--out", str(tmp / "out"),
+        "analyze", video.name, "--detections", bad.name, "--out", "out",
     ], env={"COLUMNS": "1000"})
     output = flat(result.output)
     assert result.exit_code == 2, output
     assert re.search(r"Invalid value for '?--detections'?", output), output
-    assert f"{bad}:4: x is not finite (nan)" in output
+    assert "nan.jsonl:4: x is not finite (nan)" in output
 
 
 def test_version_flag_prints_the_installed_version():
