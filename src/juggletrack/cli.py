@@ -154,12 +154,17 @@ def _check_report_output(out: Path, inputs: list[Path]) -> None:
 
 
 @contextmanager
-def _atomic_report(out: Path):
+def _atomic_report(out: Path, *, overwrite: bool = True):
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent) as tmp:
         path = Path(tmp) / "report"
         yield path
-        path.replace(out)
+        if overwrite:
+            path.replace(out)
+        else:
+            # Both names are on the same filesystem; link publishes atomically
+            # and fails if another writer created the requested NEW output.
+            os.link(path, out)
 
 
 def _write_patterns(out: Path, evidence: list[RunPattern]) -> None:
@@ -1685,7 +1690,7 @@ def propose_temporal(
         if out.exists():
             raise ValueError("temporal output must be a new file")
         report = temporal_report(video)
-        with _atomic_report(out) as path:
+        with _atomic_report(out, overwrite=False) as path:
             path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     except (OSError, ValueError, cv2.error) as exc:
         raise typer.BadParameter(str(exc)) from exc

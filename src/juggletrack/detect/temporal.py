@@ -65,7 +65,7 @@ def _candidates(current: np.ndarray, background: np.ndarray, width: int, height:
             "bbox_px": [x * sx, y * sy, bw * sx, bh * sy],
             "area_px": area * sx * sy,
             "fill": fill,
-            "mean_signed_darkening": float(darkening[labels == i].mean()),
+            "mean_signed_darkening": float(darkening[y:y+bh, x:x+bw][labels[y:y+bh, x:x+bw] == i].mean()),
         })
     return candidates
 

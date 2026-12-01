@@ -41,7 +41,7 @@ def test_short_clip_has_every_edge_frame_exactly_once(length):
     assert all(not r['candidates'] for r in rows if r['status'].startswith('ABSTAIN'))
 
 
-def test_cli_generated_source_binding_and_no_detector_advertisement(tmp_path):
+def test_cli_generated_source_binding_and_no_detector_advertisement(tmp_path, monkeypatch):
     video = tmp_path/'moving.mp4'
     writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*'mp4v'), 30, (192, 144))
     assert writer.isOpened()
@@ -65,6 +65,18 @@ def test_cli_generated_source_binding_and_no_detector_advertisement(tmp_path):
     assert out.read_bytes() == saved
     assert CliRunner().invoke(app, [*args[:-1], str(video)]).exit_code != 0
     assert temporal_report(video)['source']['sha256'] == result['source']['sha256']
+
+    raced = tmp_path/'created-during-inference.json'
+
+    def concurrent_writer(source):
+        report = temporal_report(source)
+        raced.write_text('concurrent writer')
+        return report
+
+    monkeypatch.setattr('juggletrack.detect.temporal.temporal_report', concurrent_writer)
+    run = CliRunner().invoke(app, [*args[:-1], str(raced)])
+    assert run.exit_code != 0
+    assert raced.read_text() == 'concurrent writer'
 
 
 def test_integer_resize_uses_actual_axis_ratios():
