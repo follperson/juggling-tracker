@@ -160,13 +160,25 @@ def _window_review(number: int, run: Run, arcs: dict[int, Arc], hand_y: float,
         if not isfinite(quotient):
             raise ValueError("window duration is too small for the source clock")
         index = floor(quotient)
+        # Division can round an exact nonzero boundary just below an integer.
+        # Correct against the same computed bounds that the report will expose.
+        if midpoint < start + index * seconds:
+            index = max(0, index - 1)
+        elif midpoint >= start + (index + 1) * seconds:
+            index += 1
         if start + index * seconds >= end:
             index = max(0, index - 1)  # final endpoint belongs to the final window
+        left = start + index * seconds
+        right = min(end, start + (index + 1) * seconds)
+        if not (right > left and left <= midpoint <= right
+                and (midpoint < right or midpoint == end)):
+            raise ValueError("window duration is below source-clock precision")
         occupied.setdefault(index, []).append(arc_id)
     windows = []
     for index, ids in sorted(occupied.items()):
         left = start + index * seconds
-        right = min(end, start + (index + 1) * seconds)
+        full_right = start + (index + 1) * seconds
+        right = min(end, full_right)
         if not (isfinite(left) and isfinite(right) and right > left):
             raise ValueError("window duration is below source-clock precision")
         local = run.model_copy(update=dict(start_t=left, end_t=right, arc_ids=ids))
@@ -183,7 +195,7 @@ def _window_review(number: int, run: Run, arcs: dict[int, Arc], hand_y: float,
                              local, timeline, ball_count)
         windows.append(PatternWindow(
             window_index=index, start_t=left, end_t=right,
-            partial=right - left < seconds, assigned_arc_ids=ids,
+            partial=end < full_right, assigned_arc_ids=ids,
             boundary_excluded_arc_ids=boundary, unusable_arc_ids=unusable,
             evidence=evidence))
     return PatternWindowReview(window_seconds=seconds, start_t=start, end_t=end,

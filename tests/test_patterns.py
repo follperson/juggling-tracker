@@ -401,3 +401,35 @@ def test_window_midpoint_edge_and_final_endpoint_assignment():
     assert first.unusable_arc_ids == [0]  # crossing lies outside the original run
     assert not first.partial and not final.partial
     assert all(w.evidence.family == 'undetermined' for w in (first, final))
+
+
+def test_window_nonbinary_boundaries_match_assignment_and_partial_flags():
+    session = alternating(count=6)
+    start, seconds = .1, .4
+    # This exact reported boundary divides to 9.999999999999998.
+    edge = start + 10 * seconds
+    assert (edge - start) / seconds < 10
+    for i, arc in enumerate(session.arcs):
+        midpoint = start + i * seconds if i != 5 else edge
+        arc.t_start = arc.t_end = midpoint
+    session.runs[0].start_t = start
+    session.runs[0].end_t = start + 12 * seconds
+    report, = recognize_patterns(session, window_seconds=seconds)
+    windows = report.window_review.windows
+    assert [w.window_index for w in windows] == [0, 1, 2, 3, 4, 10]
+    assert not any(w.partial for w in windows)
+    assert windows[-1].start_t == edge and windows[-1].assigned_arc_ids == [5]
+    for window in windows:
+        for arc_id in window.assigned_arc_ids:
+            midpoint = session.arcs[arc_id].t_start
+            assert window.start_t <= midpoint < window.end_t
+    # The final endpoint stays in the terminal bucket, rather than creating
+    # a zero-width extra bin at exactly the run end.
+    session.arcs[-1].t_start = session.arcs[-1].t_end = session.runs[0].end_t
+    report, = recognize_patterns(session, window_seconds=seconds)
+    assert report.window_review.windows[-1].window_index == 11
+    assert not report.window_review.windows[-1].partial
+    session.runs[0].end_t += .03
+    report, = recognize_patterns(session, window_seconds=seconds)
+    assert report.window_review.windows[-1].window_index == 12
+    assert report.window_review.windows[-1].partial
