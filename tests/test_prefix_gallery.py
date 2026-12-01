@@ -121,3 +121,71 @@ try{validated(v)}catch(e){rejected=true}if(!rejected)throw Error('accepted inval
 const v=structuredClone(data.review);v.review_method='human';v.decisions[0].outcome='uncertain';validated(v);
 '''
     subprocess.run(['node', '-e', script], check=True, capture_output=True, text=True)
+    # Exercise page startup and all frame navigation without browser/network APIs.
+    dom = '''
+const elements={};
+function element(){return {value:'0',checked:false,style:{},append(){},replaceChildren(){},
+setAttribute(){},click(){}};}
+global.document={getElementById(id){return elements[id]??=(element());},createElement:element};
+'''
+    full_script = page.split('<script>', 1)[1].split('</script>', 1)[0]
+    subprocess.run(['node', '-e', dom+full_script+'''
+$('marks').checked=true;
+for(let i=0;i<data.candidates[0].frames.length;i++){$('seek').value=i;showFrame();}
+'''], check=True, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize('phase', [0, 1])
+def test_parent_native_gallery_keeps_sample_identity_and_marks_skipped_frames(tmp_path, phase):
+    from juggletrack.data.review import _source_frame_pts
+    from juggletrack.data.sample_video import sample_video
+
+    parent = tmp_path/'parent.mp4'
+    write_test_video(parent, n_frames=10, fps=10, size=(80, 60))
+    sample_dir = tmp_path/'sample'
+    receipt = sample_video(parent, sample_dir, stride=2, phase=phase)
+    video = sample_dir/'video.mp4'
+    hashes = dict(video=sha256_file(video), primary='b'*64, proposals='c'*64)
+    pts = _source_frame_pts(video)
+    row = dict(source='supplemental_prefix',
+               fit=dict(t_start=0., t_end=pts[2], bx=0., cx=.5, ay=1., by=-.2, cy=.5),
+               evidence=dict(supplemental_frames=[0, 1, 2]), estimated_event_t=pts[1],
+               issued_t=pts[4], issued_frame=4, phase='feed')
+    data = apply_prefix_review(dict(confirmations=[row]), hashes)
+    data['inputs'] = dict(source_sha256=hashes['video'], frames=len(pts), first_source_pts_s=pts[0],
+                         primary={'detections_sha256': hashes['primary']},
+                         proposals={'detections_sha256': hashes['proposals']})
+    report = tmp_path/'report.json'
+    report.write_text(json.dumps(data))
+    out = tmp_path/'parent-review'
+    args = ['prefix-review', str(video), str(report), '--parent-video', str(parent),
+            '--sample-receipt', str(sample_dir/'frames.json'), '--out', str(out),
+            '--before', '.1', '--after', '.1']
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    manifest = json.loads((out/'manifest.json').read_text())
+    entry = manifest['candidates'][0]
+    assert manifest['review'] == data['prefix_review']
+    assert manifest['source_sha256'] == sha256_file(parent)
+    assert entry['review_contact_t'] == pytest.approx(pts[1]+receipt['source_session_offset_s'])
+    assert entry['review_issue_frame'] == 8+phase
+    assert entry['context_frames'] == [1+phase, 3+phase]
+    assert [f['frame_idx'] for f in entry['frames']] == [1+phase, 2+phase, 3+phase, 8+phase]
+    for frame in entry['frames']:
+        assert frame['sample_observation'] == ((frame['frame_idx']-phase) % 2 == 0)
+        assert not frame['candidate_support'] or frame['sample_observation']
+    known = dict(data['prefix_review'])
+    known['review_method'] = 'human'
+    known['decisions'][0]['outcome'] = 'retained'
+    assert apply_prefix_review(dict(confirmations=[row]), hashes,
+                               PrefixReview.model_validate(known))['catches_total'] == 1
+    saved = (out/'manifest.json').read_bytes()
+    assert CliRunner().invoke(app, args).exit_code == 2
+    assert (out/'manifest.json').read_bytes() == saved
+
+
+def test_parent_options_must_be_paired(case, tmp_path):
+    video, report, _, _, _ = case
+    with pytest.raises(ValueError, match='both'):
+        export_prefix_review(video, report, tmp_path/'bad', parent_video=video)
+    assert not (tmp_path/'bad').exists()

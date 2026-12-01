@@ -822,13 +822,18 @@ def prefix_review(
     before: float = typer.Option(.8, min=0),
     after: float = typer.Option(.7, min=0),
     max_frames: int = typer.Option(120, min=1, help="Per-candidate cap; never subsample"),
+    parent_video: Path | None = typer.Option(None, exists=True, dir_okay=False,
+        help="Full-rate parent source for verified sampled video"),
+    sample_receipt: Path | None = typer.Option(None, exists=True, dir_okay=False,
+        help="Sampler receipt; requires --parent-video"),
 ) -> None:
     """Review original prefix context and save/load explicit candidate decisions."""
     from juggletrack.data.prefix_gallery import export_prefix_review
 
     try:
         result = export_prefix_review(video, report, out, before=before, after=after,
-                                      max_frames=max_frames)
+                                      max_frames=max_frames, parent_video=parent_video,
+                                      sample_receipt=sample_receipt)
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo(f"{len(result['candidates'])} prefix candidates -> {out / 'index.html'}. "

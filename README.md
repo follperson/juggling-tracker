@@ -119,7 +119,14 @@ subsampling. Choose retained, unretained, uncertain, or leave unreviewed. Save
 decisions JSON in the gallery, then pass that file to `reconcile-prefix --review`
 with the same inputs. Load the file in the gallery to resume; mismatched or
 incomplete candidate sets are rejected. Frames and decisions are private local
-artifacts and should stay out of git.
+artifacts and should stay out of git. For a losslessly sampled video, add
+`--parent-video original.mp4 --sample-receipt sampled/frames.json` to inspect
+every native parent frame. The receipt's hashes, clocks, mapping and exact
+sampled pixels are verified first. Parent-only frames are marked and never
+claimed as detector support; decisions retain the sampled report's IDs. An
+optional fit-center marker identifies the proposed prop only within its
+observed fit span, with interpolation labeled explicitly. Raw PNGs stay
+unmodified and accessible.
 
 
 To preserve the counts from a calibrated live session, include

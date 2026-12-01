@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import bisect
 import hashlib
-import re
 import json
 import math
+import re
 import shutil
 from pathlib import Path
 
@@ -15,7 +15,9 @@ from juggletrack.pipeline.source_binding import sha256_file
 
 
 def export_prefix_review(video: Path, report: Path, out: Path, *, before: float = .8,
-                         after: float = .7, max_frames: int = 120) -> dict:
+                         after: float = .7, max_frames: int = 120,
+                         parent_video: Path | None = None,
+                         sample_receipt: Path | None = None) -> dict:
     """Export consecutive originals around contact, plus the separate issue frame.
 
     No image is annotated, resized or subsampled. Reviewed decisions are carried
@@ -25,6 +27,8 @@ def export_prefix_review(video: Path, report: Path, out: Path, *, before: float 
     if (any(type(t) not in (int, float) or not math.isfinite(t) or t < 0
             for t in (before, after)) or type(max_frames) is not int or max_frames < 1):
         raise ValueError('require finite nonnegative windows and a positive frame cap')
+    if (parent_video is None) != (sample_receipt is None):
+        raise ValueError('supply both parent_video and sample_receipt')
     raw = report.read_bytes()
     data = json.loads(raw)
     if not isinstance(data, dict):
@@ -62,8 +66,23 @@ def export_prefix_review(video: Path, report: Path, out: Path, *, before: float 
         raise ValueError('require a complete reconcile-prefix report') from exc
     pts = _source_frame_pts(video)
     times = [p - pts[0] for p in pts]
-    if inputs.get('frames') != len(pts) or abs(inputs.get('first_source_pts_s', math.inf)-pts[0]) > 1e-6:
+    epoch = inputs.get('first_source_pts_s')
+    if (type(inputs.get('frames')) is not int or inputs['frames'] != len(pts)
+            or type(epoch) not in (int, float) or not math.isfinite(epoch)
+            or abs(epoch-pts[0]) > 1e-6):
         raise ValueError('prefix report disagrees with native source clock')
+    mapping = None
+    export_video, export_hash, offset = video, source_hash, 0.
+    export_times = times
+    receipt_raw = None
+    if parent_video is not None:
+        from juggletrack.data.parent_source import verify_parent_source
+
+        receipt_raw = Path(sample_receipt).read_bytes()
+        mapping = verify_parent_source(video, sample_receipt, parent_video)
+        export_video, export_hash = Path(parent_video), mapping.source_sha256
+        offset = mapping.source_session_offset_s
+        export_times = [f.source_t for f in mapping.frames]
     windows = []
     for row in candidates:
         contact, issued, frame = row.get('estimated_event_t'), row.get('issued_t'), row.get('issued_frame')
@@ -72,26 +91,42 @@ def export_prefix_review(video: Path, report: Path, out: Path, *, before: float 
                 or type(frame) is not int or not 0 <= frame < len(times)
                 or abs(times[frame]-issued) > 1e-6):
             raise ValueError('prefix candidate has invalid contact or native issue clock')
-        first = bisect.bisect_left(times, contact-before-1e-9)
-        last = bisect.bisect_right(times, contact+after+1e-9)-1
+        target = contact + offset
+        export_frame = mapping.sampled_frames[frame].source_frame_idx if mapping else frame
+        first = bisect.bisect_left(export_times, target-before-1e-9)
+        last = bisect.bisect_right(export_times, target+after+1e-9)-1
         if first > last:
             raise ValueError('no source frame in contact window; increase before/after')
-        windows.append((first, last, frame))
+        windows.append((first, last, export_frame))
     # Exclusive creation also refuses symlinks, existing reviews and input paths.
     out.mkdir(parents=True, exist_ok=False, mode=0o700)
     try:
         entries = []
         for i, (row, (first, last, issued_frame)) in enumerate(zip(candidates, windows)):
             folder = f'candidate-{i+1:03d}'
-            native = export_source_review(video, out / folder, frames=(first, last),
+            native = export_source_review(export_video, out / folder, frames=(first, last),
                                           include_frames=(issued_frame,), max_frames=max_frames)
-            if native['source_sha256'] != source_hash:
+            if native['source_sha256'] != export_hash:
                 raise ValueError('source changed during export')
+            support = set((row.get('evidence') or {}).get('supplemental_frames', []))
+            for f in native['frames']:
+                sample_idx = (mapping.frames[f['frame_idx']].sample_frame_idx
+                              if mapping else f['frame_idx'])
+                f.update(sample_frame_idx=sample_idx,
+                         sample_t=f['t']-offset,
+                         sample_observation=sample_idx is not None,
+                         candidate_support=sample_idx in support)
             entries.append(dict(candidate=row, directory=folder, context_frames=[first, last],
+                                review_contact_t=row['estimated_event_t']+offset,
+                                review_issue_t=row['issued_t']+offset,
+                                review_issue_frame=issued_frame,
                                 frames=native['frames']))
         manifest = dict(schema_version=1, kind='prefix_native_source_review',
-                        source_sha256=source_hash, report_sha256=hashlib.sha256(raw).hexdigest(),
-                        source_pts_offset_s=pts[0], before_s=before, after_s=after,
+                        source_sha256=export_hash, report_source_sha256=source_hash,
+                        parent_source=mapping is not None,
+                        source_session_offset_s=offset, report_sha256=hashlib.sha256(raw).hexdigest(),
+                        source_pts_offset_s=(mapping.source_first_pts_s if mapping else pts[0]),
+                        before_s=before, after_s=after,
                         review=review.model_dump(), candidates=entries)
         (out / 'manifest.json').write_text(json.dumps(manifest, indent=2, allow_nan=False)+'\n')
         template = Path(__file__).with_name('prefix_gallery.html').read_text()
@@ -99,6 +134,9 @@ def export_prefix_review(video: Path, report: Path, out: Path, *, before: float 
             json.dumps(manifest, allow_nan=False).replace('<', '\\u003c')))
         if sha256_file(video) != source_hash or report.read_bytes() != raw:
             raise ValueError('review input changed during export')
+        if mapping is not None and (sha256_file(export_video) != export_hash
+                or Path(sample_receipt).read_bytes() != receipt_raw):
+            raise ValueError('parent source or receipt changed during export')
         return manifest
     except BaseException:
         shutil.rmtree(out)
