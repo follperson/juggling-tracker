@@ -9,7 +9,8 @@ import re
 import shutil
 from pathlib import Path
 
-from juggletrack.data.review import _source_frame_pts, export_source_review
+from juggletrack.data.native_frames import export_native_frames
+from juggletrack.data.review import _source_frame_pts, _write_source_review_page
 from juggletrack.pipeline.prefix_review import PrefixReview, _digest
 from juggletrack.pipeline.source_binding import sha256_file
 
@@ -91,23 +92,64 @@ def export_prefix_review(video: Path, report: Path, out: Path, *, before: float 
                 or type(frame) is not int or not 0 <= frame < len(times)
                 or abs(times[frame]-issued) > 1e-6):
             raise ValueError('prefix candidate has invalid contact or native issue clock')
+        fit = row['fit']
+        if not isinstance(fit, dict):
+            raise ValueError('prefix candidate needs an observed fit object')
+        span = [fit.get('t_start'), fit.get('t_end')]
+        if (any(type(t) not in (int, float) or not math.isfinite(t) for t in span)
+                or not 0 <= span[0] <= span[1] <= issued+1e-6):
+            raise ValueError('prefix candidate needs finite ordered observed fit times')
+        if not isinstance(row.get('evidence'), dict):
+            raise ValueError('prefix candidate needs an evidence object')
+        support_frames = row['evidence'].get('supplemental_frames', [])
+        if (not isinstance(support_frames, list)
+                or any(type(i) is not int or not 0 <= i < len(times) for i in support_frames)):
+            raise ValueError('candidate support must name valid sampled frame indices')
         target = contact + offset
         export_frame = mapping.sampled_frames[frame].source_frame_idx if mapping else frame
         first = bisect.bisect_left(export_times, target-before-1e-9)
         last = bisect.bisect_right(export_times, target+after+1e-9)-1
         if first > last:
             raise ValueError('no source frame in contact window; increase before/after')
+        selected = set(range(first, last+1)) | {export_frame}
+        if len(selected) > max_frames:
+            raise ValueError('candidate window exceeds max_frames; shorten it or increase the cap')
         windows.append((first, last, export_frame))
     # Exclusive creation also refuses symlinks, existing reviews and input paths.
     out.mkdir(parents=True, exist_ok=False, mode=0o700)
     try:
+        selected = set()
+        for first, last, issue in windows:
+            selected.update(range(first, last+1))
+            selected.add(issue)
+        export_pts = [f.source_pts_s for f in mapping.frames] if mapping else pts
+        shared = export_native_frames(export_video, out / 'frames', selected,
+                                      source_pts=export_pts, expected_sha256=export_hash)
         entries = []
         for i, (row, (first, last, issued_frame)) in enumerate(zip(candidates, windows)):
             folder = f'candidate-{i+1:03d}'
-            native = export_source_review(export_video, out / folder, frames=(first, last),
-                                          include_frames=(issued_frame,), max_frames=max_frames)
-            if native['source_sha256'] != export_hash:
-                raise ValueError('source changed during export')
+            (out / folder).mkdir(mode=0o700)
+            selected = sorted(set(range(first, last+1)) | {issued_frame})
+            target = row['estimated_event_t']+offset
+            frames = [{**shared['frames'][idx],
+                       'image': '../frames/'+shared['frames'][idx]['image'],
+                       'offset_s': export_times[idx]-target} for idx in selected]
+            nearest = min(frames, key=lambda f: abs(f['offset_s']))['frame_idx']
+            extras = [issued_frame] if not first <= issued_frame <= last else []
+            native = dict(schema_version=1, source_sha256=export_hash,
+                          clock='session_seconds_zero_at_first_source_pts',
+                          timestamp_mode='ffprobe_frame_pts_no_fallback',
+                          source_pts_offset_s=export_pts[0],
+                          frame_index='zero_based_decoded_source', nearest_frame_idx=nearest,
+                          target_t=target, target_source_pts_s=target+export_pts[0],
+                          before_s=None, after_s=None, width=shared['width'], height=shared['height'],
+                          selection_mode='inclusive_decoded_frame_range',
+                          requested_frames=[first, last], frames=frames)
+            if extras:
+                native['included_frames'] = extras
+            (out / folder / 'manifest.json').write_text(
+                json.dumps(native, indent=2, allow_nan=False)+'\n')
+            _write_source_review_page(out / folder, native)
             support = set((row.get('evidence') or {}).get('supplemental_frames', []))
             for f in native['frames']:
                 sample_idx = (mapping.frames[f['frame_idx']].sample_frame_idx

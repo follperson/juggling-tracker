@@ -126,7 +126,8 @@ sampled pixels are verified first. Parent-only frames are marked and never
 claimed as detector support; decisions retain the sampled report's IDs. An
 optional fit-center marker identifies the proposed prop only within its
 observed fit span, with interpolation labeled explicitly. Raw PNGs stay
-unmodified and accessible.
+unmodified and accessible. Overlapping candidate windows share one PNG per
+native source frame, exported in a single pass.
 
 
 To preserve the counts from a calibrated live session, include

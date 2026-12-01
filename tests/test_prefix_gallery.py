@@ -2,6 +2,7 @@ import copy
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -22,7 +23,7 @@ def case(tmp_path):
     video, report = tmp_path/'raw.mp4', tmp_path/'report.json'
     write_test_video(video, n_frames=6, fps=10, size=(80, 60))
     hashes = dict(video=sha256_file(video), primary='b'*64, proposals='c'*64)
-    row = dict(source='supplemental_prefix', fit={'t_start': 0.}, evidence={},
+    row = dict(source='supplemental_prefix', fit={'t_start': 0., 't_end': .1}, evidence={},
                estimated_event_t=.1, issued_t=.5, issued_frame=5, phase='feed')
     raw = dict(confirmations=[row])
     data = apply_prefix_review(raw, hashes)
@@ -45,7 +46,7 @@ def test_native_consecutive_context_separate_issue_and_decision_roundtrip(case, 
     assert result['review']['decisions'][0]['outcome'] == 'unreviewed'
     with VideoReader(video) as reader:
         source = list(reader.frames())[2][2]
-    assert np.array_equal(source, cv2.imread(str(out/'candidate-001/frame_00000002.png')))
+    assert np.array_equal(source, cv2.imread(str(out/'frames/frame_00000002.png')))
     review = copy.deepcopy(result['review'])
     review['review_method'] = 'human'
     review['decisions'][0]['outcome'] = 'retained'
@@ -189,3 +190,174 @@ def test_parent_options_must_be_paired(case, tmp_path):
     with pytest.raises(ValueError, match='both'):
         export_prefix_review(video, report, tmp_path/'bad', parent_video=video)
     assert not (tmp_path/'bad').exists()
+
+
+def test_overlapping_candidates_decode_and_write_union_only_once(case, tmp_path, monkeypatch):
+    video, report, data, raw, hashes = case
+    second = copy.deepcopy(raw['confirmations'][0])
+    second.update(estimated_event_t=.2, evidence={'supplemental_frames': [2]})
+    raw['confirmations'].append(second)
+    updated = apply_prefix_review(raw, hashes)
+    updated['inputs'] = data['inputs']
+    report.write_text(json.dumps(updated))
+    original = video.read_bytes(), report.read_bytes()
+    decoded, written = [], []
+    frames, imwrite = VideoReader.frames, cv2.imwrite
+
+    def counted(reader):
+        decoded.append(True)
+        yield from frames(reader)
+
+    def save(path, image):
+        written.append(Path(path).name)
+        return imwrite(path, image)
+
+    monkeypatch.setattr(VideoReader, 'frames', counted)
+    monkeypatch.setattr(cv2, 'imwrite', save)
+    out = tmp_path/'shared'
+    manifest = export_prefix_review(video, report, out, before=.1, after=.1)
+    assert len(decoded) == 1
+    assert written == [f'frame_{i:08d}.png' for i in (0, 1, 2, 3, 5)]
+    assert len(list(out.rglob('*.png'))) == 5
+    first, second = manifest['candidates']
+    for entry in (first, second):
+        native = json.loads((out/entry['directory']/'manifest.json').read_text())
+        assert native['target_t'] == entry['review_contact_t']
+        assert 'Source frame review' in (out/entry['directory']/'index.html').read_text()
+        for frame in entry['frames']:
+            path = out/entry['directory']/frame['image']
+            assert sha256_file(path) == frame['image_sha256']
+    shared_a = next(f for f in first['frames'] if f['frame_idx'] == 2)
+    shared_b = next(f for f in second['frames'] if f['frame_idx'] == 2)
+    assert (out/first['directory']/shared_a['image']).resolve() == (
+        out/second['directory']/shared_b['image']).resolve()
+    assert (video.read_bytes(), report.read_bytes()) == original
+
+
+@pytest.mark.parametrize('field', ['estimated_event_t', 'issued_t', 't_start', 't_end'])
+@pytest.mark.parametrize('value', [None, float('nan'), float('inf'), '0.1', 'missing'])
+def test_missing_and_nonfinite_candidate_times_rejected(case, tmp_path, field, value):
+    from juggletrack.pipeline.prefix_review import _digest
+
+    video, report, data, _, _ = case
+    row = data['prefix_candidates'][0]
+    target = row['fit'] if field.startswith('t_') else row
+    if value == 'missing':
+        target.pop(field)
+    else:
+        target[field] = value
+    # Keep identity internally consistent so finite-time validation is exercised.
+    try:
+        row['candidate_id'] = _digest([data['prefix_review']['input_id'], row['fit'], row['evidence']])
+    except ValueError:
+        pass  # Nonfinite fit values are rejected during identity canonicalization.
+    data['prefix_review']['decisions'][0]['candidate_id'] = row['candidate_id']
+    report.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        export_prefix_review(video, report, tmp_path/'bad')
+    assert not (tmp_path/'bad').exists()
+
+
+def test_shared_frame_write_failure_cleans_everything_and_preserves_inputs(case, tmp_path, monkeypatch):
+    video, report, _, _, _ = case
+    original = video.read_bytes(), report.read_bytes()
+    write = cv2.imwrite
+    count = 0
+
+    def fail(path, image):
+        nonlocal count
+        count += 1
+        if count == 2:
+            return False
+        return write(path, image)
+
+    monkeypatch.setattr(cv2, 'imwrite', fail)
+    with pytest.raises(OSError, match='could not write'):
+        export_prefix_review(video, report, tmp_path/'failed')
+    assert not (tmp_path/'failed').exists()
+    assert (video.read_bytes(), report.read_bytes()) == original
+
+
+def test_shared_frame_source_change_rejected_and_cleaned(case, tmp_path, monkeypatch):
+    video, report, _, _, _ = case
+    original = video.read_bytes(), report.read_bytes()
+    calls = 0
+
+    def changed(path):
+        nonlocal calls
+        if path == video:
+            calls += 1
+            if calls == 2:
+                return '0'*64
+        return sha256_file(path)
+
+    monkeypatch.setattr('juggletrack.data.native_frames.sha256_file', changed)
+    with pytest.raises(ValueError, match='source changed during'):
+        export_prefix_review(video, report, tmp_path/'failed')
+    assert not (tmp_path/'failed').exists()
+    assert (video.read_bytes(), report.read_bytes()) == original
+
+
+def test_fit_marker_uses_local_fit_time_with_parent_offset(case, tmp_path):
+    from juggletrack.types import Arc
+
+    if not shutil.which('node'):
+        pytest.skip('node unavailable')
+    video, report, _, _, _ = case
+    out = tmp_path/'review'
+    export_prefix_review(video, report, out)
+    page = (out/'index.html').read_text()
+    arc = Arc(id=1, t_start=16.505, t_end=17., ay=2.3, by=-.8, cy=.5,
+              bx=-.27, cx=.407, n_points=8, rmse=.01)
+    sample_t, offset = 16.705, .03327777777777778
+    e = dict(candidate={'fit': arc.model_dump(), 'estimated_event_t': sample_t},
+             directory='candidate-001', review_contact_t=sample_t+offset,
+             review_issue_frame=10, context_frames=[0, 10],
+             frames=[dict(frame_idx=3, source_pts_s=sample_t+offset, t=sample_t+offset,
+                          sample_t=sample_t, image='test.png', sample_observation=False,
+                          candidate_support=False)])
+    function = page.split('function showFrame(){', 1)[1].split("\n$('marks').onchange", 1)[0]
+    script = '''const elements={};function $(id){return elements[id]??={value:'0',checked:true,style:{},setAttribute(k,v){this[k]=v;}};}
+'''+f"const current=0,data={{candidates:[{json.dumps(e)}]}};\nfunction showFrame(){{"+function+'''
+showFrame();
+const result={x:$('center').cx,y:$('center').cy,note:$('fitnote').textContent};
+data.candidates[0].frames[0].sample_t=data.candidates[0].candidate.fit.t_start-.01;
+showFrame();result.hiddenBefore=$('center').style.display;
+data.candidates[0].frames[0].sample_t=data.candidates[0].candidate.fit.t_end+.01;
+showFrame();result.hiddenAfter=$('center').style.display;
+console.log(JSON.stringify(result));
+'''
+    actual = json.loads(subprocess.run(['node', '-e', script], check=True,
+                                      capture_output=True, text=True).stdout)
+    assert actual['x'] == pytest.approx(arc.x_at(sample_t))
+    assert actual['y'] == pytest.approx(arc.y_at(sample_t))
+    assert actual['hiddenBefore'] == actual['hiddenAfter'] == 'none'
+    assert 'Interpolated fit on parent-only frame' in actual['note']
+    assert 'e.review_contact_t.toFixed(3)' in page
+
+
+def test_empty_report_disables_frame_controls_and_hides_stage(case, tmp_path):
+    video, report, data, _, hashes = case
+    empty = apply_prefix_review(dict(confirmations=[]), hashes)
+    empty['inputs'] = data['inputs']
+    report.write_text(json.dumps(empty))
+    out = tmp_path/'empty'
+    manifest = export_prefix_review(video, report, out)
+    assert manifest['candidates'] == []
+    assert list(out.rglob('*.png')) == []
+    page = (out/'index.html').read_text()
+    assert 'aria-label="Selected source frame"' in page
+    if not shutil.which('node'):
+        pytest.skip('node unavailable')
+    script = page.split('<script>', 1)[1].split('</script>', 1)[0]
+    dom = '''const elements={};
+function element(){return {value:'0',checked:false,style:{},append(){},replaceChildren(){},
+setAttribute(){},click(){}};}
+global.document={getElementById(id){return elements[id]??=element();},createElement:element};
+'''
+    subprocess.run(['node', '-e', dom+script+'''
+for(const id of ['outcome','candidate','prev','play','next','seek','marks']){
+if(!$(id).disabled)throw Error('enabled empty control '+id);}
+if($('stage').style.display!=='none')throw Error('empty image stage still visible');
+$('marks').onchange();
+'''], check=True, capture_output=True, text=True)
