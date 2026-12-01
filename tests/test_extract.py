@@ -13,7 +13,7 @@ from juggletrack.arcs.extract import (
     _split_ballistic,
     _vertical_motion_unresolved,
     _flight_distorted_by_stationary_merge,
-    _flight_distorted_by_two_apex_merge,
+    _flights_distorted_by_two_apex_merge,
     dedup_parallel_arcs,
     extract_arcs,
     filter_static_detections,
@@ -304,13 +304,13 @@ def test_two_disjoint_witnessed_apexes_are_distinct_flights():
     a, b = fit_arc(first), fit_arc(second)
     union = fit_arc(np.concatenate((first, second)))
     assert union.rmse < 0.02
-    assert _flight_distorted_by_two_apex_merge(union, a, b, 0.02) == a
-    assert _flight_distorted_by_two_apex_merge(
+    assert _flights_distorted_by_two_apex_merge(union, a, b, 0.02) == [a, b]
+    assert _flights_distorted_by_two_apex_merge(
         union, a, b.model_copy(update={"t_start": 0.3}), 0.02,
-    ) is None
-    assert _flight_distorted_by_two_apex_merge(
+    ) == []
+    assert _flights_distorted_by_two_apex_merge(
         union, a, b.model_copy(update={"by": 0.1}), 0.02,
-    ) is None
+    ) == []
 
 
 def test_two_apex_recovery_on_outdoor_second_iteration_fits():
@@ -333,9 +333,80 @@ def test_two_apex_recovery_on_outdoor_second_iteration_fits():
                 bx=-0.14095056224592914, cx=0.4762441825797314,
                 n_points=34, rmse=0.015537489826810018)
     assert _flight_distorted_by_stationary_merge(union, a, b, 0.02) is None
-    assert _flight_distorted_by_two_apex_merge(union, a, b, 0.02) == a
+    assert _flights_distorted_by_two_apex_merge(union, a, b, 0.02) == [a, b]
+    assert _flights_distorted_by_two_apex_merge(union, b, a, 0.02) == [a, b]
     cohort = [b.model_copy(update={"t_start": 3 + i}) for i in range(4)]
-    assert _gravity_prune([union] + cohort, merged_flights=[(union, a)]) == cohort + [a]
+    assert _gravity_prune(
+        [union] + cohort, merged_flights=[(union, a), (union, b)],
+    ) == cohort + [a, b]
+
+
+def test_two_apex_rescue_requires_prior_stationary_recovery_ancestry():
+    ta, tb = np.linspace(0, 0.4, 10), np.linspace(0.4, 0.8, 10)
+
+    def points(t, apex):
+        return np.column_stack((t, 0.4 + 0.01*t, (t-apex)**2 + 0.5, np.ones(len(t))))
+
+    first, second = points(ta, 0.2), points(tb, 0.6)
+    a, b = fit_arc(first), fit_arc(second)
+    arr = np.concatenate((first, second))
+    candidates = []
+    union = _merge_pass(arr, [a, b], 0.02, merged_flights=candidates, recovery_mode="streaming")
+    assert len(union) == 1
+    assert candidates == []  # an unrelated two-apex pair changes nothing
+    lineage = [a]
+    assert _merge_pass(arr, [a, b], 0.02, merged_flights=candidates,
+                       lineage=lineage, recovery_mode="streaming") == union
+    assert candidates == [(union[0], a), (union[0], b)]
+    assert any(arc is a for arc in lineage)
+    assert not any(arc is b for arc in lineage)
+
+
+def test_stationary_recovery_ancestry_follows_em_refit():
+    t = np.linspace(0, 0.4, 10)
+    arr = np.column_stack((t, 0.4 + 0.01*t, (t-0.2)**2 + 0.5, np.ones(len(t))))
+    arc = fit_arc(arr)
+    lineage = [arc]
+    fitted = _em_assign_refit(arr, [arc], 0.02, lineage=lineage)
+    assert len(fitted) == len(lineage) == 1
+    assert lineage[0] is fitted[0]
+    assert lineage[0] is not arc
+    empty = arr.copy()
+    empty[:, 2] += 0.5
+    assert _em_assign_refit(empty, fitted, 0.02, lineage=lineage) == []
+    assert lineage == []
+
+
+@pytest.mark.parametrize("mode", ["whole-recording", "streaming", "off"])
+def test_recovery_mode_uses_one_gravity_pass_per_iteration(monkeypatch, mode):
+    original = extract._gravity_prune
+    passes = []
+
+    def gravity(arcs, **kwargs):
+        passes.append(len(arcs))
+        return original(arcs, **kwargs)
+
+    monkeypatch.setattr(extract, "_gravity_prune", gravity)
+    dets = simulate_cascade(n_throws=4).detections
+    extract_arcs(dets, recovery_mode=mode, em_iters=3)
+    assert len(passes) == 3
+
+
+def test_streaming_recovery_ancestry_is_local_to_one_window(monkeypatch):
+    original = extract._em_assign_refit
+    seen = []
+
+    def refit(arr, arcs, resid_tol, *, lineage):
+        seen.append(lineage)
+        return original(arr, arcs, resid_tol, lineage=lineage)
+
+    monkeypatch.setattr(extract, "_em_assign_refit", refit)
+    dets = simulate_cascade(n_throws=4).detections
+    for _ in range(2):
+        extract_arcs(dets, recovery_mode="streaming", em_iters=3)
+    assert all(x is seen[0] for x in seen[:3])
+    assert all(x is seen[3] for x in seen[3:])
+    assert seen[0] is not seen[3]
 
 
 def test_stationary_support_uses_own_noise_not_global_merge_tolerance():

@@ -12,13 +12,14 @@ from juggletrack.types import Detection, SessionResult
 
 
 @pytest.mark.parametrize(("whole_recording", "enabled", "expected"), [
-    (True, True, True), (True, False, False), (False, True, False),
+    (True, True, "whole-recording"), (True, False, "off"),
+    (False, True, "streaming"), (False, False, "off"),
 ])
-def test_fragment_recovery_requires_a_full_recording(monkeypatch, whole_recording, enabled, expected):
+def test_fragment_recovery_mode_preserves_enrollment_exclusion(monkeypatch, whole_recording, enabled, expected):
     observed = []
 
-    def extract(detections, *, recover_merged_flights, **kwargs):
-        observed.append(recover_merged_flights)
+    def extract(detections, *, recovery_mode, **kwargs):
+        observed.append(recovery_mode)
         return []
 
     monkeypatch.setattr("juggletrack.analyze.extract_arcs", extract)

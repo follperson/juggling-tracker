@@ -6,11 +6,14 @@ switches upstream cannot corrupt results (spec section 4).
 from __future__ import annotations
 
 import math
+from typing import Literal
 
 import numpy as np
 
 from juggletrack.arcs.fit import fit_arc, points_array, x_residuals, y_residuals
 from juggletrack.types import Arc, Detection
+
+MergeRecoveryMode = Literal["whole-recording", "streaming", "off"]
 
 _EM_TIME_MARGIN = 0.15  # arcs may claim points this far beyond their current span
 
@@ -131,8 +134,17 @@ def extract_arcs(
     max_abs_bx: float = 0.6,
     static_cell: float = 0.03,
     static_max_span_s: float = 1.5,
-    recover_merged_flights: bool = True,
+    recovery_mode: MergeRecoveryMode = "whole-recording",
 ) -> list[Arc]:
+    """Fit flights, optionally recovering constituents of gravity-rejected merges.
+
+    Whole recordings recover the earlier damaged witnessed flight. Streaming
+    windows recover both distinct-apex constituents only after a stationary
+    merge actually lost and restored one ancestor within this extraction.
+    Off excludes all recovery, including calibration and enrollment prefixes.
+    """
+    if recovery_mode not in {"whole-recording", "streaming", "off"}:
+        raise ValueError(f"unknown fragment recovery mode: {recovery_mode}")
     dets = filter_static_detections(dets, cell=static_cell, max_span_s=static_max_span_s)
     arr = points_array(dets)
     if len(arr) < min_points:
@@ -159,17 +171,34 @@ def extract_arcs(
         except ValueError:
             continue  # degenerate seed (e.g. all-same-timestamp cluster)
 
+    # Streaming rescue is causal within this extraction: only descendants of
+    # an actually restored stationary-corrupted fit may trigger two-apex repair.
+    stationary_lineage: list[Arc] | None = [] if recovery_mode == "streaming" else None
     for _ in range(em_iters):
-        arcs = _em_assign_refit(arr, arcs, resid_tol)
-        merged_flights: list[tuple[Arc, Arc]] | None = [] if recover_merged_flights else None
-        arcs = _merge_pass(arr, arcs, resid_tol, merged_flights=merged_flights)
+        arcs = _em_assign_refit(arr, arcs, resid_tol, lineage=stationary_lineage)
+        merged_flights: list[tuple[Arc, Arc]] | None = [] if recovery_mode != "off" else None
+        stationary_candidates: list[Arc] | None = [] if stationary_lineage is not None else None
+        arcs = _merge_pass(
+            arr, arcs, resid_tol, merged_flights=merged_flights,
+            lineage=stationary_lineage, stationary_candidates=stationary_candidates,
+            recovery_mode=recovery_mode,
+        )
         arcs = _prune(arcs, g_range, resid_tol, min_points, min_duration, max_abs_bx)
         if merged_flights:
             merged_flights = [
                 (union, flight) for union, flight in merged_flights
                 if _prune([flight], g_range, resid_tol, min_points, min_duration, max_abs_bx)
             ]
-        arcs = _gravity_prune(arcs, merged_flights=merged_flights)
+        restored: list[Arc] = []
+        arcs = _gravity_prune(arcs, merged_flights=merged_flights, restored_flights=restored)
+        if stationary_lineage is not None:
+            stationary_lineage[:] = [
+                arc for arc in stationary_lineage if any(arc is kept for kept in arcs)
+            ]
+            stationary_lineage.extend(
+                arc for arc in stationary_candidates or []
+                if any(arc is kept for kept in restored)
+            )
 
     # Real, distinct ids are required before the split-stitch pass: every
     # arc up to this point still carries fit_arc's default id=-1, which
@@ -375,13 +404,17 @@ def _split_ballistic(arr: np.ndarray, idxs: list[int], resid_tol: float) -> list
     return [p for p in pieces if len(p) >= 4]
 
 
-def _em_assign_refit(arr: np.ndarray, arcs: list[Arc], resid_tol: float) -> list[Arc]:
+def _em_assign_refit(
+    arr: np.ndarray, arcs: list[Arc], resid_tol: float, *, lineage: list[Arc] | None = None,
+) -> list[Arc]:
     """Give each point to its best-fitting arc, then refit every arc from its points.
 
     Requires ``arr`` sorted by t (extract_arcs sorts it): each arc's claim
     window is then one index range, and only that slice is scored.
     """
     if not arcs:
+        if lineage is not None:
+            lineage.clear()
         return []
     t = arr[:, 0]
     best_res = np.full(len(arr), np.inf)
@@ -401,13 +434,19 @@ def _em_assign_refit(arr: np.ndarray, arcs: list[Arc], resid_tol: float) -> list
     order = np.argsort(best_arc, kind="stable")
     bounds = np.searchsorted(best_arc[order], np.arange(len(arcs) + 1), side="left")
     out: list[Arc] = []
+    next_lineage: list[Arc] = []
     for k in range(len(arcs)):
         member = order[bounds[k] : bounds[k + 1]]
         if len(member) >= 3:
             try:
-                out.append(fit_arc(arr[member]))
+                fitted = fit_arc(arr[member])
+                out.append(fitted)
+                if lineage is not None and any(arcs[k] is old for old in lineage):
+                    next_lineage.append(fitted)
             except ValueError:
                 continue  # degenerate reassignment (e.g. all-same-timestamp cluster)
+    if lineage is not None:
+        lineage[:] = next_lineage
     return out
 
 
@@ -460,18 +499,26 @@ def _flight_distorted_by_stationary_merge(union: Arc, a: Arc, b: Arc, resid_tol:
     return None
 
 
-def _flight_distorted_by_two_apex_merge(union: Arc, a: Arc, b: Arc, resid_tol: float) -> Arc | None:
-    """Disjoint witnessed apexes belong to separate free flights."""
+def _flights_distorted_by_two_apex_merge(
+    union: Arc, a: Arc, b: Arc, resid_tol: float,
+) -> list[Arc]:
+    """Disjoint witnessed apexes belong to separate free flights.
+
+    Retain each materially distorted constituent independently: recovering an
+    earlier flight must not erase the later one. The subsequent plausibility
+    and fixed cohort-gravity gates still apply to every retained fit.
+    """
+    a, b = sorted((a, b), key=lambda arc: (arc.t_start, arc.t_end))
     if a.t_end > b.t_start:
-        return None
+        return []
     if not all(
         arc.n_points >= 6 and arc.rmse < resid_tol
         and arc.t_start < arc.apex_t() < arc.t_end
         and not _vertical_motion_unresolved(arc)
         for arc in (a, b)
     ):
-        return None
-    return a if not _merge_preserves_arc(union, a, resid_tol) else None
+        return []
+    return [arc for arc in (a, b) if not _merge_preserves_arc(union, arc, resid_tol)]
 
 
 def _merge_preserves_arc(union: Arc, arc: Arc, resid_tol: float) -> bool:
@@ -502,6 +549,9 @@ def _merge_preserves_arc(union: Arc, arc: Arc, resid_tol: float) -> bool:
 def _merge_pass(
     arr: np.ndarray, arcs: list[Arc], resid_tol: float, *,
     merged_flights: list[tuple[Arc, Arc]] | None = None,
+    lineage: list[Arc] | None = None,
+    stationary_candidates: list[Arc] | None = None,
+    recovery_mode: MergeRecoveryMode = "whole-recording",
 ) -> list[Arc]:
     """Merge same-ball fragments split by a crossing with another ball's arc.
 
@@ -524,9 +574,10 @@ def _merge_pass(
     directions with meaningful magnitude -- the structural signature of a
     crossing rather than one continuous flight.
 
-    ``merged_flights`` optionally records measured flights distorted by parked
-    fragments or a distinct witnessed apex, for recovery only if the accepted
-    union later fails the actual cohort's gravity gate.
+    ``merged_flights`` records candidates for the actual cohort's gravity gate.
+    Whole-recording mode retains the earlier distorted two-apex constituent;
+    streaming mode requires stationary-recovery ancestry and retains each
+    distorted constituent independently. Arc lineage is local to one extraction.
 
     Requires ``arr`` sorted by t (extract_arcs sorts it), so a union's rows
     come from two index ranges. A union whose closed-form fit misses either
@@ -541,6 +592,7 @@ def _merge_pass(
     n = len(arcs)
     used = [False] * n
     merged: list[Arc] = []
+    next_lineage: list[Arc] = []
     for i in range(n):
         if used[i]:
             continue
@@ -595,14 +647,33 @@ def _merge_pass(
         if best_j is not None:
             used[i] = used[best_j] = True
             merged.append(best_union)
+            ancestors = [arc for arc in (a, arcs[best_j])
+                         if lineage is not None and any(arc is old for old in lineage)]
+            if ancestors:
+                next_lineage.append(best_union)
             if merged_flights is not None:
                 flight = _flight_distorted_by_stationary_merge(best_union, a, arcs[best_j], resid_tol)
-                if flight is None:
-                    flight = _flight_distorted_by_two_apex_merge(best_union, a, arcs[best_j], resid_tol)
                 if flight is not None:
                     merged_flights.append((best_union, flight))
+                    if stationary_candidates is not None:
+                        stationary_candidates.append(flight)
+                elif recovery_mode == "whole-recording" or ancestors:
+                    flights = _flights_distorted_by_two_apex_merge(
+                        best_union, a, arcs[best_j], resid_tol,
+                    )
+                    if recovery_mode == "whole-recording":
+                        # Preserve the independently validated whole-recording
+                        # behavior: only the earlier damaged constituent.
+                        flights = [candidate for candidate in flights if candidate is a]
+                    merged_flights.extend((best_union, candidate) for candidate in flights)
+                    next_lineage.extend(arc for arc in ancestors
+                                        if any(arc is candidate for candidate in flights))
         else:
             merged.append(a)
+            if lineage is not None and any(a is old for old in lineage):
+                next_lineage.append(a)
+    if lineage is not None:
+        lineage[:] = next_lineage
     return merged
 
 
@@ -636,6 +707,7 @@ def _prune(
 def _gravity_prune(
     arcs: list[Arc], band: float = 0.3, *,
     merged_flights: list[tuple[Arc, Arc]] | None = None,
+    restored_flights: list[Arc] | None = None,
 ) -> list[Arc]:
     """Self-consistency: all real arcs share one gravity, so curvature outliers
     (cross-ball chimeras fit ay far above the cohort) are spurious. Needs a
@@ -652,6 +724,8 @@ def _gravity_prune(
         if (union in arcs and union not in kept and lo <= flight.ay <= hi
                 and flight not in kept):
             kept.append(flight)
+            if restored_flights is not None:
+                restored_flights.append(flight)
     return kept
 
 
