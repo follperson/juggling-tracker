@@ -160,9 +160,14 @@ def extract_arcs(
 
     for _ in range(em_iters):
         arcs = _em_assign_refit(arr, arcs, resid_tol)
-        arcs = _merge_pass(arr, arcs, resid_tol)
+        merged_flights: list[tuple[Arc, Arc]] = []
+        arcs = _merge_pass(arr, arcs, resid_tol, merged_flights=merged_flights)
         arcs = _prune(arcs, g_range, resid_tol, min_points, min_duration, max_abs_bx)
-        arcs = _gravity_prune(arcs)
+        merged_flights = [
+            (union, flight) for union, flight in merged_flights
+            if _prune([flight], g_range, resid_tol, min_points, min_duration, max_abs_bx)
+        ]
+        arcs = _gravity_prune(arcs, merged_flights=merged_flights)
 
     # Real, distinct ids are required before the split-stitch pass: every
     # arc up to this point still carries fit_arc's default id=-1, which
@@ -404,7 +409,97 @@ def _em_assign_refit(arr: np.ndarray, arcs: list[Arc], resid_tol: float) -> list
     return out
 
 
-def _merge_pass(arr: np.ndarray, arcs: list[Arc], resid_tol: float) -> list[Arc]:
+def _observed_y_span(arc: Arc) -> float:
+    ys = [arc.y_at(arc.t_start), arc.y_at(arc.t_end)]
+    if arc.t_start <= arc.apex_t() <= arc.t_end:
+        ys.append(arc.apex_y())
+    return max(ys) - min(ys)
+
+
+def _vertical_motion_unresolved(arc: Arc) -> bool:
+    """A constant height competes with this fragment's fitted vertical motion.
+
+    On the observed time interval, compute the quadratic's RMS displacement
+    from its own temporal mean. In midpoint coordinates the linear and
+    quadratic terms are orthogonal, so the variance has this stable closed
+    form. Compare to the fragment's own residual RMS, not a global tolerance:
+    small but coherent flights still have resolved motion.
+    """
+    duration = arc.duration()
+    velocity_mid = arc.vy_at((arc.t_start + arc.t_end) / 2)
+    motion_rms = math.hypot(
+        arc.ay * duration**2 / math.sqrt(180),
+        velocity_mid * duration / math.sqrt(12),
+    )
+    # An exactly constant fit can retain roundoff-scale polynomial terms.
+    roundoff = np.finfo(float).eps * max(1.0, abs(arc.cy))
+    return motion_rms <= max(arc.rmse, roundoff)
+
+
+def _flight_distorted_by_stationary_merge(union: Arc, a: Arc, b: Arc, resid_tol: float) -> Arc | None:
+    """Find a witnessed flight distorted by a spatially parked fragment.
+
+    A short or one-sided fit can change when genuine flight evidence arrives.
+    Protect only a flight with a measured apex and substantial vertical travel,
+    when the other fragment stays within the existing assignment error budget
+    on both axes and its vertical motion is unresolved against its own noise. This targets stationary contamination without applying a
+    trajectory preservation constraint to ordinary ballistic fragment merges.
+    """
+    for flight, parked in ((a, b), (b, a)):
+        if (flight.n_points >= 6 and flight.rmse < resid_tol
+                and flight.t_start < flight.apex_t() < flight.t_end
+                and _observed_y_span(flight) > 2 * resid_tol
+                and abs(parked.bx) * parked.duration() <= 2 * resid_tol
+                and _observed_y_span(parked) <= 2 * resid_tol
+                and _vertical_motion_unresolved(parked)
+                and not _merge_preserves_arc(union, flight, resid_tol)):
+            return flight
+    return None
+
+
+def _flight_distorted_by_two_apex_merge(union: Arc, a: Arc, b: Arc, resid_tol: float) -> Arc | None:
+    """Disjoint witnessed apexes belong to separate free flights."""
+    if a.t_end > b.t_start:
+        return None
+    if not all(
+        arc.n_points >= 6 and arc.rmse < resid_tol
+        and arc.t_start < arc.apex_t() < arc.t_end
+        and not _vertical_motion_unresolved(arc)
+        for arc in (a, b)
+    ):
+        return None
+    return a if not _merge_preserves_arc(union, a, resid_tol) else None
+
+
+def _merge_preserves_arc(union: Arc, arc: Arc, resid_tol: float) -> bool:
+    """Keep the measured trajectory within the existing fit error budget.
+
+    Aggregate residuals can hide a bad merge: a dense unrelated fragment can
+    pull a union away from a well-measured flight. Compare fitted positions
+    only over the constituent's observed span, without extrapolating it.
+    The difference in y is quadratic, so its maximum absolute deviation is
+    at an endpoint or its stationary point; x needs only the endpoints.
+    """
+    duration = arc.duration()
+    offset = arc.t_start - union.t_start
+    quadratic = union.ay - arc.ay
+    linear = 2 * union.ay * offset + union.by - arc.by
+    times = [arc.t_start, arc.t_end]
+    if quadratic != 0:
+        stationary = -linear / (2 * quadratic)
+        if 0 < stationary < duration:
+            times.append(arc.t_start + stationary)
+    return (
+        all(abs(union.y_at(t) - arc.y_at(t)) <= resid_tol for t in times)
+        and all(abs(union.x_at(t) - arc.x_at(t)) <= 2 * resid_tol
+                for t in (arc.t_start, arc.t_end))
+    )
+
+
+def _merge_pass(
+    arr: np.ndarray, arcs: list[Arc], resid_tol: float, *,
+    merged_flights: list[tuple[Arc, Arc]] | None = None,
+) -> list[Arc]:
     """Merge same-ball fragments split by a crossing with another ball's arc.
 
     Candidates are scanned by ascending ``t_start``, not just the immediate
@@ -425,6 +520,9 @@ def _merge_pass(arr: np.ndarray, arcs: list[Arc], resid_tol: float) -> list[Arc]
     outright when the two fragments' fitted x-velocities point in opposite
     directions with meaningful magnitude -- the structural signature of a
     crossing rather than one continuous flight.
+
+    ``merged_flights`` optionally records measured flights distorted by parked
+    fragments, for recovery only if the accepted union later fails gravity.
 
     Requires ``arr`` sorted by t (extract_arcs sorts it), so a union's rows
     come from two index ranges. A union whose closed-form fit misses either
@@ -493,6 +591,12 @@ def _merge_pass(arr: np.ndarray, arcs: list[Arc], resid_tol: float) -> list[Arc]
         if best_j is not None:
             used[i] = used[best_j] = True
             merged.append(best_union)
+            if merged_flights is not None:
+                flight = _flight_distorted_by_stationary_merge(best_union, a, arcs[best_j], resid_tol)
+                if flight is None:
+                    flight = _flight_distorted_by_two_apex_merge(best_union, a, arcs[best_j], resid_tol)
+                if flight is not None:
+                    merged_flights.append((best_union, flight))
         else:
             merged.append(a)
     return merged
@@ -525,7 +629,10 @@ def _prune(
     ]
 
 
-def _gravity_prune(arcs: list[Arc], band: float = 0.3) -> list[Arc]:
+def _gravity_prune(
+    arcs: list[Arc], band: float = 0.3, *,
+    merged_flights: list[tuple[Arc, Arc]] | None = None,
+) -> list[Arc]:
     """Self-consistency: all real arcs share one gravity, so curvature outliers
     (cross-ball chimeras fit ay far above the cohort) are spurious. Needs a
     quorum of >=4 arcs so the median is trustworthy."""
@@ -533,7 +640,15 @@ def _gravity_prune(arcs: list[Arc], band: float = 0.3) -> list[Arc]:
         return arcs
     med = float(np.median([a.ay for a in arcs]))
     lo, hi = (1.0 - band) * med, (1.0 + band) * med
-    return [a for a in arcs if lo <= a.ay <= hi]
+    kept = [a for a in arcs if lo <= a.ay <= hi]
+    # Restore only a plausible, witnessed flight that a damaging parked merge
+    # would otherwise erase. Keep the actual merged cohort's gravity band:
+    # adding a recovered fit must not shift the gate for unrelated arcs.
+    for union, flight in merged_flights or []:
+        if (union in arcs and union not in kept and lo <= flight.ay <= hi
+                and flight not in kept):
+            kept.append(flight)
+    return kept
 
 
 # Split-stitch tunables (turn-4 overcount-surgeon bake-off, stage B): merges
