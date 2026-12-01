@@ -173,54 +173,75 @@ after reading any of these results.
 
 ## Review fixed source-time windows
 
+To see where a pattern holds within a run, choose a window length in seconds.
+The overlay displays the local verdict on each original frame. The JSON report
+includes both the local evidence and the whole-run verdict. For an existing
+analysis, the second command reads the fitted flights directly.
+
 ```bash
-uv run juggletrack patterns practice-review/analysis.json --window-seconds 4 --timeline --details --out windows.json
+uv run juggletrack analyze practice.mp4 --pattern-window-seconds 12 --out practice-review
+uv run juggletrack patterns practice-review/analysis.json --window-seconds 12 --timeline --details --out windows.json
 ```
 
-This opt-in view retains the original whole-run verdict and adds `window_review`
-to each run. It applies the existing classifier and unchanged thresholds to
-non-overlapping windows aligned to `max(0, run.start_t)` on the original source
-clock. A four-second window beginning at source 1.2 s is [1.2, 5.2), then
-[5.2, 9.2). The final window ends at the run's end and is marked `partial` when
-shorter than the requested duration. These are fixed review intervals, not exact
-pattern change points. A short interval may not contain the six usable flights
-needed for a verdict; its `undetermined` result and reason remain visible.
+Windows start at the run's first source time, clipped to zero, and do not
+overlap. Each arc belongs to the window containing the midpoint of its observed
+span. An internal boundary belongs to the following window, and the final
+endpoint belongs to the last window. A flight contributes usable evidence only
+when it passes the usual flight checks and both fitted hand-line crossings lie
+within its assigned window. Flights cut by a boundary and other fragments
+remain in the denominator. Each window uses the run's hand height and estimates
+its own beat and horizontal midpoint.
 
-Each arc is assigned once by the midpoint of its **observed** `t_start`/`t_end`
-span, rather than its extrapolated launch or landing. Midpoints exactly on an
-internal boundary belong to the following window; the final run endpoint belongs
-to the final window. The denominator is every assigned arc, including fragments.
-Only arcs already usable under the whole-run flight rules with **both** fitted
-hand-line crossings inside their assigned window can contribute usable evidence.
-Crossings exactly on either edge are allowed. `boundary_excluded_arc_ids` lists
-otherwise usable flights crossing the assigned window's edge; `unusable_arc_ids`
-lists assigned arcs rejected by the original full-run flight checks, including
-fragments. Neither kind is removed from the coverage denominator. Missing IDs,
-invalid observed spans and observed midpoints outside the run are listed under
-`unassigned_arc_ids`; their window assignment is unknown. Windows use the same
-run-level hand-line estimate; beat and horizontal midpoint are recomputed locally.
+In `window_review.windows`, each occupied window has source bounds, a
+zero-based index, the assigned arc IDs and an `evidence` report. The
+`partial` flag identifies a shortened final window. The report lists flights
+cut by a boundary separately from other unusable arcs. Missing IDs and arcs
+whose observed midpoint cannot be assigned appear in `unassigned_arc_ids`.
+A skipped index means there was no assignable midpoint there. The overlay
+shows the pattern as undetermined in that gap. On variable-frame-rate video,
+use the original source clock when comparing a rendered frame with the JSON.
 
-The JSON contains `window_seconds`, `alignment`, source `start_t`/`end_t`, and a
-sparse `windows` list. Every listed window has its zero-based `window_index`,
-bounds, `partial` flag, assigned/excluded IDs and an `evidence` report with the
-usual family, reason, coverage and fitted flights. Only windows containing an
-assigned observed midpoint are listed. Skipped indices mean **unknown pattern
-evidence**, not verified inactivity. There is no allocation proportional to video
-length divided by window duration. Durations must be finite and positive;
-durations too small to represent bounds on the source clock are rejected.
+`--details` shows each usable flight. `--timeline` adds the ordered pairs.
+`--ball-count` applies the usual conditional ball-count checks to each window.
+Any incomplete or ambiguous window can still return undetermined.
 
-`--details` displays local fitted flight geometry; `--timeline` includes local
-pair checks and exclusions; `--ball-count` adds the same conditional arithmetic
-and refusal conditions within each window. Boundary exclusions can therefore
-make candidates unknown even when a local family is named. Candidates remain
-conditional and do not establish an actual ball count. Omitting
-`--window-seconds` preserves the original report schema and behavior. This view
-helps select footage for review; it has no independent transition-accuracy claim.
+### Measured window coverage
 
-To include these windows during normal video analysis, use
-`juggletrack analyze practice.mp4 --pattern-window-seconds 4 --out practice-review`.
-This implies `--patterns`, writes the same window report as the detached command,
-and labels the active source-time window in the overlay, including undetermined
-windows and sparse gaps with unknown evidence. Lookups use decoded source-frame
-timestamps; an exported video's playback wall time may differ on variable-frame-rate
-sources. This offline review display makes no live-latency claim.
+We checked the earlier 25 recordings, the two additional five- and seven-ball
+recordings and eight further full recordings from the Meschke dataset. Those
+eight had fresh v3 detections over 20,888 frames at 640 pixels and stride one.
+They include the remaining six single-digit siteswap recordings in the local
+collection and two mixed-pattern controls. Each of the 35 saved analyses
+contained one run. The whole-run reports agreed exactly with their baselines.
+
+| Review width | Occupied windows | Cascade-like | Alternating landings | Asynchronous fountain-like | Undetermined |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4 seconds | 722 | 4 | 0 | 0 | 718 |
+| 12 seconds | 252 | 45 | 3 | 0 | 204 |
+
+Four seconds was selected before scoring. Only five of 722 occupied windows
+contained the six usable flights needed to attempt classification. That result
+motivated a second pass at twelve seconds on all recordings. The rows use
+different windows and measure coverage. They do not estimate precision or
+locate exact transition times.
+
+Twelve-second review found cascade-like stretches in two recordings whose
+whole-run verdict was undetermined. In `ss5_id_412`, ten of fourteen
+assigned flights supported a local verdict at 26.26–38.26 seconds. Each of
+the ten fits followed one source-labeled ball through its observed span, with
+per-flight median center errors of 1.7–3.1 pixels on 480-pixel-wide video. In
+`ss51_id_163`, the window at 4.80–16.80 seconds covered a warm-up with
+ten similarly high observed apices. A higher throw was already rising at
+the right edge. A later twelve-second window was undetermined and showed
+alternating high and low throws in the original ball tracks. The recording's
+siteswap label alone would have missed that difference. The samples share
+performers or recording conditions to an unknown extent. [Stephen Meschke, Juggling Data Set](https://sites.google.com/view/jugglingdataset)
+
+An experimental check tried using the observed sides of a ball during flight
+when its fitted launch side was unclear. With the existing clear launch and
+landing evidence retained, it named the one labeled asynchronous fountain
+(34 of 39 usable flights returned to the same side). Using the new measure
+alone lost all six original cascade labels. Even following the same labeled
+ball across successive landings gave 33 same-side pairs out of 33 in the
+fountain and 33 out of 34 in the mixed `531` recording. Another independently
+reviewed fountain with visible releases is needed before changing the classifier.
