@@ -392,8 +392,8 @@ height and supports the fifth outdoor catch through explicit source review.
 
 The recorded-source catch ledger now gives the delay between each fitted
 catch time and the video frame on which the live counter issued it. It also
-identifies the slowest catch by its one-based review index. On the outdoor
-640 replay above, that was catch 1. The difference from its fitted estimate
+identifies the slowest catch by its one-based review index. Before the
+streaming change below, catch 1 was the slowest on the outdoor 640 replay. The difference from its fitted estimate
 was 5.905 seconds. Review of the last free frame and first retained frame put
 the wait from physical contact between 5.823 and 5.864 seconds.
 
@@ -403,3 +403,41 @@ report measured 532 feed confirmations. The remaining catch was added when
 the long replay closed, so it has no live issue delay. Both runs of the slip
 control had zero confirmations and an empty delay summary.
 See [recorded replay commands](../README.md#usage) for the ledger and review steps.
+
+### Reporting the outdoor catch earlier
+
+Live replay used to wait until frame 200 to confirm the first outdoor catch.
+At frame 83, one fitting pass had already recovered its trajectory using four
+or more arcs to estimate gravity. In the next pass, the fit joined two
+separate throws, leaving only three arcs. The tracker discarded its earlier
+gravity estimate and accepted the combined path. An unrelated later flight
+briefly supplied enough evidence to separate the throws again.
+
+The tracker now reuses gravity measured within the same live window when a
+later merge would erase that previously recovered flight. The earlier
+estimate applies only to the affected trajectories. Each restored throw
+must still pass its own fit and gravity checks.
+
+| Outdoor recording at 640 | Previous | After |
+| --- | ---: | ---: |
+| Frame on which the counter issued the catch | 200 | 95 |
+| Video time of confirmation | 8.318 s | 3.951 s |
+| Wait from the reviewed contact interval | 5.823–5.864 s | 1.456–1.497 s |
+| Automatic catches | 9 | 9 |
+
+Fresh v3 inference on the original video reproduced the saved-detection
+result. All nine counted flights kept their fitted trajectories. Two
+subsequent catches also appeared earlier, by 3.993 and 3.244 seconds. The
+counter recognized the first juggling attempt before the performer stopped
+to pick up the props. Completed runs rose from one to two, and throws from
+nine to ten. Frame review supported the additional launch. A brief middle
+attempt makes the exhaustive run count uncertain. Both versions reported
+zero drops on this recording.
+
+Across 18 other live replay configurations on the original test panel and 22
+additional comparisons on ten recordings, all prior catch estimates, fits,
+issue frames, phases and final counters were identical. The 177 complete
+cascade flights and five indoor catches at each detector size retained zero
+extras in their scored windows. The 22-recording flight-reference results
+and the offline outputs on all 113 saved detector streams matched the
+previous release.
