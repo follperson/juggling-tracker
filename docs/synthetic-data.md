@@ -228,3 +228,29 @@ The report distinguishes the estimated reception time from the frame where
 the counter issued it and identifies confirmations made during finalization.
 The denominator covers the full scripted scene, including any portion after
 an early stop. Drop-identity scoring uses an offline analysis with drop fits.
+
+### Paired ball color measurement
+
+A December 1 diagnostic used seeds 31, 32 and 33 at 480×360, 24 fps, 72
+frames and a six-pixel ball radius. Each seed supplied cascade and held scenes
+in three appearances plus a ball-free scene. The default, charcoal
+(`--ball-rgb 42 42 42`) and light gray (`--ball-rgb 180 180 180`) versions
+had identical masks, COCO annotations, replay labels, events and physics.
+The backdrop and lighting settings were fixed across the three appearances.
+
+Both methods received the same decoded JPEG frames. The temporal method
+uses frames three and five steps before and after the current frame, so
+both were scored on frames 5–66 inclusive. Each visible-mask centroid could match one returned center
+within six native pixels. The v3 run used 640 pixels and confidence 0.05.
+
+| Cascade appearance | Visible centers | v3 matches | Temporal matches | v3 unmatched boxes | Temporal unmatched boxes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Default palette | 394 | 159 | 379 | 45 | 1 |
+| Charcoal | 394 | 249 | 369 | 56 | 5 |
+| Light gray | 394 | 190 | 354 | 39 | 5 |
+
+Both methods also found carried charcoal props (263/558 for v3 and 442/558
+for temporal regions). Both returned zero boxes in the 186 ball-free frames.
+The dark-prop failure on the real indoor phone recording did not recur here.
+The procedural backgrounds include static clutter and omit the moving hair
+and clothing that complicated the phone test.
