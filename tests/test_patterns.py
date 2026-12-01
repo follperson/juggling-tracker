@@ -315,3 +315,170 @@ def test_wholly_missing_releases_cannot_be_certified_by_fitted_clock():
     # Every third release still alternates and looks steady: an unavoidable alias.
     assert report.ball_count.candidates == [3]
     assert "no missed releases" in report.ball_count.qualification
+
+
+def test_window_review_localizes_constructed_geometry_without_changing_whole_run(tmp_path):
+    session = alternating(count=40)
+    for arc in session.arcs[20:]:
+        arc.bx = 0.02 / 0.9
+    plain, = recognize_patterns(session)
+    reviewed, = recognize_patterns(session, window_seconds=8, timeline=True, ball_count=True)
+    assert reviewed.model_dump(exclude={'window_review', 'pairs', 'excluded_arc_ids', 'ball_count'}) == plain.model_dump()
+    windows = reviewed.window_review.windows
+    assert [w.evidence.family for w in windows[:2]] == ['cascade-like', 'asynchronous fountain-like']
+    assert all(w.evidence.ball_count.candidates is None for w in windows[:2])  # boundary coverage
+    assert all(w.evidence.excluded_arc_ids == w.boundary_excluded_arc_ids + w.unusable_arc_ids
+               for w in windows[:2])
+    assigned = [i for w in windows for i in w.assigned_arc_ids]
+    assert sorted(assigned) == list(range(40)) and len(set(assigned)) == 40
+    assert any(w.boundary_excluded_arc_ids for w in windows)
+    source, out = tmp_path/'analysis.json', tmp_path/'patterns.json'
+    source.write_text(session.model_dump_json())
+    result = CliRunner().invoke(app, ['patterns', str(source), '--window-seconds', '8',
+                                      '--details', '--timeline', '--ball-count', '--out', str(out)])
+    assert result.exit_code == 0, result.output
+    assert 'not exact change points' in result.output
+    assert json.loads(out.read_text())[0]['window_review']['windows'][0]['evidence']['pairs']
+    assert source.read_text() == session.model_dump_json()
+
+
+@pytest.mark.parametrize('cross,family', [(True, 'cascade-like'), (False, 'asynchronous fountain-like')])
+def test_window_steady_controls(cross, family):
+    report, = recognize_patterns(alternating(count=40, cross=cross), window_seconds=8)
+    assert all(w.evidence.family == family for w in report.window_review.windows[:2])
+
+
+def test_window_sparse_fragments_missing_and_boundary_denominators():
+    session = alternating(count=10)
+    session.arcs[0].t_end -= .35
+    session.arcs[-1].t_start += 1000000
+    session.arcs[-1].t_end += 1000000
+    session.runs[0].end_t += 1000000
+    session.runs[0].arc_ids.append(99)
+    report, = recognize_patterns(session, window_seconds=4)
+    review = report.window_review
+    assert review.unassigned_arc_ids == [99]
+    assert len(review.windows) <= len(session.arcs)
+    assert review.windows[-1].window_index > 10000 and review.windows[-1].partial
+    first = review.windows[0]
+    assert 0 in first.unusable_arc_ids
+    assert first.evidence.run_arcs == len(first.assigned_arc_ids)
+    assert first.evidence.usable_flights < first.evidence.run_arcs
+    assert review.windows[-1].evidence.family == 'undetermined'
+
+
+@pytest.mark.parametrize('seconds', [0, -1, float('nan'), float('inf'), 1e-320])
+def test_window_invalid_or_unrepresentable_duration_rejected(seconds, tmp_path):
+    with pytest.raises(ValueError):
+        recognize_patterns(alternating(), window_seconds=seconds)
+    source = tmp_path/'analysis.json'
+    source.write_text(alternating().model_dump_json())
+    result = CliRunner().invoke(app, ['patterns', str(source), '--window-seconds', str(seconds)])
+    assert result.exit_code != 0
+
+
+def test_window_review_uses_analyzed_source_clock():
+    session = analyze_detections(simulate_cascade(n_throws=40).detections)
+    original = session.model_dump_json()
+    report, = recognize_patterns(session, window_seconds=8)
+    assert report.window_review.start_t == max(0, session.runs[0].start_t)
+    assert report.window_review.windows[0].evidence.family == 'cascade-like'
+    assert session.model_dump_json() == original
+    assert all(w.start_t <= f.launch_t < f.landing_t <= w.end_t
+               for w in report.window_review.windows for f in w.evidence.flights)
+
+
+def test_window_midpoint_edge_and_final_endpoint_assignment():
+    session = alternating(count=3, period=1, duration=1)
+    # Observed-span midpoints 1.5, 2.5 and 3.5; edges 1.5, 2.5, 3.5.
+    session.runs[0].start_t = 1.5
+    session.runs[0].end_t = 3.5
+    report, = recognize_patterns(session, window_seconds=1)
+    first, final = report.window_review.windows
+    assert first.assigned_arc_ids == [0]
+    assert final.assigned_arc_ids == [1, 2]
+    assert first.boundary_excluded_arc_ids == []
+    assert first.unusable_arc_ids == [0]  # crossing lies outside the original run
+    assert not first.partial and not final.partial
+    assert all(w.evidence.family == 'undetermined' for w in (first, final))
+
+
+def test_window_nonbinary_boundaries_match_assignment_and_partial_flags():
+    session = alternating(count=6)
+    start, seconds = .1, .4
+    # This exact reported boundary divides to 9.999999999999998.
+    edge = start + 10 * seconds
+    assert (edge - start) / seconds < 10
+    for i, arc in enumerate(session.arcs):
+        midpoint = start + i * seconds if i != 5 else edge
+        arc.t_start = arc.t_end = midpoint
+    session.runs[0].start_t = start
+    session.runs[0].end_t = start + 12 * seconds
+    report, = recognize_patterns(session, window_seconds=seconds)
+    windows = report.window_review.windows
+    assert [w.window_index for w in windows] == [0, 1, 2, 3, 4, 10]
+    assert not any(w.partial for w in windows)
+    assert windows[-1].start_t == edge and windows[-1].assigned_arc_ids == [5]
+    for window in windows:
+        for arc_id in window.assigned_arc_ids:
+            midpoint = session.arcs[arc_id].t_start
+            assert window.start_t <= midpoint < window.end_t
+    # The final endpoint stays in the terminal bucket, rather than creating
+    # a zero-width extra bin at exactly the run end.
+    session.arcs[-1].t_start = session.arcs[-1].t_end = session.runs[0].end_t
+    report, = recognize_patterns(session, window_seconds=seconds)
+    assert report.window_review.windows[-1].window_index == 11
+    assert not report.window_review.windows[-1].partial
+    session.runs[0].end_t += .03
+    report, = recognize_patterns(session, window_seconds=seconds)
+    assert report.window_review.windows[-1].window_index == 12
+    assert report.window_review.windows[-1].partial
+
+
+def test_analyze_window_sidecar_detached_report_and_overlay_agree(tmp_path, monkeypatch):
+    from juggletrack.pipeline import overlay
+    from juggletrack.pipeline.offline import save_detections_jsonl
+    from tests.helpers import write_test_video
+
+    sim = simulate_cascade(n_throws=30)
+    raw = tmp_path/'raw.mp4'
+    write_test_video(raw, n_frames=sim.detections[-1].frame_idx + 1)
+    replay = tmp_path/'detections.jsonl'
+    save_detections_jsonl(sim.detections, replay)
+    lines = []
+    original = overlay.draw_hud
+
+    def collect(frame, text, **kwargs):
+        if kwargs.get('y') == 48:
+            lines.append(text)
+        original(frame, text, **kwargs)
+
+    monkeypatch.setattr(overlay, 'draw_hud', collect)
+    runner = CliRunner()
+    out = tmp_path/'analyzed'
+    result = runner.invoke(app, ['analyze', str(raw), '--detections', str(replay),
+                                 '--out', str(out), '--pattern-window-seconds', '4'])
+    assert result.exit_code == 0, result.output
+    detached = tmp_path/'detached.json'
+    result = runner.invoke(app, ['patterns', str(out/'analysis.json'), '--window-seconds', '4',
+                                 '--out', str(detached)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(detached.read_text()) == json.loads((out/'patterns.json').read_text())
+    assert any(line.startswith('window 0: cascade-like') for line in lines)
+    assert any('undetermined' in line for line in lines)
+    assert (out/'overlay.mp4').stat().st_size > 0
+
+
+@pytest.mark.parametrize('seconds', ['0', '-1', 'nan', 'inf', '1e-320'])
+def test_analyze_window_rejects_invalid_duration_before_work(tmp_path, monkeypatch, seconds):
+    from juggletrack.pipeline import offline
+    from tests.helpers import write_test_video
+
+    raw = tmp_path/'raw.mp4'
+    write_test_video(raw, n_frames=2)
+    monkeypatch.setattr(offline, 'run_offline', lambda *a, **k: pytest.fail('analysis must not start'))
+    out = tmp_path/'must-not-exist'
+    result = CliRunner().invoke(app, ['analyze', str(raw), '--out', str(out),
+                                      '--pattern-window-seconds', seconds])
+    assert result.exit_code != 0
+    assert not out.exists()

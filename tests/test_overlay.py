@@ -140,3 +140,51 @@ def test_overlay_and_timing_benchmark_use_the_saved_clock(tmp_path, monkeypatch)
     render_overlay(video, session, tmp_path / "replay.mp4")
     assert "catches 0" in hud[8]
     assert "catches 1" in hud[10]  # Before the geometric landing in frame 15.
+
+
+def test_window_overlay_sparse_gap_boundary_and_frame_clock(tmp_path, monkeypatch):
+    from juggletrack.pipeline import overlay
+    from juggletrack.practice.patterns import recognize_patterns
+    from juggletrack.types import Run
+    from tests.test_patterns import alternating
+
+    session = alternating(count=20)
+    # Same source run, widely separated fitted evidence cohorts.
+    for arc in session.arcs[10:]:
+        arc.t_start += 100
+        arc.t_end += 100
+    session.runs[0].end_t += 100
+    report, = recognize_patterns(session, window_seconds=4)
+    starts = [w.start_t for w in report.window_review.windows]
+    assert overlay._pattern_label(report, .9, starts) is None
+    assert overlay._pattern_label(report, 1, starts).startswith('window 0:')
+    assert overlay._pattern_label(report, 5, starts).startswith('window 1:')
+    assert overlay._pattern_label(report, 50, starts) == 'window: undetermined (no assigned flight evidence)'
+    assert 'partial' in overlay._pattern_label(report, report.end_t, starts)
+    assert overlay._pattern_label(report, report.end_t + .1, starts) is None
+
+    # A following active run must not be hidden by the first run's HUD padding.
+    session = alternating(count=3)
+    session.runs = [Run(start_t=0, end_t=.5, catches=0, throws=0, arc_ids=[]),
+                    Run(start_t=.6, end_t=1, catches=0, throws=0, arc_ids=[])]
+    reports = recognize_patterns(session, window_seconds=.2)
+    reports[1].window_review.gap_semantics = 'unknown'
+    times = [0, .49, .5, .51, .6, .8, 1, 1.01]
+    raw = tmp_path/'clock.mp4'
+    write_test_video(raw, n_frames=len(times), fps=30)
+    original = overlay.VideoReader.frames
+    active_time = []
+
+    def source_frames(reader):
+        for (idx, _, frame), t in zip(original(reader), times):
+            active_time[:] = [t]
+            yield idx, t, frame
+
+    labels = []
+    monkeypatch.setattr(overlay.VideoReader, 'frames', source_frames)
+    monkeypatch.setattr(overlay, 'draw_hud',
+                        lambda frame, text, **kw: labels.append((active_time[0], text))
+                        if kw.get('y') == 48 else None)
+    overlay.render_overlay(raw, session, tmp_path/'overlay.mp4', patterns=reports)
+    assert [t for t, _ in labels] == [0, .49, .5, .6, .8, 1]
+    assert all(text.startswith('window: undetermined') for _, text in labels)

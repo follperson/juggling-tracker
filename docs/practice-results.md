@@ -16,7 +16,7 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
-The latest change lets a reviewer follow a proposed catch on the original
+The catch-review gallery lets a reviewer follow a proposed catch on the original
 phone video, including the frames omitted in a half-rate replay. Restoring
 the saved reviews in the gallery reproduced the same catch decisions. A
 separate test found that pixels next to an airborne ball often looked like
@@ -104,12 +104,20 @@ switch to a different prop near a hand. That matters for both the catch count
 and any warning that the ball is about to drop. [Within-flight continuity](tracking-continuity.md),
 [track identities](offline-track-ids.md), [merging color profiles](registered-profile-merge-study.md)
 
-On the 25-recording pattern recheck, six runs were classified as cascade-like,
-two showed alternating landings and 17 were undetermined. All five labeled
-three-ball cascades were in the cascade-like group. The six-ball fountain
-lacked enough evidence at release to name the pattern. Recognition on new
-performers and advance drop-warning accuracy remain unmeasured.
-[Pattern recognition results](pattern-recognition.md#current-production-recheck)
+On the original 25-recording panel, six whole runs were cascade-like, two
+showed alternating landings and 17 were undetermined. All five labeled
+three-ball cascades were in the cascade-like group.
+
+Pattern review can now locate regular throws inside a run whose overall
+pattern is undetermined. On 35 recordings, four-second windows yielded four
+cascade-like verdicts among 722 occupied windows. A follow-up using twelve
+seconds yielded 45 cascade-like and three alternating-landings verdicts among
+252 windows. Two recordings gained a local cascade-like verdict despite
+an undetermined whole-run result. In one, the original ball tracks showed a
+steady warm-up followed by high and low throws. The real six-ball fountain
+still lacked enough release evidence for a fountain label. Recognition on
+new performers and advance drop-warning accuracy remain unmeasured.
+[Window coverage and source checks](pattern-recognition.md#measured-window-coverage)
 
 [Seeded synthetic controls](synthetic-data.md) expose physical IDs, masks,
 occlusion, carried props, drops and continued juggling. Their truth supports
@@ -223,3 +231,25 @@ of the ten flights. Moving the marked center by 12 native pixels in each of
 four directions changed the outcome for 65 of 107 windows in at least one
 direction. These overlapping windows came from one recording and used
 model-assisted center marks. The cue remains experimental.
+
+
+### A dark prop on another phone recording
+
+A reviewer marked one retained reception and a separate carried interval on
+the original frames before inspecting predictions. Both v3 resolutions missed
+the reception and localized the incoming prop on **0 of 8 marked frames**.
+Neither counted a catch during the eleven-frame carry. The marks come from
+an earlier development recording and await independent human review.
+
+Supplying only those eight marked centers let the 640-pixel replay fit the
+flight within a median 3.31 native pixels. Its estimated hand height still
+prevented a catch. At 1,280 pixels the fitter linked all eight centers and
+then rejected the arc because its acceleration differed from the other fitted
+flights. These interventions locate failures after detection. They use
+reviewer-supplied information and contribute zero automatic recoveries.
+
+The existing motion detector also returned zero proposals on the eight marked
+frames. An experimental filter for small dark regions produced 227 proposals
+across those frames. Its two candidates near the marked ball both merged the
+ball with the juggler’s hair. The experiment produced no isolated track of
+the ball.

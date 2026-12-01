@@ -1,11 +1,11 @@
 """Recognize regular alternating throw geometry in a front-facing recorded run."""
 from __future__ import annotations
 
-from math import ceil, floor
+from math import ceil, floor, isfinite
 from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializeAsAny
 
 from juggletrack.events.catches import hand_line_crossings
 from juggletrack.types import Arc, Run, SessionResult, run_hand_line
@@ -87,6 +87,119 @@ class RunPatternBallCount(RunPattern):
 
 class RunPatternTimelineBallCount(RunPatternTimeline):
     ball_count: BallCountEvidence
+
+
+class PatternWindow(BaseModel):
+    window_index: int
+    start_t: float
+    end_t: float
+    partial: bool
+    assigned_arc_ids: list[int]
+    boundary_excluded_arc_ids: list[int]
+    unusable_arc_ids: list[int]
+    evidence: SerializeAsAny[RunPattern]
+
+
+class PatternWindowReview(BaseModel):
+    window_seconds: float
+    alignment: Literal["run-start"] = "run-start"
+    start_t: float
+    end_t: float
+    windows: list[PatternWindow]
+    unassigned_arc_ids: list[int]
+    gap_semantics: str = (
+        "Only windows containing an assigned observed-span midpoint are listed. "
+        "Skipped indices have unknown pattern evidence, not verified inactivity. "
+        "Windows describe fitted evidence, not exact change points or verified ball counts."
+    )
+
+
+class WindowedRunPattern(RunPattern):
+    window_review: PatternWindowReview
+
+
+class WindowedRunPatternTimeline(RunPatternTimeline):
+    window_review: PatternWindowReview
+
+
+class WindowedRunPatternBallCount(RunPatternBallCount):
+    window_review: PatternWindowReview
+
+
+class WindowedRunPatternTimelineBallCount(RunPatternTimelineBallCount):
+    window_review: PatternWindowReview
+
+
+def _decorate(result: RunPattern, run: Run, timeline: bool, ball_count: bool) -> RunPattern:
+    if timeline:
+        result = _timeline(result, run)
+    if ball_count:
+        model = RunPatternTimelineBallCount if timeline else RunPatternBallCount
+        result = model(**result.model_dump(), ball_count=_ball_count(result))
+    return result
+
+
+def _window_review(number: int, run: Run, arcs: dict[int, Arc], hand_y: float,
+                   seconds: float, timeline: bool, ball_count: bool) -> PatternWindowReview:
+    start, end = max(0.0, run.start_t), run.end_t
+    if not (isfinite(run.start_t) and isfinite(start) and isfinite(end) and end >= start):
+        raise ValueError("window review requires finite ordered run times")
+    occupied: dict[int, list[int]] = {}
+    unassigned = []
+    for arc_id in sorted(set(run.arc_ids)):
+        arc = arcs.get(arc_id)
+        if arc is None or not (isfinite(arc.t_start) and isfinite(arc.t_end)
+                               and arc.t_start <= arc.t_end):
+            unassigned.append(arc_id)
+            continue
+        midpoint = arc.t_start / 2 + arc.t_end / 2
+        if not start <= midpoint <= end or end == start:
+            unassigned.append(arc_id)
+            continue
+        quotient = (midpoint - start) / seconds
+        if not isfinite(quotient):
+            raise ValueError("window duration is too small for the source clock")
+        index = floor(quotient)
+        # Division can round an exact nonzero boundary just below an integer.
+        # Correct against the same computed bounds that the report will expose.
+        if midpoint < start + index * seconds:
+            index = max(0, index - 1)
+        elif midpoint >= start + (index + 1) * seconds:
+            index += 1
+        if start + index * seconds >= end:
+            index = max(0, index - 1)  # final endpoint belongs to the final window
+        left = start + index * seconds
+        right = min(end, start + (index + 1) * seconds)
+        if not (right > left and left <= midpoint <= right
+                and (midpoint < right or midpoint == end)):
+            raise ValueError("window duration is below source-clock precision")
+        occupied.setdefault(index, []).append(arc_id)
+    windows = []
+    for index, ids in sorted(occupied.items()):
+        left = start + index * seconds
+        full_right = start + (index + 1) * seconds
+        right = min(end, full_right)
+        if not (isfinite(left) and isfinite(right) and right > left):
+            raise ValueError("window duration is below source-clock precision")
+        local = run.model_copy(update=dict(start_t=left, end_t=right, arc_ids=ids))
+        available, boundary, unusable = {}, [], []
+        for arc_id in ids:
+            flight = _flight(arcs[arc_id], run, hand_y)
+            if flight is None:
+                unusable.append(arc_id)
+            elif not (left <= flight[0] and flight[0] + flight[1] <= right):
+                boundary.append(arc_id)
+            else:
+                available[arc_id] = arcs[arc_id]
+        evidence = _decorate(_run_pattern(number, local, available, hand_y),
+                             local, timeline, ball_count)
+        windows.append(PatternWindow(
+            window_index=index, start_t=left, end_t=right,
+            partial=end < full_right, assigned_arc_ids=ids,
+            boundary_excluded_arc_ids=boundary, unusable_arc_ids=unusable,
+            evidence=evidence))
+    return PatternWindowReview(window_seconds=seconds, start_t=start, end_t=end,
+                               windows=windows, unassigned_arc_ids=unassigned)
 
 
 def _ball_count(result: RunPattern) -> BallCountEvidence:
@@ -233,13 +346,20 @@ def _run_pattern(number: int, run: Run, arcs: dict[int, Arc], hand_y: float) -> 
 
 
 def recognize_patterns(session: SessionResult, *, timeline: bool = False,
-                       ball_count: bool = False) -> list[RunPattern]:
+                       ball_count: bool = False,
+                       window_seconds: float | None = None) -> list[RunPattern]:
+    if window_seconds is not None and (not isfinite(window_seconds) or window_seconds <= 0):
+        raise ValueError("window seconds must be finite and positive")
     arcs = {arc.id: arc for arc in session.arcs}
-    results = [_run_pattern(i, run, arcs, run_hand_line(run, session.hand_line_y))
-               for i, run in enumerate(session.runs, 1)]
-    if timeline:
-        results = [_timeline(result, run) for result, run in zip(results, session.runs)]
-    if ball_count:
-        model = RunPatternTimelineBallCount if timeline else RunPatternBallCount
-        results = [model(**result.model_dump(), ball_count=_ball_count(result)) for result in results]
+    results = []
+    for number, run in enumerate(session.runs, 1):
+        hand_y = run_hand_line(run, session.hand_line_y)
+        result = _decorate(_run_pattern(number, run, arcs, hand_y), run, timeline, ball_count)
+        if window_seconds is not None:
+            model = ((WindowedRunPatternTimelineBallCount if ball_count else WindowedRunPatternTimeline)
+                     if timeline else
+                     (WindowedRunPatternBallCount if ball_count else WindowedRunPattern))
+            result = model(**result.model_dump(), window_review=_window_review(
+                number, run, arcs, hand_y, window_seconds, timeline, ball_count))
+        results.append(result)
     return results

@@ -170,3 +170,78 @@ these sources gives conditional coverage 2/9 and baseline agreement 4/9 on
 single-digit recording labels. These additional filenames were unseen by this
 timing rule; detector training overlap was not audited. No thresholds changed
 after reading any of these results.
+
+## Review fixed source-time windows
+
+To see where a pattern holds within a run, choose a window length in seconds.
+The overlay displays the local verdict on each original frame. The JSON report
+includes both the local evidence and the whole-run verdict. For an existing
+analysis, the second command reads the fitted flights directly.
+
+```bash
+uv run juggletrack analyze practice.mp4 --pattern-window-seconds 12 --out practice-review
+uv run juggletrack patterns practice-review/analysis.json --window-seconds 12 --timeline --details --out windows.json
+```
+
+Windows start at the run's first source time, clipped to zero, and do not
+overlap. Each arc belongs to the window containing the midpoint of its observed
+span. An internal boundary belongs to the following window, and the final
+endpoint belongs to the last window. A flight contributes usable evidence only
+when it passes the usual flight checks and both fitted hand-line crossings lie
+within its assigned window. Flights cut by a boundary and other fragments
+remain in the denominator. Each window uses the run's hand height and estimates
+its own beat and horizontal midpoint.
+
+In `window_review.windows`, each occupied window has source bounds, a
+zero-based index, the assigned arc IDs and an `evidence` report. The
+`partial` flag identifies a shortened final window. The report lists flights
+cut by a boundary separately from other unusable arcs. Missing IDs and arcs
+whose observed midpoint cannot be assigned appear in `unassigned_arc_ids`.
+A skipped index means there was no assignable midpoint there. The overlay
+shows the pattern as undetermined in that gap. On variable-frame-rate video,
+use the original source clock when comparing a rendered frame with the JSON.
+
+`--details` shows each usable flight. `--timeline` adds the ordered pairs.
+`--ball-count` applies the usual conditional ball-count checks to each window.
+Any incomplete or ambiguous window can still return undetermined.
+
+### Measured window coverage
+
+We checked the earlier 25 recordings, the two additional five- and seven-ball
+recordings and eight further full recordings from the Meschke dataset. Those
+eight had fresh v3 detections over 20,888 frames at 640 pixels and stride one.
+They include the remaining six single-digit siteswap recordings in the local
+collection and two mixed-pattern controls. Each of the 35 saved analyses
+contained one run. The whole-run reports agreed exactly with their baselines.
+
+| Review width | Occupied windows | Cascade-like | Alternating landings | Asynchronous fountain-like | Undetermined |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4 seconds | 722 | 4 | 0 | 0 | 718 |
+| 12 seconds | 252 | 45 | 3 | 0 | 204 |
+
+Four seconds was selected before scoring. Only five of 722 occupied windows
+contained the six usable flights needed to attempt classification. That result
+motivated a second pass at twelve seconds on all recordings. The rows use
+different windows and measure coverage. They do not estimate precision or
+locate exact transition times.
+
+Twelve-second review found cascade-like stretches in two recordings whose
+whole-run verdict was undetermined. In `ss5_id_412`, ten of fourteen
+assigned flights supported a local verdict at 26.26–38.26 seconds. Each of
+the ten fits followed one source-labeled ball through its observed span, with
+per-flight median center errors of 1.7–3.1 pixels on 480-pixel-wide video. In
+`ss51_id_163`, the window at 4.80–16.80 seconds covered a warm-up with
+ten similarly high observed apices. A higher throw was already rising at
+the right edge. A later twelve-second window was undetermined and showed
+alternating high and low throws in the original ball tracks. The recording's
+siteswap label alone would have missed that difference. The samples share
+performers or recording conditions to an unknown extent. [Stephen Meschke, Juggling Data Set](https://sites.google.com/view/jugglingdataset)
+
+An experimental check tried using the observed sides of a ball during flight
+when its fitted launch side was unclear. With the existing clear launch and
+landing evidence retained, it named the one labeled asynchronous fountain
+(34 of 39 usable flights returned to the same side). Using the new measure
+alone lost all six original cascade labels. Even following the same labeled
+ball across successive landings gave 33 same-side pairs out of 33 in the
+fountain and 33 out of 34 in the mixed `531` recording. Another independently
+reviewed fountain with visible releases is needed before changing the classifier.

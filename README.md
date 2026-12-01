@@ -216,7 +216,7 @@ Use `--help` on any command for its options.
 | `balls review-receptions` | [Review extra receptions](docs/center-review.md#review-additional-receptions-outside-an-existing-run) outside the accepted runs |
 | `analyze` | Offline pipeline: detect → arcs → events → runs/drops, with debug overlay (`--dots all` shows raw detections) |
 | `live` | Realtime tracker: webcam index or video file, HUD overlay, `--detections` replays saved detections |
-| `patterns` | Review each recorded run for cascade-like throws, asynchronous fountain-like throws, or alternating landings ([examples and measured coverage](docs/pattern-recognition.md)) |
+| `patterns` | Review a whole run or fixed source-time windows for cascade-like throws, asynchronous fountain-like throws, or alternating landings ([examples and measured coverage](docs/pattern-recognition.md#review-fixed-source-time-windows)) |
 | `eval` | Score an `analysis.json` against hand labels (catch error, run IoU, drop P/R) |
 | `benchmark` | Evaluate a manifest of saved detections and reviewed labels; optional realtime replay, with configuration/input hashes |
 | `label` | Arc-verified auto-labeling → COCO dataset (`--detector motion` for cold-start; `--negatives` mines hard negatives) |
