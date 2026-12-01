@@ -393,29 +393,37 @@ def export_source_review(video: Path, out: Path, *, at: float | None = None,
         if seed_track is not None:
             overlay = _validated_seed_overlay(Path(seed_track), manifest, out)
         (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
-        cards = ''.join(
-            f'<figure id="frame-{r["frame_idx"]}"><figcaption>'
-            f'{"Nearest frame · " if r["frame_idx"] == nearest_frame else ""}'
-            f'Frame {r["frame_idx"]} · source '
-            f'{r["source_pts_s"]:.6f}s · session {r["t"]:.6f}s · '
-            f'offset {r["offset_s"]:+.6f}s</figcaption>'
-            f'<a href="{r["image"]}"><img src="{r["image"]}" '
-            f'alt="Source frame {r["frame_idx"]}" loading="lazy"></a></figure>' for r in rows)
-        template = Path(__file__).with_name('source_review.html').read_text()
-        frame_description = 'selected frames' if frames is not None and extras else 'consecutive frames'
-        summary = (f'<p>Session {at:.6f}s · source PTS {at + first_pts:.6f}s · '
-                   f'{len(rows)} {frame_description}</p>')
-        page = (template.replace('<!--SUMMARY-->', summary)
-                .replace('<!--NEAREST-->',
-                         f'<a href="#frame-{nearest_frame}">Jump to nearest frame</a>')
-                .replace('<!--CARDS-->', cards)
-                .replace('<!--MANIFEST-->', json.dumps(manifest))
-                .replace('<!--SEED-OVERLAY-->', json.dumps(overlay).replace('<', '\\u003c')))
-        (out / 'index.html').write_text(page)
+        _write_source_review_page(out, manifest, overlay)
         return manifest
     except BaseException:
         shutil.rmtree(out)
         raise
+
+
+def _write_source_review_page(out: Path, manifest: dict, overlay: dict | None = None) -> None:
+    """Render the native player against manifest-relative shared or local images."""
+    rows = manifest['frames']
+    nearest_frame = manifest['nearest_frame_idx']
+    at, first_pts = manifest['target_t'], manifest['source_pts_offset_s']
+    cards = ''.join(
+        f'<figure id="frame-{r["frame_idx"]}"><figcaption>'
+        f'{"Nearest frame · " if r["frame_idx"] == nearest_frame else ""}'
+        f'Frame {r["frame_idx"]} · source '
+        f'{r["source_pts_s"]:.6f}s · session {r["t"]:.6f}s · '
+        f'offset {r["offset_s"]:+.6f}s</figcaption>'
+        f'<a href="{r["image"]}"><img src="{r["image"]}" '
+        f'alt="Source frame {r["frame_idx"]}" loading="lazy"></a></figure>' for r in rows)
+    template = Path(__file__).with_name('source_review.html').read_text()
+    frame_description = ('selected frames' if manifest.get('included_frames') else 'consecutive frames')
+    summary = (f'<p>Session {at:.6f}s · source PTS {at + first_pts:.6f}s · '
+               f'{len(rows)} {frame_description}</p>')
+    page = (template.replace('<!--SUMMARY-->', summary)
+            .replace('<!--NEAREST-->',
+                     f'<a href="#frame-{nearest_frame}">Jump to nearest frame</a>')
+            .replace('<!--CARDS-->', cards)
+            .replace('<!--MANIFEST-->', json.dumps(manifest))
+            .replace('<!--SEED-OVERLAY-->', json.dumps(overlay).replace('<', '\\u003c')))
+    (out / 'index.html').write_text(page)
 
 
 def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path) -> dict:

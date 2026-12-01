@@ -108,7 +108,27 @@ review of the released prop entering the hand and staying there.
 ```bash
 uv run juggletrack balls propose practice.mp4 --profile green.json --ballistic-apex --out colors.jsonl
 uv run juggletrack reconcile-prefix practice.mp4 --detections primary/detections.jsonl --proposals colors.jsonl --out catches.json
+uv run juggletrack prefix-review practice.mp4 catches.json --out /tmp/private-prefix-review
 ```
+
+Open the gallery's `index.html` locally to inspect consecutive native source
+frames around each estimated contact, with the later issue frame identified
+separately. Adjust `--before`/`--after` when prop identity or post-contact
+retention needs more context; frame caps reject oversized windows without
+subsampling. Choose retained, unretained, uncertain, or leave unreviewed. Save
+decisions JSON in the gallery, then pass that file to `reconcile-prefix --review`
+with the same inputs. Load the file in the gallery to resume; mismatched or
+incomplete candidate sets are rejected. Frames and decisions are private local
+artifacts and should stay out of git. For a losslessly sampled video, add
+`--parent-video original.mp4 --sample-receipt sampled/frames.json` to inspect
+every native parent frame. The receipt's hashes, clocks, mapping and exact
+sampled pixels are verified first. Parent-only frames are marked and never
+claimed as detector support; decisions retain the sampled report's IDs. An
+optional fit-center marker identifies the proposed prop only within its
+observed fit span, with interpolation labeled explicitly. Raw PNGs stay
+unmodified and accessible. Overlapping candidate windows share one PNG per
+native source frame, exported in a single pass.
+
 
 To preserve the counts from a calibrated live session, include
 `--baseline-session live/live_session.json` from a persistent replay with
