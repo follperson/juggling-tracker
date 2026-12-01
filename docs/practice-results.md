@@ -1,10 +1,25 @@
 # Practice counter results through December 1, 2026
 
-This release improves offline flight recovery, adds source-frame review tools
-and exposes experimental live color and confirmation diagnostics. The current
-v3 detector weights remain unchanged. Results below are development diagnostics;
-private practice annotations were model-assisted and await human adjudication.
-They do not establish accuracy on new performers or independent sessions.
+The counter improved from **40/177 to 177/177 complete flights** on the long
+three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
+in the normal-speed indoor phone window at both 640 and 1,280 pixels. The
+December 1 regression replay found zero duplicate or unmatched reports on the
+complete cascade and zero extras in the indoor window. The cascade ledger
+also contains one opening partial flight, which the scorer excludes.
+[Cascade recovery and timing](cascade-apex-recovery.md)
+
+The half-rate test replayed the even and odd frames separately at their
+original timestamps. The previous approach displaced one genuine catch on
+each replay. The new offline review command kept every primary catch.
+After source review, the totals rose from 18 to 19 on even frames and from
+19 to 20 on odd frames. Without those reviews the automatic totals were 8
+and 9. The other tested phones gained zero catches from this change.
+[Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+These results use the v3 detector and development recordings. Private phone
+reviews were model-assisted and await independent human adjudication.
+[Integrated counter update](https://github.com/follperson/juggling-tracker/pull/58),
+[Source-reviewed recovery](https://github.com/follperson/juggling-tracker/pull/59)
 
 ## Offline defaults and opting out
 
@@ -21,14 +36,19 @@ runs. This adds video passes and can change counts. Use
 explicit `--recover-color-runs` to request that source-pixel work. Replaying
 saved detections alone therefore does not reproduce an analysis that used it.
 
-On the 22-recording Meschke development comparison, geometric complete-flight
-matches rose from 1,016/1,485 to 1,160/1,485 with ten existing duplicate or
-unmatched reports in both versions. An independent common-span calculation
-found the same 144 recoveries with a one-flight-smaller denominator. The long
-three-ball cascade improved from 40/177 to 177/177; its reported total includes
-one additional opening partial flight. Motion timing retained all 177 matches.
-These references come from labeled trajectories and are threshold-sensitive.
-See [counter recovery and timing](cascade-apex-recovery.md).
+Across 22 Meschke development recordings, geometric complete-flight matches
+rose from 1,016/1,485 to 1,160/1,485. Both versions produced ten duplicate
+or unmatched reports. An independent comparison over the shared recording span
+found the same 144 recoveries with one fewer reference flight. Detector choice
+mattered on the long cascade. The 1,280-pixel variant matched 109/177, and
+a different checkpoint matched 176/177. [Detector comparison](cascade-apex-recovery.md)
+
+Motion-based timing brought three reviewed cascade events closer to first
+contact. Their distances from the contact intervals fell from 249, 315 and
+260 ms to 44, 177 and 0 ms, respectively, while the count stayed at 177/177.
+On the ordinary-speed development panel the timing gain was smaller than one
+video frame. These measurements concern the timestamp assigned to a catch.
+The counter can issue the confirmation later. [First-contact timing](cascade-apex-recovery.md#first-contact-timing)
 
 Recovery has a compute cost: three interleaved saved-detection runs of the
 205-second long cascade had median counting times of .21 seconds before and
@@ -64,18 +84,25 @@ crossing may precede physical loss and actual confirmation by seconds.
 Use [source review](center-review.md) and the live confirmation ledger to
 separate estimated event time from when the counter issued it.
 
-A low-rate, opt-in `balls propose --ballistic-apex` probe can recover dim
-positions missed by the ordinary color witness. Carried props and camera
-motion can also pass it. It exports candidates for review and does not
-classify catches. Lower-rate samples recovered some additional receptions but
-also displaced genuine later catches; no low-rate live default was promoted.
+The opt-in `balls propose --ballistic-apex` command exports candidate ball
+positions around the top of a throw. Both camera motion and a carried prop can
+produce a plausible trajectory. The offline review command can use these
+positions to propose an earlier catch. [Review workflow](../README.md#review-a-missed-brightly-colored-ball)
 
 ## Reproducible public controls
 
-[Track identities](offline-track-ids.md), [within-flight continuity](tracking-continuity.md),
-[pattern review](pattern-recognition.md) and [profile merging](registered-profile-merge-study.md)
-report distinct quantities. Better center recall or fewer duplicate proposals
-does not imply better catch counts or correct identity through the hand.
+Tracking tools measure how long the detector follows a ball through one
+flight and where its assigned identity changes. A fitted path can still
+switch to a different prop near a hand. That matters for both the catch count
+and any warning that the ball is about to drop. [Within-flight continuity](tracking-continuity.md),
+[track identities](offline-track-ids.md), [merging color profiles](registered-profile-merge-study.md)
+
+On the 25-recording pattern recheck, six runs were classified as cascade-like,
+two showed alternating landings and 17 were undetermined. All five labeled
+three-ball cascades were in the cascade-like group. The six-ball fountain
+lacked enough evidence at release to name the pattern. Recognition on new
+performers and advance drop-warning accuracy remain unmeasured.
+[Pattern recognition results](pattern-recognition.md#current-production-recheck)
 
 [Seeded synthetic controls](synthetic-data.md) expose physical IDs, masks,
 occlusion, carried props, drops and continued juggling. Their truth supports
@@ -102,27 +129,55 @@ report records the estimate, the later frame when the two replays agreed, and
 the supporting frames. The detector uses future frames. These times measure
 recorded-video reconstruction.
 
-| Indoor replay | Primary catches | Earlier mixed replay | After source review | Matches in five-catch window | Extra reports in window |
+The two rows below sample the same indoor performance. “Whole replay” counts
+every report. The five-catch window has source labels for individual receptions.
+
+| Half-rate replay | Previous mixed detector, whole replay | Current automatic, whole replay | Current after source review, whole replay | Five-catch window, automatic → reviewed | Extras in reviewed window |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Even frames | 8 | 18 | 19 | 1/5 | 0 |
-| Odd frames | 9 | 19 | 20 | 3/5 | 0 |
+| Even frames | 18 | 8 | 19 | 0/5 → 1/5 | 0 |
+| Odd frames | 19 | 9 | 20 | 0/5 → 3/5 | 0 |
 
-On each phase, the eleven added fits match eleven receptions previously
-reviewed on the original source. The phases sample the same performance.
-On a different phone, the correction retained 13 and 14 primary catches at
-the two native detector sizes, and 12 and 11 on its two half-rate phases. A
-separate July recording retained all 23. The correction added zero on these
-transfer runs. Existing errors include slips credited on both phones.
-On the dim native 15 fps archive recording, the mixed replay emitted three
-ambiguous reports. The revised method added zero and still missed the marked
-green reception.
+All eight even-frame and all nine odd-frame primary confirmations kept their
+fitted flights, estimated times and issue frames. On each replay, eleven
+additional flights matched eleven previously reviewed retained receptions.
+The one-catch gain over the previous mixed detector came from keeping the
+genuine later catch it had displaced. The eleven additions in each row can
+overlap across rows because both sample the same recording.
 
-Two synthetic performances followed almost identical paths. In one the props
-were released and caught. In the other the props stayed in the hands. Both
-produced twelve candidates. A further control also proposed a slipped prop
-and its floor bounce. For this reason the automatic total uses the primary
-confirmations. A candidate enters the count only when its source review marks
-a retained reception. On films with a saved calibrated live baseline, the
-command checks the video, detector stream and native issue frames before
-adopting that ledger. If raw replay gives a different primary sequence, the
-saved baseline takes precedence and the command withholds the proposed prefix.
+### Original-speed checks and transfer
+
+With the saved calibrated live session supplied via `--baseline-session`,
+the command preserved all 30 indoor confirmations at 640 pixels and all 23
+at 1,280. At each size, five landed in the marked window and all five matched
+distinct reviewed receptions. Supplying 194 additional color positions mapped
+back to the original frames added zero confirmations. Replaying the primary
+detector alone missed all five at both sizes.
+
+| Other phone replay | Primary reports before and after | Matched retained receptions | Newly confirmed |
+| --- | ---: | ---: | ---: |
+| December, original rate, 640 pixels | 13 | 3/6 | 0 |
+| December, original rate, 1,280 pixels | 14 | 5/6 | 0 |
+| December, half rate, 640 pixels, even frames | 12 | 4/6 | 0 |
+| December, half rate, 640 pixels, odd frames | 11 | 3/6 | 0 |
+| July, original rate, 1,280 pixels | 23 | Whole recording partially labeled | 0 |
+
+The December 1,280-pixel and both half-rate replays still counted a known
+slip. The July replay also kept a known false catch. Two source-reviewed
+setup and held-prop windows yielded zero reports. Neither generated
+supplemental color positions. On a separate native 15 fps archive recording,
+the earlier mixed replay emitted three ambiguous reports. The new command
+added zero and still missed the marked green reception.
+
+### Why source review is required
+
+In a synthetic pair, the released props and the continuously held props
+followed nearly identical paths. Each sequence produced twelve candidates.
+A slipped prop also produced a candidate at 15 fps, and both the slip and
+the floor bounce produced candidates at 24 fps. Without source review, these
+controls contributed zero additional confirmed catches.
+
+A reviewer can mark a candidate retained after following the released prop
+into the receiving hand on the original frames. The decision is tied to the
+video, detector inputs and fitted trajectory. The command preserves a saved
+calibrated baseline when supplied and withholds candidates if raw replay
+produces a different primary sequence. [Implementation and regression tests](https://github.com/follperson/juggling-tracker/pull/59/files)
