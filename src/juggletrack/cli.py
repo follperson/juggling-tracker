@@ -814,6 +814,28 @@ def reconcile_prefix(
 
 
 @app.command()
+def prefix_review(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    report: Path = typer.Argument(..., exists=True, dir_okay=False,
+                                  help="JSON report from reconcile-prefix"),
+    out: Path = typer.Option(..., help="New private offline review directory"),
+    before: float = typer.Option(.8, min=0),
+    after: float = typer.Option(.7, min=0),
+    max_frames: int = typer.Option(120, min=1, help="Per-candidate cap; never subsample"),
+) -> None:
+    """Review original prefix context and save/load explicit candidate decisions."""
+    from juggletrack.data.prefix_gallery import export_prefix_review
+
+    try:
+        result = export_prefix_review(video, report, out, before=before, after=after,
+                                      max_frames=max_frames)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{len(result['candidates'])} prefix candidates -> {out / 'index.html'}. "
+               "Save decisions JSON for reconcile-prefix --review.")
+
+
+@app.command()
 def live_catch_review(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     ledger: Path = typer.Argument(..., exists=True, dir_okay=False,
