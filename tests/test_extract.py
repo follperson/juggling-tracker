@@ -313,6 +313,31 @@ def test_two_disjoint_witnessed_apexes_are_distinct_flights():
     ) is None
 
 
+def test_two_apex_recovery_on_outdoor_second_iteration_fits():
+    """The recovered A must not be erased by a later, distinct B apex.
+
+    Actual fitted inputs and accepted union from the 640 outdoor recording.
+    Both fragments have resolved vertical motion: the stationary guard alone
+    deliberately cannot reject their identity-confused union.
+    """
+    a = Arc(id=-1, t_start=2.038177777777778, t_end=2.454077777777778,
+            ay=1.5115847291900468, by=-0.6636407440856319, cy=0.5499081889496196,
+            bx=0.07850273649314055, cx=0.4396837867320802,
+            n_points=11, rmse=0.0005379524455767367)
+    b = Arc(id=-1, t_start=2.454077777777778, t_end=2.7452,
+            ay=1.6541056107498495, by=-0.4970308164466787, cy=0.4942023098506874,
+            bx=0.11867549538961275, cx=0.370483240974908,
+            n_points=19, rmse=0.009568994768641545)
+    union = Arc(id=-1, t_start=a.t_start, t_end=b.t_end,
+                ay=0.06892391698551406, by=-0.1310843323744981, cy=0.5173745294997874,
+                bx=-0.14095056224592914, cx=0.4762441825797314,
+                n_points=34, rmse=0.015537489826810018)
+    assert _flight_distorted_by_stationary_merge(union, a, b, 0.02) is None
+    assert _flight_distorted_by_two_apex_merge(union, a, b, 0.02) == a
+    cohort = [b.model_copy(update={"t_start": 3 + i}) for i in range(4)]
+    assert _gravity_prune([union] + cohort, merged_flights=[(union, a)]) == cohort + [a]
+
+
 def test_stationary_support_uses_own_noise_not_global_merge_tolerance():
     small_flight = Arc(id=-1, t_start=0, t_end=0.2, ay=1.3, by=-0.2, cy=0.5,
                        bx=0, cx=0.4, n_points=13, rmse=0.00001)

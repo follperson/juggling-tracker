@@ -442,8 +442,9 @@ def _flight_distorted_by_stationary_merge(union: Arc, a: Arc, b: Arc, resid_tol:
     A short or one-sided fit can change when genuine flight evidence arrives.
     Protect only a flight with a measured apex and substantial vertical travel,
     when the other fragment stays within the existing assignment error budget
-    on both axes and its vertical motion is unresolved against its own noise. This targets stationary contamination without applying a
-    trajectory preservation constraint to ordinary ballistic fragment merges.
+    on both axes and its vertical motion is unresolved against its own noise.
+    This targets stationary contamination without applying a trajectory
+    preservation constraint to ordinary ballistic fragment merges.
     """
     for flight, parked in ((a, b), (b, a)):
         if (flight.n_points >= 6 and flight.rmse < resid_tol
@@ -522,7 +523,8 @@ def _merge_pass(
     crossing rather than one continuous flight.
 
     ``merged_flights`` optionally records measured flights distorted by parked
-    fragments, for recovery only if the accepted union later fails gravity.
+    fragments or a distinct witnessed apex, for recovery only if the accepted
+    union later fails the actual cohort's gravity gate.
 
     Requires ``arr`` sorted by t (extract_arcs sorts it), so a union's rows
     come from two index ranges. A union whose closed-form fit misses either
@@ -641,8 +643,8 @@ def _gravity_prune(
     med = float(np.median([a.ay for a in arcs]))
     lo, hi = (1.0 - band) * med, (1.0 + band) * med
     kept = [a for a in arcs if lo <= a.ay <= hi]
-    # Restore only a plausible, witnessed flight that a damaging parked merge
-    # would otherwise erase. Keep the actual merged cohort's gravity band:
+    # Restore only a plausible, witnessed flight that a damaging merge would
+    # otherwise erase. Keep the actual merged cohort's gravity band:
     # adding a recovered fit must not shift the gate for unrelated arcs.
     for union, flight in merged_flights or []:
         if (union in arcs and union not in kept and lo <= flight.ay <= hi
