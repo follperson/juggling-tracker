@@ -246,6 +246,89 @@ def test_gravity_recovery_requires_rejected_union_and_admissible_parent():
                           merged_flights=[(accepted, parent)]) == [accepted] + cohort
 
 
+def test_small_cohort_prior_band_only_replaces_linked_damaged_union():
+    flight = Arc(id=-1, t_start=0, t_end=1, ay=1.5, by=-1, cy=.6,
+                 bx=.1, cx=.3, n_points=10, rmse=0)
+    union = flight.model_copy(update={'ay': .3})
+    unrelated = flight.model_copy(update={'ay': 3., 't_start': 2.})
+    restored = []
+    observed = []
+    assert _gravity_prune([union, unrelated], prior_band=(1., 2.),
+                          linked_flights=[(union, flight)], restored_flights=restored,
+                          observed_band=observed) == [unrelated, flight]
+    assert restored == [flight]
+    assert observed == []
+    # A current union survives without an admissible linked replacement,
+    # even when its curvature is outside the older cohort's band.
+    assert _gravity_prune([union, unrelated], prior_band=(1., 2.),
+                          linked_flights=[(union, unrelated)]) == [union, unrelated]
+    assert _gravity_prune([union], prior_band=(1., 2.),
+                          merged_flights=[(union, flight)]) == [union]
+    assert _gravity_prune([unrelated], prior_band=(1., 2.),
+                          linked_flights=[(union, flight)]) == [unrelated]
+
+
+def test_current_gravity_quorum_overrides_older_band():
+    flight = Arc(id=-1, t_start=0, t_end=1, ay=1.5, by=-1, cy=.6,
+                 bx=.1, cx=.3, n_points=10, rmse=0)
+    union = flight.model_copy(update={'ay': .3})
+    cohort = [flight.model_copy(update={'ay': 3., 't_start': 2. + i}) for i in range(4)]
+    observed = []
+    assert _gravity_prune([union] + cohort, merged_flights=[(union, flight)],
+                          prior_band=(1., 2.), linked_flights=[(union, flight)],
+                          observed_band=observed) == cohort
+    assert len(observed) == 1
+    assert observed[0] == pytest.approx((2.1, 3.9))
+
+
+@pytest.mark.parametrize('mode,stationary_restored,expected_ay', [
+    ('streaming', True, 1.5), ('streaming', False, .3),
+    ('whole-recording', True, .3), ('off', True, .3),
+])
+def test_extraction_prior_band_requires_stationary_restore_and_resets_each_window(
+    monkeypatch, mode, stationary_restored, expected_ay,
+):
+    flight = Arc(id=-1, t_start=0, t_end=1, ay=1.5, by=-1, cy=.6,
+                 bx=.1, cx=.3, n_points=10, rmse=0)
+    union = flight.model_copy(update={'ay': .3})
+    cohort = [flight.model_copy(update={'t_start': 2. + i}) for i in range(4)]
+    merge_calls = []
+    gravity_inputs = []
+    gravity = extract._gravity_prune
+
+    def merge(arr, arcs, resid_tol, **kwargs):
+        first_iteration = len(merge_calls) % 2 == 0
+        merge_calls.append(first_iteration)
+        if first_iteration:
+            if stationary_restored and kwargs['merged_flights'] is not None:
+                kwargs['merged_flights'].append((union, flight))
+                if kwargs['stationary_candidates'] is not None:
+                    kwargs['stationary_candidates'].append(flight)
+            return [union] + cohort
+        if kwargs['lineage'] and kwargs['merged_flights'] is not None:
+            kwargs['merged_flights'].append((union, flight))
+        return [union]
+
+    def observe(arcs, **kwargs):
+        gravity_inputs.append(kwargs['prior_band'])
+        return gravity(arcs, **kwargs)
+
+    monkeypatch.setattr(extract, '_em_assign_refit', lambda arr, arcs, tol, **kw: arcs)
+    monkeypatch.setattr(extract, '_merge_pass', merge)
+    monkeypatch.setattr(extract, '_prune', lambda arcs, *args: arcs)
+    monkeypatch.setattr(extract, '_stitch_splits', lambda dets, arcs, tol: arcs)
+    monkeypatch.setattr(extract, '_gravity_prune', observe)
+    for _ in range(2):
+        arcs = extract_arcs(simulate_cascade(n_throws=4).detections,
+                            recovery_mode=mode, em_iters=2)
+        assert [a.ay for a in arcs] == [expected_ay]
+    assert gravity_inputs[0] is gravity_inputs[2] is None
+    if mode == 'streaming' and stationary_restored:
+        assert gravity_inputs[1] == gravity_inputs[3] == pytest.approx((1.05, 1.95))
+    else:
+        assert gravity_inputs == [None] * 4
+
+
 def test_merge_still_joins_compatible_noisy_flight_fragments():
     ta = np.linspace(0, 0.3, 10)
     tb = np.linspace(0.4, 0.7, 10)

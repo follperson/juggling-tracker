@@ -174,6 +174,7 @@ def extract_arcs(
     # Streaming rescue is causal within this extraction: only descendants of
     # an actually restored stationary-corrupted fit may trigger two-apex repair.
     stationary_lineage: list[Arc] | None = [] if recovery_mode == "streaming" else None
+    prior_gravity_band: tuple[float, float] | None = None
     for _ in range(em_iters):
         arcs = _em_assign_refit(arr, arcs, resid_tol, lineage=stationary_lineage)
         merged_flights: list[tuple[Arc, Arc]] | None = [] if recovery_mode != "off" else None
@@ -190,7 +191,24 @@ def extract_arcs(
                 if _prune([flight], g_range, resid_tol, min_points, min_duration, max_abs_bx)
             ]
         restored: list[Arc] = []
-        arcs = _gravity_prune(arcs, merged_flights=merged_flights, restored_flights=restored)
+        observed_band: list[tuple[float, float]] = []
+        # Only two-apex candidates with stationary-recovery ancestry may use
+        # an earlier quorum. Ordinary stationary candidates still need their
+        # own current quorum, and unrelated small-cohort arcs are untouched.
+        linked_flights = [(union, flight) for union, flight in merged_flights or []
+                          if not any(flight is a for a in stationary_candidates or [])]
+        arcs = _gravity_prune(
+            arcs, merged_flights=merged_flights, restored_flights=restored,
+            observed_band=observed_band,
+            prior_band=prior_gravity_band if stationary_lineage is not None else None,
+            linked_flights=linked_flights if stationary_lineage is not None else None,
+        )
+        if (observed_band and stationary_lineage is not None
+                and (prior_gravity_band is not None or any(
+                any(candidate is kept for kept in restored)
+                for candidate in stationary_candidates or []
+                ))):
+            prior_gravity_band = observed_band[0]
         if stationary_lineage is not None:
             stationary_lineage[:] = [
                 arc for arc in stationary_lineage if any(arc is kept for kept in arcs)
@@ -708,14 +726,35 @@ def _gravity_prune(
     arcs: list[Arc], band: float = 0.3, *,
     merged_flights: list[tuple[Arc, Arc]] | None = None,
     restored_flights: list[Arc] | None = None,
+    observed_band: list[tuple[float, float]] | None = None,
+    prior_band: tuple[float, float] | None = None,
+    linked_flights: list[tuple[Arc, Arc]] | None = None,
 ) -> list[Arc]:
     """Self-consistency: all real arcs share one gravity, so curvature outliers
     (cross-ball chimeras fit ay far above the cohort) are spurious. Needs a
-    quorum of >=4 arcs so the median is trustworthy."""
+    quorum of >=4 arcs so the median is trustworthy. A streaming caller may
+    supply a prior cohort's band for linked two-apex replacements only; that
+    fallback never filters unrelated small-cohort arcs. Expose the actual
+    current band so extraction can retain it without recomputing the median.
+    """
     if len(arcs) < 4:
-        return arcs
+        kept = list(arcs)
+        if prior_band is None:
+            return arcs
+        lo, hi = prior_band
+        for union, flight in linked_flights or []:
+            if (any(union is a for a in arcs) and not lo <= union.ay <= hi
+                    and lo <= flight.ay <= hi):
+                kept = [a for a in kept if a is not union]
+                if flight not in kept:
+                    kept.append(flight)
+                    if restored_flights is not None:
+                        restored_flights.append(flight)
+        return kept
     med = float(np.median([a.ay for a in arcs]))
     lo, hi = (1.0 - band) * med, (1.0 + band) * med
+    if observed_band is not None:
+        observed_band.append((lo, hi))
     kept = [a for a in arcs if lo <= a.ay <= hi]
     # Restore only a plausible, witnessed flight that a damaging merge would
     # otherwise erase. Keep the actual merged cohort's gravity band:
