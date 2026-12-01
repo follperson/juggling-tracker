@@ -163,9 +163,10 @@ def _events_from_arcs(
 
 
 def analyze_detections(
-    dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True
+    dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True,
+    recover_merged_flights: bool = True,
 ) -> SessionResult:
-    """Count offline sessions, or extract a sliding window without whole-recording recovery."""
+    """Count a recording, or analyze a rolling window with causal fragment recovery."""
     cfg = config or AnalyzeConfig()
     if not dets:
         return SessionResult()
@@ -179,6 +180,11 @@ def analyze_detections(
         link_max_dt=cfg.link_max_dt, link_max_dist=cfg.link_max_dist,
         em_iters=cfg.em_iters,
         static_cell=cfg.static_cell, static_max_span_s=cfg.static_max_span_s,
+        # Full recordings retain the validated offline recovery. Rolling
+        # windows restrict two-apex repair to a previously restored stationary
+        # parent; calibration/enrollment explicitly excludes all recovery.
+        recovery_mode=("off" if not recover_merged_flights else
+                       "whole-recording" if whole_recording else "streaming"),
     )
     arcs = dedup_parallel_arcs(
         arcs, overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,

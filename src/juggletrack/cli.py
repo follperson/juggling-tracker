@@ -1648,6 +1648,26 @@ def catch_difference_review(
     typer.echo(f"{report['candidate_count']} additional catches for review -> {out}")
 
 
+@balls.command("review-fitted-receptions")
+def review_fitted_events(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    analysis: Path = typer.Option(..., exists=True, file_okay=False,
+                                  help="Saved source-bound analyze output directory"),
+    out: Path = typer.Option(..., help="Write uncounted observed flights for explicit source review"),
+) -> None:
+    """Queue uncounted fits for catch-review-page; automatic counts stay unchanged."""
+    from juggletrack.eval.fitted_receptions import review_fitted_receptions
+
+    try:
+        _check_report_output(out, [video, analysis / "analysis.json", analysis / "detections.jsonl"])
+        report = review_fitted_receptions(video, analysis)
+        with _atomic_report(out) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{report['candidate_count']} uncounted flights for source review -> {out}")
+
+
 @balls.command("review-receptions")
 def review_template_events(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),

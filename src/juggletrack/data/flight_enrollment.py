@@ -45,7 +45,7 @@ def sample_flight_appearance(image, detection):
 
 def flight_enrollment_seeds(detections):
     """Choose exactly the same observed prefix paths and source boxes in all routes."""
-    session = analyze_detections(detections)
+    session = analyze_detections(detections, recover_merged_flights=False)
     arcs = [a for a in session.arcs if _strong_support_arc(a)]
     seeds = defaultdict(list)
     for arc in arcs:

@@ -24,6 +24,7 @@ and 9. The other tested phones gained zero catches from this change.
 | Contact timestamps | On three reviewed cascade catches, errors fell from 249, 315 and 260 ms to 44, 177 and 0 ms. | These are distances to the first-contact interval. The gain on the ordinary-speed development panel was smaller than one frame. |
 | Half-rate catch review | Source review retained the genuine catch displaced on each replay. The gallery now shows 137 original frames omitted from the even sample and 123 from the odd sample. | Both samples use the same performance. Other phones gained zero catches, and the December and July recordings retained known false catches. |
 | Dark-prop localization | On one indoor flight, the v3 detector missed all eight marked positions at both sizes. A new offline motion method returned a candidate near the ball on all eight frames. On a second phone clip it covered 21/23 airborne marks. | This provides positions to inspect. The method also selected hair, clothing and moving held props. Neither detector size reported the marked reception on either clip. |
+| Fragment merging | The 640-pixel extractor now follows the missed outdoor ball on 11/11 marked frames. Live replay counts it automatically (8 → 9); full-video analysis credits it after source review (4 → 5). A different phone gained four automatic catches, all four visibly retained. | The original-speed indoor window remains 5/5 at both sizes and the complete cascade remains 177/177, with zero extras in those scored intervals. [Fragment merge evaluation](#recovering-a-flight-lost-in-a-fragment-merge) |
 | Pattern recognition | On 35 recordings, twelve-second windows identified cascade-like passages in two runs whose whole-run pattern was undetermined. | Of 252 occupied windows, 45 were cascade-like, three showed alternating landings and 204 were undetermined. Advance drop-warning accuracy remains unmeasured. |
 
 The phone annotations are model-assisted and await independent human review.
@@ -287,7 +288,7 @@ mark per frame, including during the overlap between the two flights.
 | v3 at 1,280 | 7/11 | 5/12 | 0/3 | 41 | 29 |
 | Temporal regions | 9/11 | 12/12 | 1/3 | 622 | 600 |
 
-Neither v3 run reported a catch in the two-second review window. At 640,
+Before the fragment merge fix, neither v3 run reported a catch in the two-second review window. At 640,
 all eleven observations on the first flight survived initial filtering. The
 fitter built an accurate ten-point arc, then merged it with a later
 near-stationary group of points. The merge reduced its estimated vertical
@@ -324,3 +325,65 @@ eleven on the second. A different tracker that checked its motion in both
 directions followed stationary foliage through all eleven labeled positions
 of a missed flight. These trials gave no basis for adding a catch from a
 tracked patch alone.
+
+## Recovering a flight lost in a fragment merge
+
+In the first outdoor flight above, the 640-pixel detector saw the same prop
+rise and descend. Its ten-point fit was accurate until the extractor joined it
+to a later, nearly stationary fragment. The joined path had too little vertical
+acceleration to survive the gravity check. Simply rejecting more merges made
+a known December slip count as a catch. In the original frames, that ball
+passed below the hand and fell to the grass.
+
+The extractor now keeps a supported constituent when a joined fit distorts
+its observed trajectory and then fails the recording's gravity check. It
+also recognizes two successive, separately witnessed apexes. Each restored
+flight must pass the original fit-quality and gravity limits. The outdoor
+fit now follows all eleven marked positions through the final free frame,
+with a median error of 2.55 native pixels.
+
+| Recording or panel | Before | After |
+| --- | --- | --- |
+| Target outdoor recording, 640 pixels | 4 automatic catches, marked reception missed | Same 4 automatic catches with identical times and fits. Reviewing the marked reception brings the total to 5. |
+| Separate July phone, 640 pixels | 7 automatic | 11 automatic. Source review confirmed all four additions and all seven original fits were preserved. A previously counted slip remains. |
+| Normal-speed indoor phone with color recovery | 5/5 in the labeled window at each size | 5/5, zero extras at both sizes. The complete analysis is identical at 640 and 1,280. |
+| Long cascade, 640 pixels | 177/177 complete flights | 177/177, zero duplicates or unmatched reports. One opening partial flight is excluded. |
+
+The marked outdoor reception still sits below the counter's estimated hand
+height. Neither detector size followed the ball reliably after contact.
+The review command places the fitted flight alongside the original frames.
+The last free frame was 59, the first visibly retained frame was 60, and
+the ball stayed in the hand through frames 61–63. Accepting only that
+reception yields four automatic catches plus one reviewed catch. Reopening
+the saved decision preserves the total. [Reviewing an uncounted fitted flight](center-review.md#review-a-suggested-catch-and-save-its-contact-interval)
+
+Across 57 replay inputs, the other 55 produced identical complete results.
+The panel includes phone recordings, alternate detector inputs and controls.
+On the 22 recordings with track-derived flight references, the scores for
+each recording matched the baseline. These are development recordings with
+model-assisted review of the phone contacts.
+
+A separate replay of 113 saved detector streams found zero changes in run,
+catch or drop totals. Four streams changed fitted geometry or timing. Two
+were versions of the target outdoor clip. The other two were webcam recordings
+where all six and all five previously counted fits survived, respectively.
+
+In live file replay the whole-recording rule initially exchanged one real
+outdoor reception for another, leaving the total at eight. Retaining both
+fitted throws across all windows recovered the missing ball but displaced
+two genuine receptions on the July transfer recording. The released live
+rule follows the specific flight that survived the bad stationary-fragment
+merge. If a later fit tries to combine it with a separately witnessed throw,
+both constituents must pass the fit and gravity checks.
+
+On the target, live replay went from **8 to 9 automatic catches** at 640.
+All eight original counted trajectories remained, including the reception
+immediately following the recovered ball. The new report estimated contact
+at 2.413 seconds. Source review placed it between 2.454 and 2.496 seconds.
+The counter issued the report at 8.318 seconds, about 5.8 seconds after
+contact. The issue frames for the existing catches stayed the same and their
+estimated times moved by at most 25 ms. Both the default time-based matcher
+and the opt-in persistent matcher gave this result. On the six other tested
+live replays, each matcher preserved its complete baseline confirmation
+ledger. The whole-recording analysis continues to use its separate receiving
+height and supports the fifth outdoor catch through explicit source review.

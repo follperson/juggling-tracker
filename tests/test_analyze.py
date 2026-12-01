@@ -11,6 +11,23 @@ from juggletrack.sim import CascadeParams, simulate_cascade
 from juggletrack.types import Detection, SessionResult
 
 
+@pytest.mark.parametrize(("whole_recording", "enabled", "expected"), [
+    (True, True, "whole-recording"), (True, False, "off"),
+    (False, True, "streaming"), (False, False, "off"),
+])
+def test_fragment_recovery_mode_preserves_enrollment_exclusion(monkeypatch, whole_recording, enabled, expected):
+    observed = []
+
+    def extract(detections, *, recovery_mode, **kwargs):
+        observed.append(recovery_mode)
+        return []
+
+    monkeypatch.setattr("juggletrack.analyze.extract_arcs", extract)
+    detections = simulate_cascade(n_throws=3).detections
+    analyze_detections(detections, whole_recording=whole_recording, recover_merged_flights=enabled)
+    assert observed == [expected]
+
+
 def test_end_to_end_clean_run():
     r = simulate_cascade(n_throws=12, fps=30.0, noise=0.003, dropout=0.1, seed=1)
     sr = analyze_detections(r.detections)

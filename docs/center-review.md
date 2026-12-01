@@ -409,6 +409,29 @@ stay in the two input analyses.
 
 ### Review a suggested catch and save its contact interval
 
+When a saved fit follows an observed ascent and descent but has no automatic
+catch, queue it directly for source review:
+
+```sh
+juggletrack balls review-fitted-receptions "$VIDEO" --analysis review/640 \
+  --out review/uncounted-flights.json
+juggletrack catch-review-page "$VIDEO" review/uncounted-flights.json \
+  --primary-analysis review/640/analysis.json --out review/uncounted-page
+```
+
+This requires the original source-bound detector stream and at least three
+distinct observations on each side of a witnessed apex, with 2% of the shorter
+image dimension of vertical excursion per side. It preserves fitted coefficients
+and all automatic counts. Conflicting uncounted fits are excluded together:
+separate fitted IDs do not establish separate physical receptions. This
+conservative check can also exclude real tightly spaced catches.
+The review anchor is the last observed flight time,
+not an estimated catch. Follow the same incoming ball into visible hand retention
+before accepting it; a good ballistic fit alone can also end at a miss.
+Other candidates remain pending until separately reviewed. Reloading the saved
+decisions replaces their state against the same input hashes and baseline count;
+it does not add accepted decisions a second time.
+
 `catch-review-page` opens the gap between a proposed landing time and what
 actually happened in the recording. Supply the original video, a report from
 `review-catch-differences`, `balls review-receptions` or `inspect-profile-flights`,

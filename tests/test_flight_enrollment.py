@@ -35,7 +35,7 @@ def source(tmp_path, monkeypatch):
             yield from frames
     monkeypatch.setattr(module, "VideoReader", Reader)
     monkeypatch.setattr(module, "_source_frame_pts", lambda path: [2+i/10 for i in range(13)])
-    monkeypatch.setattr(module, "analyze_detections", lambda ds: SessionResult(arcs=[arc]))
+    monkeypatch.setattr(module, "analyze_detections", lambda ds, **kwargs: SessionResult(arcs=[arc]))
     return video, detections, frames
 
 
@@ -84,7 +84,7 @@ def test_bad_clock_and_overwrite_fail_before_output(source, tmp_path):
 @pytest.mark.parametrize("split_hues", [False, True])
 def test_empty_support_abstains_and_invalid_cutoff_fails(source, tmp_path, monkeypatch, split_hues):
     video, detections, _ = source
-    monkeypatch.setattr(module, "analyze_detections", lambda ds: SessionResult())
+    monkeypatch.setattr(module, "analyze_detections", lambda ds, **kwargs: SessionResult())
     result = module.enroll_flights(video, detections, tmp_path/"empty", before=1., split_hues=split_hues)
     assert result["abstained"] and not result["profiles"]
     for value in (0., -1., float("nan"), True):

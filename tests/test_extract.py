@@ -5,10 +5,15 @@ from juggletrack.arcs import extract
 from juggletrack.arcs.extract import (
     _EM_TIME_MARGIN,
     _em_assign_refit,
+    _gravity_prune,
     _link_fragments,
     _merge_pass,
+    _merge_preserves_arc,
     _Moments,
     _split_ballistic,
+    _vertical_motion_unresolved,
+    _flight_distorted_by_stationary_merge,
+    _flights_distorted_by_two_apex_merge,
     dedup_parallel_arcs,
     extract_arcs,
     filter_static_detections,
@@ -192,6 +197,235 @@ def test_merge_does_not_fuse_crossing_balls():
     assert not any(a.t_start < 0.4 and a.t_end > 0.53 for a in arcs), (
         "a single arc spans both fragments -- opposite-direction balls were fused"
     )
+
+
+def test_merge_preserves_flight_next_to_stationary_fragment():
+    """A dense near-stationary fragment must not flatten a measured flight.
+
+    Simplified geometry from the outdoor 640 failure: the aggregate union
+    meets both residual gates but shifts the flight's endpoints by >.02 and
+    lowers curvature enough to be removed by cohort gravity pruning.
+    """
+    ta = np.linspace(0, 0.375, 10)
+    tb = np.linspace(0.458, 0.666, 13)
+    flight = np.column_stack((
+        ta, 0.44 + 0.079 * ta, 1.5 * ta**2 - 0.66 * ta + 0.55, np.ones(len(ta)),
+    ))
+    stationary = np.column_stack((
+        tb, np.full(len(tb), 0.381), np.full(len(tb), 0.504), np.ones(len(tb)),
+    ))
+    arr = np.concatenate((flight, stationary))
+    arcs = [fit_arc(flight), fit_arc(stationary)]
+    union = fit_arc(arr)
+    assert union.rmse < 0.02
+    assert np.sqrt(np.mean(x_residuals(union, arr)**2)) < 0.04
+    assert union.ay < 0.3 * arcs[0].ay
+    recoveries = []
+    merged = _merge_pass(arr, arcs, 0.02, merged_flights=recoveries)
+    assert merged == _ref_merge_pass(arr, arcs, 0.02)
+    assert len(merged) == 1
+    assert recoveries == [(union, arcs[0])]
+    cohort = [arcs[0].model_copy(update={"t_start": 2 + i}) for i in range(4)]
+    assert _gravity_prune(merged + cohort) == cohort
+    assert _gravity_prune(merged + cohort, merged_flights=recoveries) == cohort + [arcs[0]]
+
+
+def test_gravity_recovery_requires_rejected_union_and_admissible_parent():
+    parent = Arc(id=-1, t_start=0, t_end=1, ay=1.5, by=-1, cy=0.6,
+                 bx=0.1, cx=0.3, n_points=10, rmse=0)
+    union = parent.model_copy(update={"ay": 0.3})
+    cohort = [parent.model_copy(update={"t_start": 2 + i}) for i in range(4)]
+    recovery = [(union, parent)]
+    assert _gravity_prune([union], merged_flights=recovery) == [union]  # no quorum
+    assert _gravity_prune(cohort, merged_flights=recovery) == cohort  # no union
+    inadmissible = parent.model_copy(update={"ay": 3})
+    assert _gravity_prune([union] + cohort,
+                          merged_flights=[(union, inadmissible)]) == cohort
+    accepted = parent.model_copy(update={"ay": 1.4})
+    assert _gravity_prune([accepted] + cohort,
+                          merged_flights=[(accepted, parent)]) == [accepted] + cohort
+
+
+def test_merge_still_joins_compatible_noisy_flight_fragments():
+    ta = np.linspace(0, 0.3, 10)
+    tb = np.linspace(0.4, 0.7, 10)
+
+    def points(t, noise):
+        return np.column_stack((
+            t, 0.3 + 0.1 * t + noise, 1.5 * (t - 0.35)**2 + 0.4 + noise,
+            np.ones(len(t)),
+        ))
+
+    first = points(ta, 0.001 * np.sin(np.arange(len(ta))))
+    second = points(tb, 0.001 * np.cos(np.arange(len(tb))))
+    arr = np.concatenate((first, second))
+    arcs = [fit_arc(first), fit_arc(second)]
+    merged = _merge_pass(arr, arcs, 0.02)
+    assert len(merged) == 1
+    assert merged[0] == fit_arc(arr)
+
+
+@pytest.mark.parametrize("change", [
+    {"n_points": 5},
+    {"rmse": 0.021},
+    {"by": -3.0},  # apex outside the observed support
+    {"ay": 0.1, "by": -0.1},  # insufficient measured vertical travel
+])
+def test_stationary_guard_does_not_protect_unwitnessed_or_noisy_fit(change):
+    flight = Arc(id=-1, t_start=0, t_end=1, ay=1, by=-1, cy=0.6,
+                 bx=0.1, cx=0.3, n_points=10, rmse=0)
+    parked = flight.model_copy(update={"ay": 0, "by": 0, "bx": 0, "cy": 0.4})
+    shifted = flight.model_copy(update={"cy": 0.65})
+    assert _flight_distorted_by_stationary_merge(shifted, flight, parked, 0.02)
+    assert not _flight_distorted_by_stationary_merge(
+        shifted, flight.model_copy(update=change), parked, 0.02,
+    )
+
+
+@pytest.mark.parametrize("change", [{"bx": 0.1}, {"by": 0.1}])
+def test_stationary_guard_does_not_constrain_travelling_fragment(change):
+    flight = Arc(id=-1, t_start=0, t_end=1, ay=1, by=-1, cy=0.6,
+                 bx=0.1, cx=0.3, n_points=10, rmse=0)
+    parked = flight.model_copy(update={"ay": 0, "by": 0, "bx": 0, "cy": 0.4})
+    shifted = flight.model_copy(update={"cy": 0.65})
+    assert not _flight_distorted_by_stationary_merge(
+        shifted, flight, parked.model_copy(update=change), 0.02,
+    )
+
+
+def test_two_disjoint_witnessed_apexes_are_distinct_flights():
+    ta = np.linspace(0, 0.4, 10)
+    tb = np.linspace(0.4, 0.8, 10)
+
+    def points(t, apex):
+        return np.column_stack((t, 0.4 + 0.01*t, (t-apex)**2 + 0.5, np.ones(len(t))))
+
+    first, second = points(ta, 0.2), points(tb, 0.6)
+    a, b = fit_arc(first), fit_arc(second)
+    union = fit_arc(np.concatenate((first, second)))
+    assert union.rmse < 0.02
+    assert _flights_distorted_by_two_apex_merge(union, a, b, 0.02) == [a, b]
+    assert _flights_distorted_by_two_apex_merge(
+        union, a, b.model_copy(update={"t_start": 0.3}), 0.02,
+    ) == []
+    assert _flights_distorted_by_two_apex_merge(
+        union, a, b.model_copy(update={"by": 0.1}), 0.02,
+    ) == []
+
+
+def test_two_apex_recovery_on_outdoor_second_iteration_fits():
+    """The recovered A must not be erased by a later, distinct B apex.
+
+    Actual fitted inputs and accepted union from the 640 outdoor recording.
+    Both fragments have resolved vertical motion: the stationary guard alone
+    deliberately cannot reject their identity-confused union.
+    """
+    a = Arc(id=-1, t_start=2.038177777777778, t_end=2.454077777777778,
+            ay=1.5115847291900468, by=-0.6636407440856319, cy=0.5499081889496196,
+            bx=0.07850273649314055, cx=0.4396837867320802,
+            n_points=11, rmse=0.0005379524455767367)
+    b = Arc(id=-1, t_start=2.454077777777778, t_end=2.7452,
+            ay=1.6541056107498495, by=-0.4970308164466787, cy=0.4942023098506874,
+            bx=0.11867549538961275, cx=0.370483240974908,
+            n_points=19, rmse=0.009568994768641545)
+    union = Arc(id=-1, t_start=a.t_start, t_end=b.t_end,
+                ay=0.06892391698551406, by=-0.1310843323744981, cy=0.5173745294997874,
+                bx=-0.14095056224592914, cx=0.4762441825797314,
+                n_points=34, rmse=0.015537489826810018)
+    assert _flight_distorted_by_stationary_merge(union, a, b, 0.02) is None
+    assert _flights_distorted_by_two_apex_merge(union, a, b, 0.02) == [a, b]
+    assert _flights_distorted_by_two_apex_merge(union, b, a, 0.02) == [a, b]
+    cohort = [b.model_copy(update={"t_start": 3 + i}) for i in range(4)]
+    assert _gravity_prune(
+        [union] + cohort, merged_flights=[(union, a), (union, b)],
+    ) == cohort + [a, b]
+
+
+def test_two_apex_rescue_requires_prior_stationary_recovery_ancestry():
+    ta, tb = np.linspace(0, 0.4, 10), np.linspace(0.4, 0.8, 10)
+
+    def points(t, apex):
+        return np.column_stack((t, 0.4 + 0.01*t, (t-apex)**2 + 0.5, np.ones(len(t))))
+
+    first, second = points(ta, 0.2), points(tb, 0.6)
+    a, b = fit_arc(first), fit_arc(second)
+    arr = np.concatenate((first, second))
+    candidates = []
+    union = _merge_pass(arr, [a, b], 0.02, merged_flights=candidates, recovery_mode="streaming")
+    assert len(union) == 1
+    assert candidates == []  # an unrelated two-apex pair changes nothing
+    lineage = [a]
+    assert _merge_pass(arr, [a, b], 0.02, merged_flights=candidates,
+                       lineage=lineage, recovery_mode="streaming") == union
+    assert candidates == [(union[0], a), (union[0], b)]
+    assert any(arc is a for arc in lineage)
+    assert not any(arc is b for arc in lineage)
+
+
+def test_stationary_recovery_ancestry_follows_em_refit():
+    t = np.linspace(0, 0.4, 10)
+    arr = np.column_stack((t, 0.4 + 0.01*t, (t-0.2)**2 + 0.5, np.ones(len(t))))
+    arc = fit_arc(arr)
+    lineage = [arc]
+    fitted = _em_assign_refit(arr, [arc], 0.02, lineage=lineage)
+    assert len(fitted) == len(lineage) == 1
+    assert lineage[0] is fitted[0]
+    assert lineage[0] is not arc
+    empty = arr.copy()
+    empty[:, 2] += 0.5
+    assert _em_assign_refit(empty, fitted, 0.02, lineage=lineage) == []
+    assert lineage == []
+
+
+@pytest.mark.parametrize("mode", ["whole-recording", "streaming", "off"])
+def test_recovery_mode_uses_one_gravity_pass_per_iteration(monkeypatch, mode):
+    original = extract._gravity_prune
+    passes = []
+
+    def gravity(arcs, **kwargs):
+        passes.append(len(arcs))
+        return original(arcs, **kwargs)
+
+    monkeypatch.setattr(extract, "_gravity_prune", gravity)
+    dets = simulate_cascade(n_throws=4).detections
+    extract_arcs(dets, recovery_mode=mode, em_iters=3)
+    assert len(passes) == 3
+
+
+def test_streaming_recovery_ancestry_is_local_to_one_window(monkeypatch):
+    original = extract._em_assign_refit
+    seen = []
+
+    def refit(arr, arcs, resid_tol, *, lineage):
+        seen.append(lineage)
+        return original(arr, arcs, resid_tol, lineage=lineage)
+
+    monkeypatch.setattr(extract, "_em_assign_refit", refit)
+    dets = simulate_cascade(n_throws=4).detections
+    for _ in range(2):
+        extract_arcs(dets, recovery_mode="streaming", em_iters=3)
+    assert all(x is seen[0] for x in seen[:3])
+    assert all(x is seen[3] for x in seen[3:])
+    assert seen[0] is not seen[3]
+
+
+def test_stationary_support_uses_own_noise_not_global_merge_tolerance():
+    small_flight = Arc(id=-1, t_start=0, t_end=0.2, ay=1.3, by=-0.2, cy=0.5,
+                       bx=0, cx=0.4, n_points=13, rmse=0.00001)
+    assert not _vertical_motion_unresolved(small_flight)
+    assert _vertical_motion_unresolved(small_flight.model_copy(update={"rmse": 0.01}))
+    constant = small_flight.model_copy(update={"ay": 0, "by": 0, "rmse": 0})
+    assert _vertical_motion_unresolved(constant)
+
+
+def test_merge_trajectory_guard_checks_interior_extremum():
+    arc = Arc(id=-1, t_start=5, t_end=6, ay=1, by=-1, cy=0.6,
+              bx=0.1, cx=0.3, n_points=10, rmse=0)
+    union = arc.model_copy(update={"ay": 0.9, "by": -0.9})
+    assert union.y_at(5) == pytest.approx(arc.y_at(5))
+    assert union.y_at(6) == pytest.approx(arc.y_at(6))
+    assert not _merge_preserves_arc(union, arc, 0.02)
+    assert _merge_preserves_arc(union, arc, 0.026)
 
 
 def test_dense_same_timestamp_clusters_do_not_crash():
