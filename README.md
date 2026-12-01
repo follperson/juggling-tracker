@@ -59,6 +59,20 @@ estimated crossing time from the frame and source time when the counter changes,
 and marks confirmations added only at finalization. See
 [drop confirmation timing](docs/center-review.md#record-live-drop-confirmation-times).
 
+To measure catch confirmation delay on a recorded source, run
+`uv run juggletrack live path/to/video.mp4 --detections path/to/detections.jsonl --no-display --catch-events --out /tmp/catch-timing`.
+In `live_session.json`, `catch_events.confirmation_timing` lists each catch's
+signed source delay and reports the minimum, median and maximum for feed
+confirmations whose native source and engine clocks agree. Delays start at the
+fitted catch estimate, which requires source review before treating it as
+physical contact. Finalization, unavailable native clocks and clock mismatches
+are excluded with explicit reasons. These are source-time delays, not processing
+or display latency; no footage is copied into this report.
+Open the slowest eligible confirmation with
+`uv run juggletrack live-catch-review path/to/video.mp4 /tmp/catch-timing/live_session.json --catch-index N --around issue --out /tmp/slow-catch-review`,
+using `max_delay_catch_index` for `N`. Indices follow one-based confirmation
+order, including finalization entries; equal maximum delays select the first.
+
 Analyze a recorded video (writes `analysis.json` + debug overlay):
 
 ```bash

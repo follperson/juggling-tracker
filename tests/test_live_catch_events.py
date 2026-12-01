@@ -39,6 +39,9 @@ def test_cli_records_exact_fit_and_confirmation_frame(tmp_path):
     assert report['detections_sha256'] == sha256_file(detections)
     assert report['detector_source_binding'] == 'unbound'
     entries = report['confirmations']
+    timing = report['confirmation_timing']
+    assert timing['measured_feed_count'] == sum(e['phase'] == 'feed' for e in entries)
+    assert timing['excluded_count'] == sum(e['phase'] == 'finalize' for e in entries)
     assert len(entries) == plain['catches_total'] > 0
     assert {e['phase'] for e in entries} == {'feed', 'finalize'}
     for row in entries:
@@ -47,6 +50,7 @@ def test_cli_records_exact_fit_and_confirmation_frame(tmp_path):
         assert row['clock_mode'] == 'file_pts'
         assert row['frame_idx'] / 30 == pytest.approx(row['state_t'], abs=1e-6)
         assert row['source_pts_s'] == pytest.approx(row['state_t'])
+        assert row['source_session_t'] == pytest.approx(row['state_t'])
 
 
 @pytest.mark.parametrize('flags', [['--catch-events'], [], ['--catch-matching', 'persistent']])
@@ -92,6 +96,7 @@ def test_nonzero_native_vfr_epoch_survives_live_ledger_and_gallery(tmp_path):
         assert row['source_pts_mode'] == 'ffprobe_native_frame_pts'
         assert row['source_pts_s'] == pytest.approx(pts[row['frame_idx']])
         assert row['state_t'] == pytest.approx(pts[row['frame_idx']] - pts[0])
+        assert row['source_session_t'] == pytest.approx(pts[row['frame_idx']] - pts[0])
     for phase in ('feed', 'finalize'):
         index = next(i + 1 for i, r in enumerate(rows) if r['phase'] == phase)
         result = CliRunner().invoke(app, ['live-catch-review', str(video),

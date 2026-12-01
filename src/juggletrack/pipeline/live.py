@@ -169,6 +169,7 @@ def run_live(
                 **({"evidence_source": catch_source} if color is not None or learner is not None else {}),
                 frame_idx=last_frame_idx, state_t=last_feed_t, phase=phase, clock_mode=clock_mode,
                 source_pts_s=source_pts,
+                source_session_t=(source_pts - native_pts[0] if source_pts is not None else None),
                 source_pts_mode=('ffprobe_native_frame_pts' if source_pts is not None
                                  else 'unavailable_unverified'),
                 backend_pts_s=(last_feed_t + first_msec / 1000.0)

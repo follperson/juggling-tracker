@@ -1341,8 +1341,11 @@ def live(
                 if catch_matching != CatchMatching.time:
                     report["catch_matching"] = catch_matching.value
                 if catch_events:
+                    from juggletrack.pipeline.catch_timing import summarize_catch_timing
+
                     report["catch_events"] = dict(schema_version=1, source=src,
-                        config=config.model_dump(), confirmations=confirmations, **provenance)
+                        config=config.model_dump(), confirmations=confirmations,
+                        confirmation_timing=summarize_catch_timing(confirmations), **provenance)
                     if learn_colors_for is not None:
                         report["catch_events"]["color_enrollment"] = enrollment
                     if profiles:
