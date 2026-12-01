@@ -16,6 +16,13 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+The latest change lets a reviewer follow a proposed catch on the original
+phone video, including the frames omitted in a half-rate replay. Restoring
+the saved reviews in the gallery reproduced the same catch decisions. A
+separate test found that pixels next to an airborne ball often looked like
+a grip, so the counter still requires review before adding these catches.
+[Original-frame review and grip test](#reviewing-the-frames-that-sampling-omitted)
+
 These results use the v3 detector and development recordings. Private phone
 reviews were model-assisted and await independent human adjudication.
 [Integrated counter update](https://github.com/follperson/juggling-tracker/pull/58),
@@ -181,3 +188,38 @@ into the receiving hand on the original frames. The decision is tied to the
 video, detector inputs and fitted trajectory. The command preserves a saved
 calibrated baseline when supplied and withholds candidates if raw replay
 produces a different primary sequence. [Implementation and regression tests](https://github.com/follperson/juggling-tracker/pull/59/files)
+
+### Reviewing the frames that sampling omitted
+
+The new offline `prefix-review` gallery shows consecutive original frames
+around estimated contact and identifies the later frame when the counter
+issued the proposal. On the indoor recording, each half-rate sample kept
+453 of 906 frames. The odd sample started 33.28 ms after the original.
+The exporter verified every sampled frame against the original pixels and
+timestamps before displaying the missing context. A reviewer can toggle a
+fitted-position overlay. On an omitted frame that position is interpolation.
+[Gallery command and review workflow](../README.md#review-a-missed-brightly-colored-ball)
+
+| Indoor replay | Candidates | Distinct original frames shown | Of these, omitted from the detector input | Automatic catches | Catches with prior reviews restored |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Even frames | 11 | 275 | 137 | 8 | 19 |
+| Odd frames | 11 | 247 | 123 | 9 | 20 |
+
+Each gallery shares frames across overlapping candidate windows. Every exported
+image matched the corresponding original frame pixel for pixel. In a browser
+round trip, changing one retained decision to uncertain reduced the reviewed
+totals to 18 and 19. Loading a decision file from the other sampling phase
+was rejected. These checks reused the existing model-assisted decisions.
+Independent adjudication and whole-video precision remain open.
+
+### Can nearby pixels tell whether a ball is held?
+
+A three-frame rule looked for foreground touching the edge of a ball. In two
+synthetic sequences with identical ball paths, the rule called 18 of 156 held
+windows free and 69 of 156 airborne windows attached. On ten previously marked
+airborne paths in the indoor phone video, it called 67 of 107 windows free,
+16 attached and 24 uncertain. At least one false attachment occurred on five
+of the ten flights. Moving the marked center by 12 native pixels in each of
+four directions changed the outcome for 65 of 107 windows in at least one
+direction. These overlapping windows came from one recording and used
+model-assisted center marks. The cue remains experimental.
