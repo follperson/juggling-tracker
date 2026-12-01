@@ -10,6 +10,7 @@ import shutil
 from pathlib import Path
 
 from juggletrack.data.native_frames import export_native_frames
+from juggletrack.data.prefix_contact import validate_prefix_contact
 from juggletrack.data.review import _source_frame_pts, _write_source_review_page
 from juggletrack.pipeline.prefix_review import PrefixReview, _digest
 from juggletrack.pipeline.source_binding import sha256_file
@@ -92,13 +93,10 @@ def export_prefix_review(video: Path, report: Path, out: Path, *, before: float 
                 or type(frame) is not int or not 0 <= frame < len(times)
                 or abs(times[frame]-issued) > 1e-6):
             raise ValueError('prefix candidate has invalid contact or native issue clock')
+        validate_prefix_contact(row)
         fit = row['fit']
-        if not isinstance(fit, dict):
-            raise ValueError('prefix candidate needs an observed fit object')
-        span = [fit.get('t_start'), fit.get('t_end')]
-        if (any(type(t) not in (int, float) or not math.isfinite(t) for t in span)
-                or not 0 <= span[0] <= span[1] <= issued+1e-6):
-            raise ValueError('prefix candidate needs finite ordered observed fit times')
+        if fit['t_end'] > issued + 1e-6:
+            raise ValueError('observed fit ends after native issue time')
         if not isinstance(row.get('evidence'), dict):
             raise ValueError('prefix candidate needs an evidence object')
         support_frames = row['evidence'].get('supplemental_frames', [])

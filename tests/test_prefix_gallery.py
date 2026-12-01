@@ -23,7 +23,8 @@ def case(tmp_path):
     video, report = tmp_path/'raw.mp4', tmp_path/'report.json'
     write_test_video(video, n_frames=6, fps=10, size=(80, 60))
     hashes = dict(video=sha256_file(video), primary='b'*64, proposals='c'*64)
-    row = dict(source='supplemental_prefix', fit={'t_start': 0., 't_end': .1}, evidence={},
+    row = dict(source='supplemental_prefix', fit=dict(id=0, t_start=0., t_end=.1, ay=1., by=-.1,
+                   cy=.5, bx=0., cx=.5, n_points=3, rmse=0.), evidence={}, x=.5, hand_line_y=.5,
                estimated_event_t=.1, issued_t=.5, issued_frame=5, phase='feed')
     raw = dict(confirmations=[row])
     data = apply_prefix_review(raw, hashes)
@@ -57,7 +58,7 @@ def test_native_consecutive_context_separate_issue_and_decision_roundtrip(case, 
 
 
 @pytest.mark.parametrize('fault', ['source', 'id', 'candidate', 'duplicate', 'missing', 'outcome',
-                                  'method', 'clock', 'frame', 'contact'])
+                                  'method', 'clock', 'frame', 'contact', 'shifted_contact'])
 def test_reject_inconsistent_inputs(case, tmp_path, fault):
     video, report, data, _, _ = case
     if fault == 'source':
@@ -79,6 +80,8 @@ def test_reject_inconsistent_inputs(case, tmp_path, fault):
         data['inputs']['first_source_pts_s'] = 3
     elif fault == 'frame':
         data['prefix_candidates'][0]['issued_frame'] = 4
+    elif fault == 'shifted_contact':
+        data['prefix_candidates'][0]['estimated_event_t'] += .1
     else:
         data['prefix_candidates'][0]['estimated_event_t'] = float('nan')
     report.write_text(json.dumps(data))
@@ -149,7 +152,8 @@ def test_parent_native_gallery_keeps_sample_identity_and_marks_skipped_frames(tm
     hashes = dict(video=sha256_file(video), primary='b'*64, proposals='c'*64)
     pts = _source_frame_pts(video)
     row = dict(source='supplemental_prefix',
-               fit=dict(t_start=0., t_end=pts[2], bx=0., cx=.5, ay=1., by=-.2, cy=.5),
+               fit=dict(id=0, t_start=0., t_end=pts[2], bx=0., cx=.5, ay=1., by=-pts[1],
+                        cy=.5, n_points=3, rmse=0.), x=.5, hand_line_y=.5,
                evidence=dict(supplemental_frames=[0, 1, 2]), estimated_event_t=pts[1],
                issued_t=pts[4], issued_frame=4, phase='feed')
     data = apply_prefix_review(dict(confirmations=[row]), hashes)
@@ -196,6 +200,7 @@ def test_overlapping_candidates_decode_and_write_union_only_once(case, tmp_path,
     video, report, data, raw, hashes = case
     second = copy.deepcopy(raw['confirmations'][0])
     second.update(estimated_event_t=.2, evidence={'supplemental_frames': [2]})
+    second['fit'].update(t_start=.1, t_end=.2)
     raw['confirmations'].append(second)
     updated = apply_prefix_review(raw, hashes)
     updated['inputs'] = data['inputs']
