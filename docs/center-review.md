@@ -724,3 +724,41 @@ juggletrack streak-samples practice.mp4 streak-observations.json --out reviewed-
 ```
 
 The command checks the source digest, frame times and original PNG hashes. Each exported patch carries its source rectangle, frame time, state, reviewer, uncertainty and dataset split in `manifest.json`. Airborne and held balls remain distinct. A distractor patch is labeled only within the reviewed rectangle. Holdout marks keep their holdout designation. Frames without marks produce no patches.
+
+## Offline temporal silhouettes
+
+For unseeded dark moving silhouettes, export a separate source-bound review bank:
+
+```bash
+juggletrack balls propose-temporal phone.mp4 --out /private/review/temporal.json
+```
+
+The output must be a new file. This command uses full source frames with no
+profile, seed, ROI, pose or label input. It does not change detector settings or
+automatic counts. Its JSON is a review report, not `analyze --detections` JSONL.
+Candidates can be props, hair, clothing or background; a center near a prop does
+not establish isolated localization or physical identity. Review original pixels.
+
+The fixed recipe resizes the shorter dimension to 540 pixels. It compares current
+grayscale with the per-pixel median at source-frame offsets -5, -3, +3 and +5.
+Pixels must darken by at least 18 gray levels and have current gray at most 110.
+A 3x3 elliptical opening and closing precede connected components. Components
+must occupy 0.00008–0.003 of the working image, have width/height 0.4–2.5 and fill
+at least 0.3. There is no proposal count cap. Native coordinates use the actual
+horizontal and vertical resize ratios, including integer dimension rounding.
+
+`temporal-source-candidates-v1` records source SHA-256, decoded span, recipe and
+implementation hashes, library versions and one row per original decoded frame.
+Each candidate has finite native-pixel `x_px`, `y_px`, `bbox_px` (left, top, width,
+height), component area, fill and mean signed darkening. The last quantity is a
+pixel measurement, not calibrated confidence. No detector receipt is advertised.
+
+A row's `observed_t` is its epoch-normalized `VideoReader` source clock, including
+the reader's documented PTS fallback. `available_t` is the observed clock five
+source frames later: the algorithm is offline and requires future pixels.
+`lookahead_delay_s` is their difference, not total live latency. The first five
+frames abstain for missing past context; the last five abstain for missing future
+context and have null availability and delay. A short clip may consist entirely
+of abstentions. These edge rows have empty candidates. Processing retains only a
+bounded window of reduced grayscale frames, and the JSON contains geometry and
+measurements without image arrays or duplicate detector streams.
