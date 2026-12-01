@@ -11,6 +11,22 @@ from juggletrack.sim import CascadeParams, simulate_cascade
 from juggletrack.types import Detection, SessionResult
 
 
+@pytest.mark.parametrize(("whole_recording", "enabled", "expected"), [
+    (True, True, True), (True, False, False), (False, True, False),
+])
+def test_fragment_recovery_requires_a_full_recording(monkeypatch, whole_recording, enabled, expected):
+    observed = []
+
+    def extract(detections, *, recover_merged_flights, **kwargs):
+        observed.append(recover_merged_flights)
+        return []
+
+    monkeypatch.setattr("juggletrack.analyze.extract_arcs", extract)
+    detections = simulate_cascade(n_throws=3).detections
+    analyze_detections(detections, whole_recording=whole_recording, recover_merged_flights=enabled)
+    assert observed == [expected]
+
+
 def test_end_to_end_clean_run():
     r = simulate_cascade(n_throws=12, fps=30.0, noise=0.003, dropout=0.1, seed=1)
     sr = analyze_detections(r.detections)

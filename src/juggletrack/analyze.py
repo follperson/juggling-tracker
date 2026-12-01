@@ -163,7 +163,8 @@ def _events_from_arcs(
 
 
 def analyze_detections(
-    dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True
+    dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True,
+    recover_merged_flights: bool = True,
 ) -> SessionResult:
     """Count offline sessions, or extract a sliding window without whole-recording recovery."""
     cfg = config or AnalyzeConfig()
@@ -179,6 +180,9 @@ def analyze_detections(
         link_max_dt=cfg.link_max_dt, link_max_dist=cfg.link_max_dist,
         em_iters=cfg.em_iters,
         static_cell=cfg.static_cell, static_max_span_s=cfg.static_max_span_s,
+        # A partial cohort can displace a real catch while preserving its total.
+        # Use the complete recording for gravity-based fragment recovery.
+        recover_merged_flights=whole_recording and recover_merged_flights,
     )
     arcs = dedup_parallel_arcs(
         arcs, overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,

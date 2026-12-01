@@ -171,7 +171,7 @@ class LiveColorRecovery:
             if self.preview is not None:
                 self.preview.observe([], self.support, t, self.last_index, self.cfg.window_s, final=final)
             return []
-        base = analyze_detections(self.primary, self.cfg.analyze)
+        base = analyze_detections(self.primary, self.cfg.analyze, recover_merged_flights=False)
         gaps = uncovered_intervals(base, t+1e-6)
         # Cut away already committed source intervals before fitting. In
         # particular a truncated tail cannot become an independent new cohort.

@@ -131,6 +131,7 @@ def extract_arcs(
     max_abs_bx: float = 0.6,
     static_cell: float = 0.03,
     static_max_span_s: float = 1.5,
+    recover_merged_flights: bool = True,
 ) -> list[Arc]:
     dets = filter_static_detections(dets, cell=static_cell, max_span_s=static_max_span_s)
     arr = points_array(dets)
@@ -160,13 +161,14 @@ def extract_arcs(
 
     for _ in range(em_iters):
         arcs = _em_assign_refit(arr, arcs, resid_tol)
-        merged_flights: list[tuple[Arc, Arc]] = []
+        merged_flights: list[tuple[Arc, Arc]] | None = [] if recover_merged_flights else None
         arcs = _merge_pass(arr, arcs, resid_tol, merged_flights=merged_flights)
         arcs = _prune(arcs, g_range, resid_tol, min_points, min_duration, max_abs_bx)
-        merged_flights = [
-            (union, flight) for union, flight in merged_flights
-            if _prune([flight], g_range, resid_tol, min_points, min_duration, max_abs_bx)
-        ]
+        if merged_flights:
+            merged_flights = [
+                (union, flight) for union, flight in merged_flights
+                if _prune([flight], g_range, resid_tol, min_points, min_duration, max_abs_bx)
+            ]
         arcs = _gravity_prune(arcs, merged_flights=merged_flights)
 
     # Real, distinct ids are required before the split-stitch pass: every

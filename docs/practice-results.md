@@ -367,3 +367,10 @@ A separate replay of 113 saved detector streams found zero changes in run,
 catch or drop totals. Four streams changed fitted geometry or timing. Two
 were versions of the target outdoor clip. The other two were webcam recordings
 where all six and all five previously counted fits survived, respectively.
+
+The fix runs on complete recordings. In a sliding-window live replay the
+same merge rule counted the recovered outdoor ball while dropping the next
+genuine reception, even though the total stayed at eight. A trial that kept
+both fitted throws added the correct ninth outdoor catch, but lost two
+previously counted receptions on the other July phone. Live counting and
+prefix color enrollment therefore use their previous extraction behavior.
