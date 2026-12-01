@@ -1,0 +1,317 @@
+import json
+
+import pytest
+from typer.testing import CliRunner
+
+from juggletrack.analyze import analyze_detections
+from juggletrack.cli import app
+from juggletrack.practice.patterns import recognize_patterns
+from juggletrack.sim import simulate_cascade
+from juggletrack.types import Arc, Run, SessionResult
+
+
+def alternating(*, cross=True, period=0.4, duration=0.9, offset=0.0, count=10):
+    arcs = []
+    for i in range(count):
+        start_x = (0.25 if i % 2 == 0 else 0.55) + offset
+        dx = (0.3 if i % 2 == 0 else -0.3) if cross else 0.02
+        arcs.append(Arc(id=i, t_start=1 + i * period, t_end=1 + i * period + duration,
+                        ay=1.0, by=-duration, cy=0.7, bx=dx / duration, cx=start_x,
+                        n_points=21, rmse=0.001))
+    return SessionResult(hand_line_y=0.7, arcs=arcs, runs=[
+        Run(start_t=1, end_t=arcs[-1].t_end, catches=count, throws=count,
+            arc_ids=[a.id for a in arcs]),
+    ])
+
+
+@pytest.mark.parametrize("cross,family", [(True, "cascade-like"), (False, "asynchronous fountain-like")])
+def test_regular_alternating_geometry(cross, family):
+    r, = recognize_patterns(alternating(cross=cross, offset=0.15))
+    assert (r.family, r.usable_flights, r.beat_s) == (family, 10, pytest.approx(0.4))
+    assert (r.crossing, r.same_side) == ((10, 0) if cross else (0, 10))
+
+
+def test_overlapping_launch_positions_preserve_observed_alternating_landings():
+    s = alternating()
+    for i, a in enumerate(s.arcs):
+        a.cx = 0.5
+        a.bx = (-0.2 if i % 2 else 0.2) / a.duration()
+    r, = recognize_patterns(s)
+    assert r.family == "alternating landings" and r.crossing == r.same_side == 0
+
+
+def test_single_ball_and_short_sequences_abstain():
+    for s in (alternating(duration=0.34), alternating(count=5)):
+        assert recognize_patterns(s)[0].family == "undetermined"
+
+
+def test_clipped_run_uses_no_evidence_past_confirmed_drop():
+    s = alternating()
+    s.runs[0].end_t = s.arcs[2].t_end
+    r, = recognize_patterns(s)
+    assert r.family == "undetermined" and r.usable_flights == 3
+
+
+def test_apex_fragments_do_not_establish_hands():
+    s = alternating()
+    for a in s.arcs:
+        a.t_end -= 0.33
+    assert recognize_patterns(s)[0].usable_flights == 0
+
+
+def test_irregular_and_synchronous_launches_abstain():
+    for gaps in ([0.1, 0.7] * 5, [0.0, 0.8] * 5):
+        s = alternating()
+        t = 1.0
+        for a, gap in zip(s.arcs, gaps):
+            a.t_start, a.t_end = t, t + 0.9
+            t += gap
+        s.runs[0].end_t = s.arcs[-1].t_end
+        assert recognize_patterns(s)[0].family == "undetermined"
+
+
+def test_patterns_cli_with_analyzed_cascade(tmp_path):
+    session = analyze_detections(simulate_cascade(n_throws=10).detections)
+    source = tmp_path / "analysis.json"
+    source.write_text(session.model_dump_json())
+    out = tmp_path / "report" / "patterns.json"
+    result = CliRunner().invoke(app, ["patterns", str(source), "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "cascade-like" in result.output
+    assert json.loads(out.read_text())[0]["crossing"] == 10
+    assert CliRunner().invoke(app, ["patterns", str(source), "--out", str(source)]).exit_code != 0
+    assert source.read_text() == session.model_dump_json()
+
+
+def test_patterns_cli_rejects_unrelated_json(tmp_path):
+    source = tmp_path / "labels.json"
+    source.write_text('{"runs": []}')
+    assert CliRunner().invoke(app, ["patterns", str(source)]).exit_code != 0
+
+
+def test_analyze_pattern_overlay_and_sidecar_agree(tmp_path, monkeypatch):
+    from juggletrack.pipeline import overlay
+    from juggletrack.pipeline.offline import save_detections_jsonl
+    from tests.helpers import write_test_video
+
+    sim = simulate_cascade(n_throws=10)
+    raw = tmp_path / "raw.mp4"
+    write_test_video(raw, n_frames=sim.detections[-1].frame_idx + 1)
+    path = tmp_path / "replay.jsonl"
+    save_detections_jsonl(sim.detections, path)
+    lines = []
+    draw = overlay.draw_hud
+
+    def collect_line(frame, text, **kwargs):
+        lines.append(text)
+        draw(frame, text, **kwargs)
+
+    monkeypatch.setattr(overlay, "draw_hud", collect_line)
+    out = tmp_path / "run"
+    result = CliRunner().invoke(app, ["analyze", str(raw), "--detections", str(path),
+                                      "--out", str(out), "--patterns"])
+    assert result.exit_code == 0, result.output
+    assert "pattern=cascade-like" in result.output and "cascade-like" in lines
+    assert json.loads((out / "patterns.json").read_text())[0]["family"] == "cascade-like"
+    assert (out / "overlay.mp4").stat().st_size > 0
+
+
+def test_pattern_flight_evidence_matches_run_geometry():
+    session = alternating(cross=False)
+    report, = recognize_patterns(session)
+    assert report.hand_line_y == 0.7
+    assert report.midpoint_x == pytest.approx(0.4)
+    assert report.side_margin_x == pytest.approx(0.03)
+    assert (report.adjacent_pairs, report.regular_launch_pairs,
+            report.alternating_landing_pairs, report.overlapping_pairs) == (9, 9, 9, 9)
+    assert report.duration_ratio == pytest.approx(1)
+    for flight, arc in zip(report.flights, session.arcs):
+        assert flight.arc_id == arc.id
+        assert flight.launch_t == pytest.approx(arc.t_start)
+        assert flight.landing_t == pytest.approx(arc.t_end)
+        assert flight.launch_x == pytest.approx(arc.x_at(arc.t_start))
+        assert flight.landing_x == pytest.approx(arc.x_at(arc.t_end))
+        assert flight.geometry == "same-side"
+
+
+def test_sparse_evidence_does_not_claim_to_have_assessed_geometry():
+    report, = recognize_patterns(alternating(count=3))
+    assert len(report.flights) == 3
+    assert report.midpoint_x is None
+    assert all(f.geometry == "not-assessed" for f in report.flights)
+
+
+def test_pattern_details_distinguish_rhythm_from_side_evidence(tmp_path):
+    session = alternating()
+    for arc in session.arcs:
+        arc.bx = 0
+        arc.cx = 0.25
+    report, = recognize_patterns(session)
+    assert report.family == "undetermined"
+    assert report.regular_launch_pairs == 9 and report.alternating_landing_pairs == 0
+    assert report.reason == "Landing sides do not alternate clearly in launch order."
+    source = tmp_path / "analysis.json"
+    source.write_text(alternating(cross=False).model_dump_json())
+    result = CliRunner().invoke(app, ["patterns", str(source), "--details"])
+    assert result.exit_code == 0, result.output
+    assert "0 crossing, 10 same-side, 0 unresolved" in result.output
+    assert "9/9 regular launches" in result.output
+    assert "Arc 0: 1.00–1.90s x=0.250→0.270 same-side" in result.output
+
+
+def test_timeline_localizes_a_late_rhythm_break_without_changing_aggregate():
+    session = alternating(count=12)
+    for arc in session.arcs[8:]:
+        arc.t_start += 0.25
+        arc.t_end += 0.25
+    session.runs[0].end_t += 0.25
+    plain, = recognize_patterns(session)
+    timeline, = recognize_patterns(session, timeline=True)
+    assert timeline.model_dump(exclude={"pairs", "excluded_arc_ids"}) == plain.model_dump()
+    assert [p.second_arc_id for p in timeline.pairs if p.launch_rhythm == "irregular"] == [8]
+    broken = timeline.pairs[7]
+    assert (broken.first_arc_id, broken.second_arc_id) == (7, 8)
+    assert broken.second_launch_t == pytest.approx(4.45)
+    assert broken.landing_sides == "alternating"
+    assert plain.family == "cascade-like"  # Aggregate gates tolerate one irregular pair.
+
+
+def test_timeline_distinguishes_ambiguous_landings_from_same_side():
+    session = alternating()
+    session.arcs[5].bx = (0.4 - session.arcs[5].cx) / 0.9
+    report, = recognize_patterns(session, timeline=True)
+    assert report.pairs[4].landing_sides == report.pairs[5].landing_sides == "unknown"
+    session.arcs[5].bx = (0.55 - session.arcs[5].cx) / 0.9
+    report, = recognize_patterns(session, timeline=True)
+    assert report.pairs[4].landing_sides == report.pairs[5].landing_sides == "same-side"
+    assert report.pairs[3].landing_sides == "alternating"
+
+
+def test_timeline_separates_alternating_sides_from_landing_order():
+    session = alternating()
+    session.arcs[4].by = -1.6
+    session.arcs[4].t_end = session.arcs[4].t_start + 1.6
+    session.arcs[4].bx = 0.3 / 1.6
+    report, = recognize_patterns(session, timeline=True)
+    assert report.pairs[4].landing_sides == "alternating"
+    assert report.pairs[4].landing_order == "out-of-order"
+
+
+def test_timeline_sparse_missing_and_empty_evidence_stays_unknown():
+    session = alternating(count=3)
+    session.runs[0].arc_ids.append(99)
+    report, = recognize_patterns(session, timeline=True)
+    assert report.excluded_arc_ids == [99]
+    assert all(p.launch_rhythm == p.landing_sides == p.landing_order == "unknown"
+               for p in report.pairs)
+    session.arcs = []
+    report, = recognize_patterns(session, timeline=True)
+    assert report.pairs == [] and report.excluded_arc_ids == [0, 1, 2, 99]
+
+
+def test_timeline_clean_and_synchronous_controls():
+    clean, = recognize_patterns(alternating(), timeline=True)
+    assert all(p.launch_rhythm == "regular" and p.landing_sides == "alternating"
+               and p.landing_order == "in-order" for p in clean.pairs)
+    session = alternating()
+    for i, arc in enumerate(session.arcs):
+        arc.t_start = 1 + (i // 2) * 0.8
+        arc.t_end = arc.t_start + 0.9
+    report, = recognize_patterns(session, timeline=True)
+    assert report.family == "undetermined"
+    assert all(p.launch_rhythm == "unknown" for p in report.pairs)
+
+
+def test_timeline_cli_json_is_opt_in(tmp_path):
+    source, out = tmp_path / "analysis.json", tmp_path / "patterns.json"
+    source.write_text(alternating().model_dump_json())
+    plain = CliRunner().invoke(app, ["patterns", str(source), "--out", str(out)])
+    assert plain.exit_code == 0, plain.output
+    assert "pairs" not in json.loads(out.read_text())[0]
+    result = CliRunner().invoke(app, ["patterns", str(source), "--timeline", "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "Arcs 0→1: launch 1.00→1.40s, land 1.90→2.30s" in result.output
+    assert "rhythm=regular" in result.output
+    assert "not pattern change points" in result.output
+    assert len(json.loads(out.read_text())[0]["pairs"]) == 9
+
+
+def test_constructed_geometry_transition_remains_descriptive():
+    session = alternating(count=12)
+    for arc in session.arcs[6:]:
+        arc.bx = 0.02 / 0.9
+    report, = recognize_patterns(session, timeline=True)
+    assert report.family == "alternating landings"
+    assert [f.geometry for f in report.flights] == ["crossing"] * 6 + ["same-side"] * 6
+    assert report.pairs[5].landing_sides == "same-side"
+    assert all(p.launch_rhythm == "regular" for p in report.pairs)
+
+
+@pytest.mark.parametrize("n_balls", [3, 4, 5, 6, 7])
+def test_ball_candidates_cli_for_constructed_steady_patterns(tmp_path, n_balls):
+    # One release each beat, dwell 0.6 beats, same hand every two beats.
+    session = alternating(cross=n_balls % 2 == 1, duration=(n_balls - 0.6) * 0.4)
+    source, out = tmp_path / "opaque.json", tmp_path / "patterns.json"
+    source.write_text(session.model_dump_json())
+    result = CliRunner().invoke(app, ["patterns", str(source), "--ball-count", "--timeline",
+                                      "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    evidence = json.loads(out.read_text())[0]["ball_count"]
+    assert evidence["candidates"] == [n_balls]
+    assert evidence["flight_to_beat"] == pytest.approx(n_balls - 0.6)
+    assert evidence["median_flight_s"] == pytest.approx((n_balls - 0.6) * 0.4)
+    assert "not verified ball counts" in result.output
+    assert "not a confidence interval" in result.output
+    assert source.read_text() == session.model_dump_json()
+
+
+def test_ball_evidence_preserves_defaults_and_timeline():
+    session = alternating()
+    plain, = recognize_patterns(session)
+    detailed, = recognize_patterns(session, ball_count=True)
+    timeline, = recognize_patterns(session, ball_count=True, timeline=True)
+    assert detailed.model_dump(exclude={"ball_count"}) == plain.model_dump()
+    assert timeline.model_dump(exclude={"ball_count", "pairs", "excluded_arc_ids"}) == plain.model_dump()
+    assert "ball_count" not in plain.model_dump()
+
+
+def test_ball_candidates_refuse_missing_irregular_and_unsupported_evidence():
+    missing = alternating()
+    missing.runs[0].arc_ids.append(99)
+    irregular = alternating()
+    for arc in irregular.arcs[6:]:
+        arc.t_start += 0.4
+        arc.t_end += 0.4
+    irregular.runs[0].end_t += 0.4
+    mixed = alternating()
+    for arc in mixed.arcs[5:]:
+        arc.bx = 0.02 / 0.9
+    synchronous = alternating()
+    for i, arc in enumerate(synchronous.arcs):
+        arc.t_start = 1 + (i // 2) * 0.8
+        arc.t_end = arc.t_start + 0.9
+    for session in (missing, irregular, mixed, synchronous, alternating(count=3)):
+        report, = recognize_patterns(session, ball_count=True)
+        assert report.ball_count.candidates is None
+    assert recognize_patterns(missing, ball_count=True)[0].ball_count.flight_to_beat is not None
+
+
+def test_ball_candidates_can_be_ambiguous_under_empirical_variability():
+    session = alternating(duration=1.5, count=21)
+    for i, arc in enumerate(session.arcs):
+        # Moderate periodic tempo variability, inside existing rhythm tolerance.
+        arc.t_start = 1 + (i // 2) * 0.8 + (0.3 if i % 2 else 0)
+        arc.t_end = arc.t_start + 1.5
+    session.runs[0].end_t = session.arcs[-1].t_end
+    report, = recognize_patterns(session, ball_count=True)
+    assert report.ball_count.candidates == [3, 5, 7]
+
+
+def test_wholly_missing_releases_cannot_be_certified_by_fitted_clock():
+    session = alternating(duration=2.56, count=28)  # seven balls, dwell .6 beats
+    session.arcs = session.arcs[::3]
+    session.runs[0].arc_ids = [a.id for a in session.arcs]
+    report, = recognize_patterns(session, ball_count=True)
+    # Every third release still alternates and looks steady: an unavoidable alias.
+    assert report.ball_count.candidates == [3]
+    assert "no missed releases" in report.ball_count.qualification

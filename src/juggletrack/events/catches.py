@@ -11,9 +11,10 @@ count as a catch either.
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, FLOOR_MARGIN
-from juggletrack.types import Arc, CatchEvent, ThrowEvent
+from juggletrack.types import Arc, CatchEvent, SessionResult, ThrowEvent, TimedCatch, run_hand_line
 
 
 def hand_line_crossings(arc: Arc, hand_line: float) -> tuple[float, float] | None:
@@ -84,3 +85,31 @@ def derive_events(
     throws.sort(key=lambda e: e.t)
     catches.sort(key=lambda e: e.t)
     return throws, catches
+
+
+def landing_catches(session: SessionResult) -> list[CatchEvent]:
+    """Counted geometric receptions, including the original hand-line time and position."""
+    heights = {i: run_hand_line(run, session.hand_line_y) for run in session.runs for i in run.arc_ids}
+    by_height = defaultdict(list)
+    for arc in session.arcs:
+        if arc.id in heights:
+            by_height[heights[arc.id]].append(arc)
+    counted = [e for height, arcs in by_height.items() for e in derive_events(arcs, height)[1]]
+    counted.sort(key=lambda e: e.t)
+    if len(counted) != sum(run.catches for run in session.runs):
+        raise ValueError("derived catch events disagree with the session's run counts")
+    return counted
+
+
+def reported_catches(session: SessionResult) -> list[TimedCatch]:
+    """Public replay clock, with geometric fallbacks for older saved sessions."""
+    counted = landing_catches(session)
+    if session.catches is not None:
+        # A timing table must describe precisely the original counted events.
+        crossings = {event.arc_id: (event.t, event.x) for event in counted}
+        saved = {event.arc_id: (event.crossing_t, event.crossing_x) for event in session.catches}
+        if len(session.catches) != len(counted) or saved != crossings:
+            raise ValueError("reported catch events disagree with the counted landings")
+        return session.catches
+    return [TimedCatch(t=c.t, x=c.x, arc_id=c.arc_id, crossing_t=c.t, crossing_x=c.x,
+                       timing_source="hand_line") for c in counted]

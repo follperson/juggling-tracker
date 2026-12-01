@@ -48,7 +48,9 @@ def _hue_distance(a, b):
     return np.minimum(distance, 180 - distance)
 
 
-def register_ball(frame: np.ndarray, x: int, y: int, radius: int) -> BallProfile:
+def register_ball(
+    frame: np.ndarray, x: int, y: int, radius: int, *, sample_hue_width: bool = False,
+) -> BallProfile:
     """Register a FULL ball radius, sampling its inner half to avoid background.
 
     Reject achromatic, dark, mixed-color and poorly isolated selections rather
@@ -71,10 +73,14 @@ def register_ball(frame: np.ndarray, x: int, y: int, radius: int) -> BallProfile
     # Circular mean handles a red prop spanning the OpenCV hue wrap at 0/179.
     angle = pixels[:, 0] * (2*math.pi/180)
     hue = float(np.angle(np.mean(np.exp(1j*angle))) * 180/(2*math.pi) % 180)
-    if np.mean(_hue_distance(pixels[:, 0], hue) <= 12) < .85:
+    distances = _hue_distance(pixels[:, 0], hue)
+    if np.mean(distances <= 12) < .85:
         raise ValueError("ambiguous or mixed-color enrollment: select one uniform chromatic surface")
+    hue_halfwidth = (float(np.clip(np.percentile(distances, 90), 3, 12))
+                     if sample_hue_width else 12.)
     return BallProfile(
-        hue=hue, saturation_min=max(35., float(np.percentile(pixels[:, 1], 10))*.55),
+        hue=hue, hue_halfwidth=hue_halfwidth,
+        saturation_min=max(35., float(np.percentile(pixels[:, 1], 10))*.55),
         value_min=max(25., float(np.percentile(pixels[:, 2], 10))*.5),
         radius_fraction=float(radius/min(h, w)),
     )
@@ -183,8 +189,41 @@ def _confirmed_detections(candidates):
             yield detection
 
 
+def _merge_profile_candidates(candidates, width, height, fraction, overlapping_profiles):
+    """Experimental suppression of fragments confirmed by different profiles.
+
+    Preserve legacy duplicate representatives, then prefer the larger remaining
+    component across compatible profiles and preserve coordinate output order.
+    This can also suppress distinct nearby balls: callers must opt in explicitly.
+    """
+    # Complete the legacy duplicate pass in its original order first. Enabling
+    # an unrelated overlapping profile must never change those representatives.
+    legacy = []
+    for candidate in sorted((c for c in candidates if c.confirmed), key=lambda c: (
+            c.detection.x, c.detection.y, c.detection.w, c.detection.h)):
+        if not any(_duplicate(candidate.detection, old.detection) for old in legacy):
+            legacy.append(candidate)
+    ranked = sorted(legacy, key=lambda c: (
+        -c.detection.w*c.detection.h, c.detection.x, c.detection.y,
+        c.detection.w, c.detection.h,
+    ))
+    emitted = []
+    for candidate in ranked:
+        detection = candidate.detection
+        def overlaps(old):
+            other = old.detection
+            distance = math.hypot((detection.x-other.x)*width,
+                                  (detection.y-other.y)*height)
+            return ((candidate.profile_id, old.profile_id) in overlapping_profiles
+                    and distance <= fraction*min(candidate.radius, old.radius))
+        if not any(overlaps(old) for old in emitted):
+            emitted.append(candidate)
+    return sorted((c.detection for c in emitted), key=lambda d: (d.x, d.y, d.w, d.h))
+
+
 def registered_proposals(
     frames: Iterable[tuple[int, float, np.ndarray]], profiles: list[BallProfile],
+    *, profile_merge_fraction: float = 0.0,
 ) -> Iterator[Detection]:
     """Yield chronological, deduplicated offline proposals with two-frame lookahead.
 
@@ -192,11 +231,35 @@ def registered_proposals(
     A component needs a coherent, unambiguous three-frame motion witness. This
     rejects static props and repeated frames; it does not classify flight or catch.
     Confidence is a constant proposal flag, not a calibrated probability.
+
+    ``profile_merge_fraction`` enables experimental suppression across profiles
+    with intersecting hue bands, within that fraction of the smaller enrolled
+    radius in source pixels. Disjoint hue bands cannot suppress each other. Zero
+    preserves the original output. At 0.75 a development study removed duplicate
+    fragments, but lost some labeled centers; it is unsuitable as a default.
+    It changes only exported proposals, after each profile confirms its motion.
     """
     if not isinstance(profiles, list) or not profiles or any(
             not isinstance(p, BallProfile) for p in profiles):
         raise ValueError("profiles must be a nonempty list of validated BallProfile objects")
+    if (isinstance(profile_merge_fraction, (bool, np.bool_))
+            or not isinstance(profile_merge_fraction, (int, float))
+            or not math.isfinite(profile_merge_fraction)
+            or not 0 <= profile_merge_fraction <= 1):
+        raise ValueError("profile_merge_fraction must be finite and between zero and one")
     profiles = list(dict.fromkeys(profiles))
+
+    overlapping_profiles = {
+        (i, j) for i, a in enumerate(profiles) for j, b in enumerate(profiles)
+        if i != j and _hue_distance(a.hue, b.hue) <= a.hue_halfwidth+b.hue_halfwidth
+    }
+
+    def emit(candidates):
+        if profile_merge_fraction == 0 or not overlapping_profiles:
+            return _confirmed_detections(candidates)
+        return _merge_profile_candidates(
+            candidates, shape[1], shape[0], profile_merge_fraction, overlapping_profiles)
+
     previous = None
     window = deque()
     shape = None
@@ -215,6 +278,6 @@ def registered_proposals(
         window.append(current)
         if len(window) == 3:
             _confirm(window, shape[1], shape[0])
-            yield from _confirmed_detections(window.popleft())
+            yield from emit(window.popleft())
     for remaining in window:
-        yield from _confirmed_detections(remaining)
+        yield from emit(remaining)

@@ -1,0 +1,210 @@
+"""Recover separate offline runs from visible moving props in gaps between counted runs."""
+from __future__ import annotations
+
+from collections.abc import Iterable
+from math import inf, sqrt
+from pathlib import Path
+
+from juggletrack.analyze import AnalyzeConfig, _events_from_arcs
+from juggletrack.arcs.local_cascade import recover_local_flights
+from juggletrack.detect.discover import discover_profiles
+from juggletrack.detect.registered import BallProfile, registered_proposals
+from juggletrack.events.catches import reported_catches
+from juggletrack.events.contact_motion import timed_catches
+from juggletrack.types import ColorRecoveredRun, Detection, SessionResult
+from juggletrack.video.reader import VideoInfo, VideoReader
+
+# Shorter gaps cannot accommodate a full independently verified recovery run.
+MIN_RUN_SPAN_S = 1.
+
+
+def uncovered_intervals(session: SessionResult, duration: float) -> list[tuple[float, float]]:
+    arcs = {a.id: a for a in session.arcs}
+    intervals = []
+    for run in session.runs:
+        kept = [arcs[i] for i in run.arc_ids if i in arcs]
+        lo = min([run.start_t, *(a.t_start for a in kept)])
+        hi = max([run.end_t, *(a.t_end for a in kept)])
+        intervals.append((lo, hi))
+    gaps = []
+    cursor = 0.
+    for lo, hi in sorted(intervals):
+        if lo - cursor >= MIN_RUN_SPAN_S:
+            gaps.append((cursor, lo))
+        cursor = max(cursor, hi)
+    if duration - cursor >= MIN_RUN_SPAN_S:
+        gaps.append((cursor, duration))
+    return gaps
+
+
+def _recovery_end(session: SessionResult) -> float:
+    # Without a completed source decode, the header cannot bound a real tail.
+    # An already-required pixel pass follows the trailing slice through EOF.
+    return float(session.meta.get("decoded_end_exclusive_t", inf))
+
+
+def _record_span(base: SessionResult, reader: VideoReader) -> SessionResult:
+    if reader.decoded_span is None:
+        return base
+    return base.model_copy(update={"meta": {**base.meta, **reader.decoded_span.metadata()}})
+
+
+def _in_gaps(frames: Iterable, gaps: list[tuple[float, float]]):
+    index = 0
+    for frame in frames:
+        t = frame[1]
+        while index < len(gaps) and t >= gaps[index][1]:
+            index += 1
+        if index == len(gaps):
+            break
+        if t >= gaps[index][0]:
+            yield frame
+
+
+def supplement_color_runs(
+    video: str | Path, info: VideoInfo, detections: list[Detection],
+    base: SessionResult, cfg: AnalyzeConfig,
+) -> SessionResult:
+    gaps = uncovered_intervals(base, _recovery_end(base))
+    counted = {event.arc_id for event in reported_catches(base)}
+    if len(counted) < 2 or not gaps:
+        return base
+    with VideoReader(video) as reader:
+        frames = reader.frames()
+        profiles = discover_profiles(frames, detections,
+                                     [a for a in base.arcs if a.id in counted], support_arcs=base.arcs)
+        if "decoded_end_exclusive_t" not in base.meta:
+            # Enrollment stops at its final seed. Finish the same pass once
+            # so a saved replay can decide whether a real trailing gap exists.
+            for _ in frames:
+                pass
+        base = _record_span(base, reader)
+    gaps = uncovered_intervals(base, _recovery_end(base))
+    if not profiles or not gaps:
+        return base
+
+    def replay(enrollment: list[BallProfile]) -> SessionResult:
+        nonlocal base, gaps
+        with VideoReader(video) as reader:
+            colors = list(registered_proposals(_in_gaps(reader.frames(), gaps), enrollment,
+                                               profile_merge_fraction=.75))
+            base = _record_span(base, reader)
+        gaps = uncovered_intervals(base, _recovery_end(base))
+        return add_color_runs(base, colors, gaps, cfg)
+
+    supported = replay(profiles)
+    if supported is not base or len(profiles) < 2:
+        return supported
+    # A small YOLO box can cover just one colored patch of a spinning ball.
+    # Test up to twice the visible patch area, with allowance for the drop in
+    # saturation under motion blur. The alternative must independently pass
+    # the same flight checks in the same gaps.
+    broader = [p.model_copy(update={"radius_fraction": min(.499, p.radius_fraction * sqrt(2)),
+                                    "saturation_min": max(35., p.saturation_min * .85)})
+               for p in profiles]
+    return replay(broader)
+
+
+def add_color_runs(base: SessionResult, colors: list[Detection],
+                   gaps: list[tuple[float, float]], cfg: AnalyzeConfig, *,
+                   alternating_subgroups: bool = False) -> SessionResult:
+    """Add independently verified groups wholly outside the original run evidence."""
+    extra_arcs = []
+    extra_runs = []
+    extra_catches = []
+    next_id = max((a.id for a in base.arcs), default=-1) + 1
+    for lo, hi in gaps:
+        points = [d for d in colors if lo <= d.t < hi]
+        if not points:
+            continue
+        groups = recover_local_flights(
+            points, resid_tol=cfg.resid_tol, min_points=cfg.min_points, min_duration=cfg.min_duration,
+            link_max_dt=cfg.link_max_dt, link_max_dist=cfg.link_max_dist, g_range=cfg.g_range,
+            static_cell=cfg.static_cell, static_max_span_s=cfg.static_max_span_s,
+            alternating_subgroups=alternating_subgroups,
+        )
+        for group in groups:
+            arcs = [a.model_copy(update={"id": next_id + i}) for i, a in enumerate(group.arcs)]
+            trial = _events_from_arcs(arcs, points[-1].t, cfg, hand_line_override=group.hand_line)
+            if len(trial.runs) != 1 or trial.drops:
+                continue
+            run = trial.runs[0]
+            if (run.catches != len(arcs) or run.end_t - run.start_t < MIN_RUN_SPAN_S
+                    or run.start_t < lo or run.end_t >= hi
+                    or any(run.start_t <= old.end_t and old.start_t <= run.end_t for old in extra_runs)):
+                continue
+            if cfg.estimate_contact_times:
+                extra_catches.extend(timed_catches(points, trial))
+            extra_runs.append(ColorRecoveredRun(**run.model_dump(), hand_line_y=group.hand_line))
+            extra_arcs.extend(arcs)
+            next_id += len(arcs)
+    if not extra_runs:
+        return base
+    catches = None
+    if cfg.estimate_contact_times:
+        catches = sorted([*reported_catches(base), *extra_catches], key=lambda c: (c.t, c.arc_id))
+    return base.model_copy(update={
+        "arcs": [*base.arcs, *extra_arcs], "runs": sorted([*base.runs, *extra_runs], key=lambda r: r.start_t),
+        "catches": catches,
+        "meta": {**base.meta, "color_recovered_runs": sum(isinstance(r, ColorRecoveredRun) for r in base.runs)
+                 + len(extra_runs),
+                 "color_recovered_catches": sum(r.catches for r in [*base.runs, *extra_runs]
+                                                if isinstance(r, ColorRecoveredRun))},
+    })
+
+
+def supplement_registered_runs(
+    video: str | Path, info: VideoInfo, base: SessionResult,
+    profiles: list[BallProfile], cfg: AnalyzeConfig, *, profile_motion_recovery: bool = False,
+) -> SessionResult:
+    """Use explicitly enrolled source-pixel colors only after an empty analysis.
+
+    Unlike automatic recovery this needs no seed catches. It may try maximal
+    alternating subgroups, each subject to the original physical verifier.
+    """
+    if base.runs or not profiles:
+        return base
+    gaps = uncovered_intervals(base, _recovery_end(base))
+    if not gaps:
+        return base
+    with VideoReader(video) as reader:
+        colors = list(registered_proposals(_in_gaps(reader.frames(), gaps), profiles,
+                                           profile_merge_fraction=.75))
+        base = _record_span(base, reader)
+    gaps = uncovered_intervals(base, _recovery_end(base))
+    recovered = add_color_runs(base, colors, gaps, cfg, alternating_subgroups=True)
+    if profile_motion_recovery:
+        from juggletrack.detect.profile_motion import (
+            merge_profile_motion, merge_profile_motion_temporal, profile_motion_proposals,
+        )
+
+        # Decode the complete source to retain the symmetric brackets and motion
+        # witnesses at gap edges; fit only inside the remaining uncovered gaps.
+        with VideoReader(video) as reader:
+            motion = list(profile_motion_proposals(reader.frames(), profiles))
+            width, height = reader.info.width, reader.info.height
+            recovered = _record_span(recovered, reader)
+        combined = merge_profile_motion(colors, motion, profiles, width, height)
+        enrolled = recovered
+        gaps = uncovered_intervals(enrolled, _recovery_end(enrolled))
+        recovered = add_color_runs(enrolled, combined, gaps, cfg, alternating_subgroups=True)
+        if len(recovered.runs) > len(enrolled.runs) and motion:
+            from functools import cache
+
+            from juggletrack.pipeline.profile_flights import complete_profile_runs
+
+            @cache
+            def temporal_fit():
+                points = merge_profile_motion_temporal(colors, motion, profiles, width, height)
+                return add_color_runs(enrolled, points, gaps, cfg, alternating_subgroups=True)
+
+            motion_fit = add_color_runs(enrolled, motion, gaps, cfg, alternating_subgroups=True)
+            recovered = complete_profile_runs(recovered, enrolled, motion_fit, temporal_fit, motion, cfg)
+        recovered = recovered.model_copy(update={
+            "meta": {**recovered.meta, "profile_motion_recovery": True},
+        })
+    if not recovered.runs:
+        return recovered
+    return recovered.model_copy(update={
+        "meta": {**recovered.meta, "registered_recovery_profiles": len(profiles)},
+    })

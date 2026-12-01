@@ -1,0 +1,445 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Source frame review</title>
+<style>
+body{font:16px system-ui;background:#181818;color:#eee;margin:24px}a{color:#a8d5ff}
+button,input,select{font:inherit;padding:7px;margin:3px}button{cursor:pointer}
+figure:target{outline:3px solid #a8d5ff}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+figure{margin:0}main img{width:100%;height:auto}figcaption{padding:8px 0}
+#viewport{overflow:auto;max-height:75vh;background:#080808}#stage{position:relative;width:min(100%,var(--fit-width,100%));line-height:0}
+#stage.native{width:max-content}#source{display:block;width:100%;height:auto;cursor:crosshair}#stage.native #source{width:auto}
+#marker,#palmMarker{position:absolute;width:18px;height:18px;border:2px solid #ffdf00;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 2px 1px #000}
+#ghost{position:absolute;width:24px;height:24px;border:2px dashed #b8a5ff;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 2px 1px #000}
+#seedMarker{position:absolute;width:20px;height:20px;border:2px solid #ff735c;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 2px 1px #000}
+#palmMarker{border-color:#42d9ff;border-radius:0}
+#guideStatus{position:sticky;top:0;z-index:2;background:#181818;padding:6px 0}
+#comparison{display:grid;grid-template-columns:minmax(0,1fr);gap:20px}
+#comparison.pinned{grid-template-columns:repeat(2,minmax(0,1fr))}
+#comparison>section{min-width:0}#comparison h3{margin:10px 0 4px}
+#referenceViewport{overflow:auto;max-height:75vh;background:#080808}
+#referenceImage{display:block;width:min(100%,var(--fit-width,100%));height:auto;cursor:default}
+#referencePosition{font-variant-numeric:tabular-nums}
+@media(max-width:700px){body{margin:12px}#comparison.pinned{grid-template-columns:minmax(0,1fr)}main{grid-template-columns:minmax(0,1fr)}}
+#message{min-height:1.5em;color:#ffdf80}#position{font-variant-numeric:tabular-nums}fieldset{margin:12px 0;border:1px solid #777}small{line-height:1.6}label{display:inline-block}
+</style>
+<h1>Source frame review</h1>
+<!--SUMMARY-->
+<p><!--NEAREST--> · <a href="manifest.json">Frame manifest</a> · <a href="#gallery">Static gallery</a></p>
+<section aria-label="Focal ball review">
+<h2>Follow one ball</h2>
+<p>Keep the same physical ball across consecutive frames through contact or a miss.
+Marks describe observations, not a confirmed catch or drop. Other balls are not labeled.</p>
+<label>Focal ball / flight ID <input id="focal" value="ball-1" maxlength="120"></label>
+<label>Review method <select id="method"><option value="human">Human</option><option value="model_assisted">Model / trace assisted</option><option value="synthetic">Synthetic / scripted</option></select></label>
+<p><button id="prev">← Previous</button><button id="next">Next →</button>
+<label>Frame <select id="frames" aria-label="Selected source frame"></select></label>
+<button id="zoom" aria-pressed="false">Native pixels</button>
+<button id="pin" type="button">Pin selected source frame</button>
+<button id="clearPin" type="button" disabled>Clear pin</button></p>
+<label>Place on image <select id="target"><option value="ball">Ball center</option><option value="palm">Receiving palm center</option></select></label>
+<p id="guideStatus" role="status">Guide off.</p>
+<p id="seed-control" hidden><label><input id="showSeed" type="checkbox"> Show optional model track overlay</label> <span id="seedStatus" role="status">Overlay off.</span></p>
+<div id="comparison">
+<section aria-label="Selected frame for marking"><h3>Selected frame · editable</h3>
+<p id="position" aria-live="polite"></p>
+<div id="viewport"><div id="stage"><img id="source" alt="Selected source frame"><span id="marker" hidden></span><span id="palmMarker" hidden></span><span id="ghost" hidden aria-label="Interpolated trace guide"></span><span id="seedMarker" hidden aria-label="Model track center"></span></div></div></section>
+<section id="reference" aria-label="Pinned source reference" hidden>
+<h3>Pinned source · read only</h3><p id="referencePosition" aria-live="polite"></p>
+<div id="referenceViewport"><img id="referenceImage" alt=""></div>
+<p><small>Unmodified source image. Place ball and palm marks on the selected frame.</small></p>
+</section></div>
+<fieldset><legend>Selected ball in this frame</legend>
+<label>State <select id="state"><option value="">Unreviewed / choose state</option><option value="airborne">Airborne (A)</option><option value="held">Held (H)</option><option value="falling">Falling (F)</option><option value="occluded">Occluded (O)</option><option value="uncertain">Uncertain (U)</option></select></label>
+<button id="clear">Clear ball</button><span id="center"></span>
+<p><small>Click the ball center; click again to correct it. A click without a chosen state stays pending.
+Airborne = free flight, including ordinary descent; held = visibly retained by a hand;
+falling = visibly traveling past the expected receiving hand after a suspected miss; these require a center. Occluded = selected ball hidden, no center.
+Uncertain = identity or state cannot be resolved, center optional. Unreviewed = no decision, never absence evidence.
+No state or center is copied to the next frame.</small></p>
+</fieldset>
+<details id="tracePanel"><summary>Optional three-anchor trace guide</summary>
+<p>Mark three observed airborne centers on the same flight: first, middle and last.
+Select each frame and add it below, then freeze them. The dashed purple ghost is a visual guide;
+click the source ball itself to make an observation. It never creates or exports a mark.</p>
+<button id="addAnchor" type="button">Add selected airborne mark as anchor</button>
+<button id="clearAnchors" type="button">Clear guide</button><p id="anchorList">No anchors selected.</p>
+<label><input id="sameFlight" type="checkbox">These three marks belong to one uninterrupted airborne flight.</label>
+<button id="freezeGuide" type="button">Freeze and show guide</button>
+<p><small>Uses source timestamps, linear horizontal motion and quadratic vertical motion only within the anchor range.
+A contrary state anywhere inside the range suspends the guide. Unreviewed frames remain unreviewed.
+Invalid curvature, an unobserved apex or an offscreen curve disables it. Review clicks never move frozen anchors.
+Once a ghost is displayed, exports use Model / trace assisted (or Synthetic) to record visual assistance.</small></p></details>
+<details id="palmPanel"><summary>Receiving palm</summary>
+<p>Follow the same receiving hand across the window. The blue square marks the middle of its palm.</p>
+<label>Hand at reception <select id="hand"><option value="">Choose hand</option><option value="screen_left">Screen left</option><option value="screen_right">Screen right</option><option value="unknown">Side uncertain</option></select></label>
+<label>Palm in this frame <select id="palmState"><option value="">Unreviewed</option><option value="visible">Visible</option><option value="occluded">Occluded</option><option value="uncertain">Uncertain</option></select></label>
+<button id="markPalm" type="button">Place palm center</button><button id="clearPalm" type="button">Clear palm</button>
+<p id="relative"></p></details>
+<p><small>← / → step one decoded frame. A/H/F/O/U set state. Delete clears the selected object on this frame.
+Use native pixels and scroll for precise placement. Keys are inactive while typing in a field.</small></p>
+<p id="progress"></p><p id="message" role="status"></p>
+<button id="export">Export review JSON</button>
+<label>Import exported review <input id="import" type="file" accept="application/json,.json"></label>
+<p><small>Edits stay in this page's memory until exported. Export before closing or reloading. Import replaces all marks only after validating source and frame identity.
+Scripted clicks must use Synthetic; model-assisted review must use Model assisted.</small></p>
+</section>
+<h2 id="gallery">Static source gallery</h2><p>Select an image to inspect its native resolution. Gallery links work without JavaScript.</p>
+<main><!--CARDS--></main>
+<script id="manifest" type="application/json"><!--MANIFEST--></script>
+<script id="seedOverlay" type="application/json"><!--SEED-OVERLAY--></script>
+<script>
+'use strict';
+const manifest = JSON.parse(document.getElementById('manifest').textContent);
+const seedOverlay = JSON.parse(document.getElementById('seedOverlay').textContent);
+if (seedOverlay) document.getElementById('seed-control').hidden = false;
+const $ = id => document.getElementById(id);
+$('stage').style.setProperty('--fit-width', `${70*manifest.width/manifest.height}vh`);
+$('referenceImage').style.setProperty('--fit-width', `${70*manifest.width/manifest.height}vh`);
+const states = ['airborne','held','falling','occluded','uncertain'];
+const visible = ['airborne','held','falling'];
+const identity = ['frame_idx','source_pts_s','t','offset_s','image'];
+const sourceKeys = ['source_sha256','width','height','clock','timestamp_mode','source_pts_offset_s','target_t'];
+let marks = manifest.frames.map(() => ({state:null,center:null}));
+let palms = manifest.frames.map(() => ({state:null,center:null}));
+let pinned = null;
+let current = manifest.frames.findIndex(f => f.frame_idx === manifest.nearest_frame_idx);
+let dirty = false;
+let seedShown = false, seedSeen = false, seedEvidence = null;
+let anchorIndices = [], guide = null, guideSeen = false;
+// Pure geometry: actual irregular source PTS; never frame_idx / FPS.
+function buildTraceGuide(frames, observations, indices, width, height) {
+  if (indices.length !== 3 || new Set(indices).size !== 3) throw Error('Choose three distinct airborne frames.');
+  const sorted = [...indices].sort((a,b) => frames[a].source_pts_s-frames[b].source_pts_s);
+  if (sorted.some(i => !frames[i] || observations[i].state !== 'airborne' || !observations[i].center))
+    throw Error('All three anchors need observed airborne centers.');
+  const anchors = sorted.map(i => ({index:i,t:frames[i].source_pts_s,center:{...observations[i].center}}));
+  const [first,middle,last] = anchors, span = last.t-first.t, u = (middle.t-first.t)/span;
+  if (!(span > 0) || !(u >= .2 && u <= .8)) throw Error('Choose an anchor near the temporal middle of the range.');
+  const times = [0,u,1], xs = anchors.map(a => a.center.x), ys = anchors.map(a => a.center.y);
+  if (xs.some(x => !Number.isFinite(x) || x < 0 || x >= 1) || ys.some(y => !Number.isFinite(y) || y < 0 || y >= 1))
+    throw Error('Anchor centers must lie in the source image.');
+  const meanT = (1+u)/3, meanX = xs.reduce((a,b) => a+b)/3;
+  const vx = times.reduce((sum,t,i) => sum+(t-meanT)*(xs[i]-meanX),0) / times.reduce((sum,t) => sum+(t-meanT)**2,0);
+  const x0 = meanX-vx*meanT;
+  const ay = ((ys[1]-ys[0])-u*(ys[2]-ys[0]))/(u*u-u);
+  const by = ys[2]-ys[0]-ay, cy = ys[0], apex = -by/(2*ay);
+  if (!(ay > 0) || !Number.isFinite(apex) || apex <= 0 || apex >= 1)
+    throw Error('A visible apex inside the anchor range is required; choose a wider airborne span.');
+  const apexY = ay*apex*apex+by*apex+cy;
+  if (Math.min(ys[0],ys[2])-apexY <= .02*Math.min(width,height)/height)
+    throw Error('The marked span has too little visible rise and fall to constrain an apex.');
+  const at = t => { const q = (t-first.t)/span; return {x:x0+vx*q,y:ay*q*q+by*q+cy}; };
+  if ([first.t,first.t+apex*span,last.t].some(t => { const p=at(t); return p.x<0 || p.x>=1 || p.y<0 || p.y>=1; }))
+    throw Error('The fitted trace leaves the source image; review this flight without a guide.');
+  return {indices:sorted,anchors,first:first.t,last:last.t,at,width,height};
+}
+function traceBlockReason(candidate, frames, observations) {
+  if (!candidate) return 'Guide off.';
+  for (const anchor of candidate.anchors) {
+    const mark=observations[anchor.index];
+    if (mark.state !== 'airborne' || !mark.center || mark.center.x !== anchor.center.x || mark.center.y !== anchor.center.y)
+      return 'Anchor changed; freeze the three observed anchors again.';
+  }
+  if (frames.some((f,i) => f.source_pts_s >= candidate.first && f.source_pts_s <= candidate.last &&
+      observations[i].state !== null && observations[i].state !== 'airborne'))
+    return 'Guide suspended: a nonairborne or uncertain mark interrupts this range.';
+  return '';
+}
+function renderGuide() {
+  $('anchorList').textContent = anchorIndices.length ? `Selected anchor frames: ${anchorIndices.map(i=>manifest.frames[i].frame_idx).sort((a,b)=>a-b).join(', ')} (${anchorIndices.length}/3).` : 'No anchors selected.';
+  $('freezeGuide').disabled = anchorIndices.length !== 3 || !$('sameFlight').checked;
+  const reason = traceBlockReason(guide,manifest.frames,marks), f=manifest.frames[current];
+  const inRange = guide && f.source_pts_s >= guide.first && f.source_pts_s <= guide.last;
+  $('ghost').hidden = Boolean(reason || !inRange);
+  if (!reason && inRange) {
+    const point=guide.at(f.source_pts_s);
+    $('ghost').style.left=`${100*point.x}%`; $('ghost').style.top=`${100*point.y}%`;
+    if (!guideSeen) { guideSeen=true; dirty=true; }
+    if ($('method').value === 'human') $('method').value='model_assisted';
+  }
+  const mode=$('target').value === 'ball' ? 'Ball center marking' : 'Palm center marking';
+  $('guideStatus').textContent = reason || `${mode} · Frozen guide: frames ${manifest.frames[guide.indices[0]].frame_idx}–${manifest.frames[guide.indices[2]].frame_idx}${inRange ? ' · ghost visible' : ' · selected frame outside range'}.`;
+}
+$('addAnchor').onclick = () => {
+  if (marks[current].state !== 'airborne' || !marks[current].center) { announce('Mark an observed airborne center before choosing an anchor.'); return; }
+  if (anchorIndices.includes(current)) { announce('This frame is already an anchor.'); return; }
+  if (anchorIndices.length === 3) { announce('Clear the guide before selecting a different set of three anchors.'); return; }
+  anchorIndices.push(current); guide=null; $('sameFlight').checked=false; renderGuide();
+};
+$('clearAnchors').onclick = () => { anchorIndices=[];guide=null;$('sameFlight').checked=false;renderGuide(); };
+$('sameFlight').onchange = () => { if (!$('sameFlight').checked) guide=null;renderGuide(); };
+$('freezeGuide').onclick = () => {
+  if (!$('sameFlight').checked) { announce('Confirm that the three anchors follow one uninterrupted airborne flight.'); return; }
+  try {
+    const next=buildTraceGuide(manifest.frames,marks,anchorIndices,manifest.width,manifest.height);
+    const blocked=traceBlockReason(next,manifest.frames,marks);
+    if (blocked) throw Error(blocked);
+    guide=next;renderGuide();announce('Guide frozen. Place observations on the source ball, independently of the ghost.');
+  } catch(error) {guide=null;renderGuide();announce(`Guide refused: ${error.message}`);}
+};
+function announce(text) { $('message').textContent = text; }
+function assistedMethod(method) { return (guideSeen || seedSeen) && method === 'human' ? 'model_assisted' : method; }
+function setSeedShown(shown) {
+  seedShown = shown;
+  if (shown) { seedSeen = true; seedEvidence = seedOverlay; }
+  return assistedMethod($('method').value);
+}
+function addEvidence(review) {
+  review.review_method = assistedMethod(review.review_method);
+  if (seedSeen && seedEvidence) review.model_evidence = seedEvidence;
+  return review;
+}
+function restoreEvidence(review, evidence) {
+  if (evidence) { seedEvidence = evidence; seedSeen = true; }
+  return assistedMethod(review.review_method);
+}
+function validateModelEvidence(evidence) {
+  if (!evidence || evidence.kind !== 'experimental_pixel_track_overlay' ||
+      evidence.source_sha256 !== manifest.source_sha256 || evidence.width !== manifest.width ||
+      evidence.height !== manifest.height || evidence.clock !== manifest.clock ||
+      evidence.timestamp_mode !== manifest.timestamp_mode ||
+      (evidence.source_pts_offset_s !== undefined && evidence.source_pts_offset_s !== manifest.source_pts_offset_s) ||
+      !/^[0-9a-f]{64}$/.test(evidence.tracker_report_sha256 || '') ||
+      !Array.isArray(evidence.frames)) throw Error('Model evidence source differs.');
+  const byFrame = new Map(manifest.frames.map(f => [f.frame_idx, f])), seen = new Set();
+  const allowed = ['seed','observed','abstained_no_pixel_component',
+    'abstained_ambiguous_components','abstained_clock_gap'];
+  const frames = evidence.frames.map(row => {
+    const frame = row && byFrame.get(row.frame_idx);
+    if (!frame || seen.has(row.frame_idx) || !allowed.includes(row.status)) throw Error('Model evidence frame identity differs.');
+    seen.add(row.frame_idx);
+    if (row.source_pts_s !== undefined && row.source_pts_s !== frame.source_pts_s) throw Error('Model evidence PTS differs.');
+    if (row.t !== undefined && row.t !== frame.t) throw Error('Model evidence time differs.');
+    const center = row.center;
+    if (center !== null && (!center || !Number.isFinite(center.x) || !Number.isFinite(center.y) ||
+        center.x < 0 || center.x >= 1 || center.y < 0 || center.y >= 1 ||
+        !['seed','observed'].includes(row.status))) throw Error('Invalid model evidence center.');
+    if (['seed','observed'].includes(row.status) !== (center !== null)) throw Error('Model evidence status and center differ.');
+    return {...row,center:center === null ? null : {x:center.x,y:center.y}};
+  });
+  const canonical = value => Array.isArray(value) ? value.map(canonical) :
+    (value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k,canonical(value[k])])) : value);
+  if (seedOverlay && JSON.stringify(canonical(evidence)) !== JSON.stringify(canonical(seedOverlay)))
+    throw Error('Model evidence differs from the supplied overlay.');
+  return {...evidence,frames};
+}
+function incomplete(mark) {
+  return (mark.state === null && mark.center !== null) ||
+    (visible.includes(mark.state) && mark.center === null);
+}
+manifest.frames.forEach((f,i) => {
+  const option = document.createElement('option'); option.value = i;
+  option.textContent = String(f.frame_idx); $('frames').append(option);
+});
+function frameCaption(frame) {
+  return `Frame ${frame.frame_idx} · source ${frame.source_pts_s.toFixed(6)}s · session ${frame.t.toFixed(6)}s · ${manifest.width} × ${manifest.height} source pixels`;
+}
+function renderPin() {
+  $('reference').hidden = pinned === null;
+  $('comparison').classList.toggle('pinned', pinned !== null);
+  $('clearPin').disabled = pinned === null;
+  $('pin').textContent = pinned === null ? 'Pin selected source frame' : 'Replace pin with selected frame';
+  if (pinned === null) {
+    $('referenceImage').removeAttribute('src');
+    $('referenceImage').alt = '';
+    $('referencePosition').textContent = '';
+    return;
+  }
+  const frame = manifest.frames[pinned];
+  // Load only the original image, never the editable stage or its overlays.
+  $('referenceImage').src = frame.image;
+  $('referenceImage').alt = `Read-only source frame ${frame.frame_idx}`;
+  $('referencePosition').textContent = frameCaption(frame);
+}
+$('pin').onclick = () => {
+  pinned = current; renderPin(); announce('Source frame pinned for comparison. Marks apply only to the selected frame.');
+};
+$('clearPin').onclick = () => { pinned = null; renderPin(); announce('Source pin cleared.'); };
+function render() {
+  const f = manifest.frames[current], mark = marks[current];
+  if ($('source').getAttribute('src') !== f.image) $('source').src = f.image;
+  $('source').alt = `Source frame ${f.frame_idx}`;
+  $('frames').value = current; $('state').value = mark.state || '';
+  $('prev').disabled = current === 0; $('next').disabled = current === marks.length-1;
+  $('position').textContent = `${current+1}/${marks.length} · ${frameCaption(f)}`;
+  const palm = palms[current];
+  $('palmState').value = palm.state || '';
+  $('palmMarker').hidden = !palm.center;
+  if (palm.center) {
+    $('palmMarker').style.left = `${100*palm.center.x}%`;
+    $('palmMarker').style.top = `${100*palm.center.y}%`;
+  }
+  const paired = palm.center && mark.center && palm.state === 'visible' && visible.includes(mark.state);
+  $('relative').textContent = paired
+    ? `Ball minus palm in source pixels: x ${((mark.center.x-palm.center.x)*manifest.width).toFixed(1)}, y ${((mark.center.y-palm.center.y)*manifest.height).toFixed(1)} (positive down).`
+    : palm.state === 'visible' && !palm.center ? 'Click the center of the visible palm.' : '';
+  $('marker').hidden = mark.center === null;
+  if (mark.center) {
+    $('marker').style.left = `${mark.center.x*100}%`; $('marker').style.top = `${mark.center.y*100}%`;
+  }
+  const seed = seedOverlay && seedOverlay.frames.find(row => row.frame_idx === f.frame_idx);
+  $('seedMarker').hidden = !seedShown || !seed || !seed.center;
+  if (seedShown && seed) {
+    if (!seed.center) $('seedStatus').textContent = `Tracker ${seed.status.replaceAll('_',' ')} on frame ${f.frame_idx}; no center shown.`;
+    else {
+      $('seedMarker').style.left = `${seed.center.x*100}%`; $('seedMarker').style.top = `${seed.center.y*100}%`;
+      $('seedStatus').textContent = `Tracker ${seed.status} center on frame ${f.frame_idx}. This is model evidence, not a reviewed label.`;
+    }
+  } else if (seedShown) $('seedStatus').textContent = 'No tracker row for this frame.';
+  $('center').textContent = mark.center ? `${mark.state === null ? 'Pending center — choose a state:' : 'Center:'} (${(mark.center.x*manifest.width).toFixed(1)}, ${(mark.center.y*manifest.height).toFixed(1)}) source px` : 'No center';
+  const done = marks.filter(m => m.state && !incomplete(m)).length;
+  $('progress').textContent = `${done}/${marks.length} reviewed · ${marks.filter(m=>!m.state && m.center === null).length} unreviewed · ${marks.filter(incomplete).length} incomplete`;
+  renderGuide();
+}
+function select(index) { current = Math.max(0, Math.min(marks.length-1,index)); announce(''); render(); }
+function changeState(state) {
+  if (guide && anchorIndices.includes(current)) { guide=null;$('sameFlight').checked=false; }
+  $('target').value = 'ball';
+  marks[current].state = state || null;
+  if (!state || state === 'occluded') marks[current].center = null;
+  dirty = true; render();
+  announce(incomplete(marks[current]) ? 'Click this ball’s center to complete this frame.' : 'Frame updated; export to save.');
+}
+$('prev').onclick = () => select(current-1); $('next').onclick = () => select(current+1);
+$('frames').onchange = () => select(Number($('frames').value));
+$('state').onchange = () => changeState($('state').value);
+$('clear').onclick = () => changeState('');
+$('target').onchange = () => { if ($('target').value === 'palm') $('palmPanel').open = true; renderGuide(); };
+$('markPalm').onclick = () => { $('target').value = 'palm'; renderGuide(); announce('Click the receiving palm on the image.'); };
+$('hand').onchange = () => { dirty = true; };
+function palmState(state) {
+  const palm = palms[current];
+  palm.state = state || null;
+  if (palm.state !== 'visible') palm.center = null;
+  else $('target').value = 'palm';
+  dirty = true; render();
+}
+$('palmState').onchange = () => palmState($('palmState').value);
+$('clearPalm').onclick = () => palmState(null);
+$('source').onclick = event => {
+  if (!$('source').complete || !$('source').naturalWidth) { announce('Wait for this source frame to load before placing a center.'); return; }
+  if ($('target').value === 'ball' && marks[current].state === 'occluded') { announce('Choose a visible or uncertain state before placing a center.'); return; }
+  const rect = $('source').getBoundingClientRect();
+  const x = (event.clientX-rect.left)/rect.width, y = (event.clientY-rect.top)/rect.height;
+  if (x < 0 || x >= 1 || y < 0 || y >= 1) return;
+  if ($('target').value === 'palm') {
+    palms[current] = {state:'visible',center:{x,y}};
+    dirty = true; render(); announce('Palm center updated.'); return;
+  }
+  if (guide && anchorIndices.includes(current)) { guide=null;$('sameFlight').checked=false; }
+  marks[current] = {state:marks[current].state, center:{x,y}};
+  dirty = true; render();
+  announce(marks[current].state === null ? 'Pending center: choose a state to complete this frame.' : 'Center updated; export to save.');
+};
+$('zoom').onclick = () => {
+  const native = $('stage').classList.toggle('native'); $('zoom').setAttribute('aria-pressed',String(native));
+  $('zoom').textContent = native ? 'Fit frame' : 'Native pixels';
+};
+window.addEventListener('keydown', event => {
+  if (event.ctrlKey || event.metaKey || event.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(event.target.tagName)) return;
+  const keys = {a:'airborne',h:'held',f:'falling',o:'occluded',u:'uncertain'};
+  if (event.key === 'ArrowLeft') select(current-1);
+  else if (event.key === 'ArrowRight') select(current+1);
+  else if (event.key === 'Delete' || event.key === 'Backspace') {
+    if ($('target').value === 'palm') palmState(null); else changeState('');
+  }
+  else if (keys[event.key.toLowerCase()]) changeState(keys[event.key.toLowerCase()]);
+  else return;
+  event.preventDefault();
+});
+$('focal').oninput = () => { dirty=true;guide=null;anchorIndices=[];$('sameFlight').checked=false;renderGuide(); };
+$('method').onchange = () => {
+  dirty=true;
+  if ((guideSeen || seedSeen) && $('method').value === 'human') {
+    $('method').value='model_assisted';announce('Visual model assistance was shown in this session; retain assisted provenance on export.');
+  }
+};
+if (seedOverlay) $('showSeed').onchange = () => {
+  const method = setSeedShown($('showSeed').checked);
+  $('method').value = method;
+  dirty = seedShown || dirty;
+  $('seedStatus').textContent = seedShown ? 'Model overlay shown; exported review will record model assistance.' : 'Overlay off.';
+  render();
+};
+$('export').onclick = () => {
+  if (!$('focal').value.trim()) { announce('Enter a focal ball / flight ID.'); return; }
+  const unfinished = marks.findIndex(incomplete);
+  if (unfinished >= 0) {
+    select(unfinished); $('target').value = 'ball';
+    announce(marks[current].state === null
+      ? 'Pending center: choose a state or clear this frame before exporting.'
+      : 'This state requires a center. Click the ball, choose Uncertain, or clear this frame before exporting.');
+    return;
+  }
+  const paired = Boolean($('hand').value || palms.some(p => p.state !== null));
+  if (paired && !$('hand').value) {
+    $('palmPanel').open = true; $('hand').focus(); announce('Choose the receiving hand, or mark its side uncertain.'); return;
+  }
+  const pendingPalm = palms.findIndex(p => p.state === 'visible' && !p.center);
+  if (pendingPalm >= 0) {
+    select(pendingPalm); $('palmPanel').open = true; $('target').value = 'palm';
+    announce('Place this palm center, mark visibility uncertain, or clear it.'); return;
+  }
+  const review = {schema_version:paired ? 2 : 1,kind:'focal_flight_review',review_method:$('method').value,focal_id:$('focal').value.trim()};
+  addEvidence(review);
+  sourceKeys.forEach(k => review[k] = manifest[k]);
+  review.frames = manifest.frames.map((f,i) => ({...f,...marks[i]}));
+  if (paired) {
+    review.receiving_hand = $('hand').value;
+    review.frames.forEach((f,i) => { f.palm = palms[i]; });
+  }
+  const url = URL.createObjectURL(new Blob([JSON.stringify(review,null,2)+'\n'],{type:'application/json'}));
+  const link = document.createElement('a'); link.href = url; link.download = 'focal-flight-review.json'; link.click();
+  setTimeout(() => URL.revokeObjectURL(url),1000); dirty = false;
+  announce('Review exported. Keep the downloaded JSON to resume or correct marks.');
+};
+function validateReview(review) {
+  const paired = review.schema_version === 2;
+  if ((paired && !['screen_left','screen_right','unknown'].includes(review.receiving_hand))
+      || (!paired && 'receiving_hand' in review)) throw Error('Invalid receiving hand.');
+  if ((!paired && review.schema_version !== 1) || review.kind !== 'focal_flight_review' ||
+      !['human','model_assisted','synthetic'].includes(review.review_method) ||
+      typeof review.focal_id !== 'string' || !review.focal_id.trim() || review.focal_id.length > 120 ||
+      sourceKeys.some(k => review[k] !== manifest[k]) ||
+      !Array.isArray(review.frames) || review.frames.length !== marks.length) throw Error('Review source, schema, or frame selection differs.');
+  const next = review.frames.map((row,i) => {
+    if (!row || identity.some(k => row[k] !== manifest.frames[i][k])) throw Error('Review frame identity differs.');
+    const {state,center} = row;
+    if (state !== null && !states.includes(state)) throw Error('Unknown frame state.');
+    if (center !== null && (!center || typeof center.x !== 'number' || typeof center.y !== 'number' ||
+        !Number.isFinite(center.x) || !Number.isFinite(center.y) || center.x < 0 || center.x >= 1 || center.y < 0 || center.y >= 1)) throw Error('Invalid normalized center.');
+    if (((state === null || state === 'occluded') && center !== null) || (visible.includes(state) && center === null)) throw Error('Center does not match state semantics.');
+    const mark = {state,center:center === null ? null : {x:center.x,y:center.y}};
+    if (paired) {
+      const p = row.palm;
+      if (!p || ![null,'visible','occluded','uncertain'].includes(p.state)) throw Error('Invalid palm state.');
+      if (p.state === 'visible') {
+        if (!p.center || ![p.center.x,p.center.y].every(v => Number.isFinite(v) && v >= 0 && v < 1))
+          throw Error('Visible palm needs a center in the source frame.');
+      } else if (p.center !== null) throw Error('Only a visible palm can have a center.');
+      mark.palm = {state:p.state,center:p.center === null ? null : {x:p.center.x,y:p.center.y}};
+    } else if ('palm' in row) throw Error('Paired marks require a version 2 review.');
+    return mark;
+  });
+  return next;
+}
+$('import').onchange = async event => {
+  const file = event.target.files[0]; if (!file) return;
+  try {
+    const review = JSON.parse(await file.text()); const next = validateReview(review);
+    const incomingEvidence = review.model_evidence ? validateModelEvidence(review.model_evidence) : null;
+    palms = next.map(m => m.palm || {state:null,center:null});
+    marks = next.map(({state,center}) => ({state,center}));
+    $('hand').value = review.receiving_hand || '';
+    $('palmPanel').open = review.schema_version === 2; $('target').value = 'ball';
+    $('focal').value = review.focal_id;
+    $('method').value = restoreEvidence(review, incomingEvidence);
+    guide=null;anchorIndices=[];$('sameFlight').checked=false;
+    dirty = $('method').value !== review.review_method; render();
+    announce(dirty ? 'Imported marks. Assisted provenance is retained because visual assistance was used.' : 'Imported review; correct any frame and export a new JSON.');
+  } catch (error) { announce(`Import refused: ${error.message} Existing marks kept.`); }
+  event.target.value = '';
+};
+window.addEventListener('beforeunload', event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
+render();
+</script></html>

@@ -68,6 +68,21 @@ def test_red_hue_wrap_is_supported():
     frame[:] = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
     profile = register_ball(frame, 60, 60, 15)
     assert min(profile.hue, 180-profile.hue) < 2
+    assert profile.hue_halfwidth == 12
+    sampled = register_ball(frame, 60, 60, 15, sample_hue_width=True)
+    assert sampled.hue_halfwidth == 3
+
+
+def test_sampled_hue_width_tracks_normal_surface_span():
+    frame = np.zeros((120, 120, 3), dtype=np.uint8)
+    hsv = np.zeros_like(frame)
+    hsv[:, :, 1:] = (220, 180)
+    hsv[:, :60, 0], hsv[:, 60:, 0] = 40, 48
+    frame[:] = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    default = register_ball(frame, 60, 60, 15)
+    sampled = register_ball(frame, 60, 60, 15, sample_hue_width=True)
+    assert default.hue_halfwidth == 12
+    assert 3 <= sampled.hue_halfwidth < 12
 
 
 @pytest.mark.parametrize('selection', [(0, 0, 12), (80, 100, 3), (80., 100, 12),

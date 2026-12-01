@@ -22,6 +22,10 @@ from juggletrack.types import Arc, Detection, Run, SessionResult
 class AnalyzeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
+    estimate_contact_times: bool = True
+    recover_regular_cascades: bool = True
+    recover_stable_apexes: bool = True
+
     g_range: tuple[float, float] = (0.1, 8.0)
     resid_tol: float = Field(0.02, gt=0)
     min_points: int = Field(6, ge=1)
@@ -159,8 +163,9 @@ def _events_from_arcs(
 
 
 def analyze_detections(
-    dets: list[Detection], config: AnalyzeConfig | None = None
+    dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True
 ) -> SessionResult:
+    """Count offline sessions, or extract a sliding window without whole-recording recovery."""
     cfg = config or AnalyzeConfig()
     if not dets:
         return SessionResult()
@@ -180,6 +185,54 @@ def analyze_detections(
     )
     t_last = max(d.t for d in dets)
     result = _events_from_arcs(arcs, t_last, cfg)
+    if whole_recording and cfg.recover_regular_cascades and len(result.runs) >= 2:
+        from juggletrack.arcs.cascade import recover_cascade
+
+        recovered = recover_cascade(
+            dets, result, tol=.7 * cfg.resid_tol, min_points=cfg.min_points,
+            min_duration=cfg.min_duration, g_range=cfg.g_range,
+            max_gap=cfg.link_max_dt, max_distance=cfg.link_max_dist,
+        )
+        if recovered is not None:
+            flights, hand = recovered
+            candidate = _events_from_arcs(flights, t_last, cfg, hand_line_override=hand)
+            if (len(candidate.runs) == 1 and not candidate.drops
+                    and candidate.runs[0].catches == len(flights)):
+                result = candidate
+                result.meta["regular_cascade_recovered"] = 1
+    if (whole_recording and cfg.recover_stable_apexes and len(result.runs) == 1
+            and not result.drops and not result.meta.get("regular_cascade_recovered")):
+        from juggletrack.arcs.recover import (
+            accept_stable_flights, propose_apex_flights, stable_cohort,
+        )
+
+        hand = result.hand_line_y
+        run = result.runs[0]
+        kept_ids = set(run.arc_ids)
+        cohort = stable_cohort([a for a in arcs if a.id in kept_ids], hand, cfg.resid_tol)
+        if cohort is not None:
+            proposals = propose_apex_flights(
+                dets, resid_tol=cfg.resid_tol, link_max_dt=cfg.link_max_dt,
+                link_max_dist=cfg.link_max_dist, static_cell=cfg.static_cell,
+                static_max_span_s=cfg.static_max_span_s,
+            )
+            # A partial recovery has no evidence to join two streaks or extend
+            # their boundaries. Only add flights inside this established run.
+            proposals = [p for p in proposals if run.start_t <= p.apex_t() <= run.end_t]
+            augmented = accept_stable_flights(
+                arcs, proposals, hand, resid_tol=cfg.resid_tol,
+                min_points=cfg.min_points, min_duration=cfg.min_duration, cohort=cohort,
+            )
+            if len(augmented) > len(arcs):
+                candidate = _events_from_arcs(augmented, t_last, cfg, hand_line_override=hand)
+                if (len(candidate.runs) == 1 and not candidate.drops
+                        and kept_ids.issubset(candidate.runs[0].arc_ids)
+                        and candidate.runs[0].catches == run.catches + len(augmented) - len(arcs)):
+                    result = candidate
+    if whole_recording and cfg.estimate_contact_times and result.runs:
+        from juggletrack.events.contact_motion import timed_catches
+
+        result.catches = timed_catches(dets, result)
     # n_detections is the RAW input count (pre-clustering), matching
     # oracle_events' meaning of the same key (meschke_import.py) so the two
     # are comparable; n_detections_clustered is the post-clustering count,

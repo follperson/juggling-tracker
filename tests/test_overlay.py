@@ -111,3 +111,32 @@ def test_overlay_draws_no_hand_line_without_arcs(tmp_path):
     with VideoReader(out) as reader:
         top_rows = [frame[:2].max() for _, _, frame in reader.frames()]
     assert max(top_rows) < 100, top_rows
+
+
+def test_overlay_and_timing_benchmark_use_the_saved_clock(tmp_path, monkeypatch):
+    from juggletrack.eval.catch_timing import evaluate_catch_timing
+    from juggletrack.eval.labels import ReviewedCatchWindow
+    from juggletrack.events.catches import reported_catches
+    from juggletrack.pipeline import overlay
+    from juggletrack.types import Arc, Run, SessionResult
+
+    arc = Arc(id=0, t_start=0, t_end=.5, ay=1, by=-.5, cy=.65, bx=0, cx=.5,
+              n_points=16, rmse=0)
+    session = SessionResult(
+        arcs=[arc], hand_line_y=.65,
+        runs=[Run(start_t=0, end_t=.5, arc_ids=[arc.id], catches=1, throws=1)],
+    )
+    landing, = reported_catches(session)
+    assert landing.t == .5
+    session.catches = [landing.model_copy(update={
+        "t": .3, "timing_source": "ball_motion", "motion_interval_s": (.29, .31), "frame_idx": 9,
+    })]
+    window = ReviewedCatchWindow(start_t=0, end_t=.6, catches=[{"earliest_t": .29, "latest_t": .31}])
+    assert evaluate_catch_timing(session, [window])["tp"] == 1
+    hud = []
+    monkeypatch.setattr(overlay, "draw_hud", lambda frame, line: hud.append(line))
+    video = tmp_path / "source.mp4"
+    write_test_video(video, n_frames=18, fps=30.)
+    render_overlay(video, session, tmp_path / "replay.mp4")
+    assert "catches 0" in hud[8]
+    assert "catches 1" in hud[10]  # Before the geometric landing in frame 15.

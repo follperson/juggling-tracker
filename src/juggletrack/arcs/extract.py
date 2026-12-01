@@ -279,12 +279,8 @@ class _Moments:
         s[3] += p
         s[4] += p * dt
 
-    def fit_residuals(self, pts: np.ndarray) -> tuple[float, np.ndarray] | None:
-        """Least-squares parabola y(dt) and line x(dt) from the sums, evaluated
-        on ``pts`` (the summed points): the weighted y-rmse as fit_arc defines
-        it and the signed x residuals, or None when the system is too
-        ill-conditioned. The x system is the y system's leading 2x2 block, so
-        by Fischer's inequality passing the y check also clears the x one."""
+    def solve(self) -> tuple[float, float, float, float, float] | None:
+        """Weighted parabola and horizontal-line coefficients at ``t0``."""
         s0, s1, s2, s3, s4 = self.s
         c11 = s2 * s0 - s1 * s1  # also the determinant of the x system
         c12 = s2 * s1 - s3 * s0
@@ -302,9 +298,17 @@ class _Moments:
         bx = (s0 * self.sx[1] - s1 * self.sx[0]) / c11
         cx = (s2 * self.sx[0] - s1 * self.sx[1]) / c11
 
+        return ay, by, cy, bx, cx
+
+    def fit_residuals(self, pts: np.ndarray) -> tuple[float, np.ndarray] | None:
+        """Fit residuals from the running sums, or None for an unstable solve."""
+        fit = self.solve()
+        if fit is None:
+            return None
+        ay, by, cy, bx, cx = fit
         dt = pts[:, 0] - self.t0
         ry = ((ay * dt + by) * dt + cy - pts[:, 2]) * pts[:, 3]
-        return math.sqrt(float(ry @ ry) / s0), bx * dt + cx - pts[:, 1]
+        return math.sqrt(float(ry @ ry) / self.s[0]), bx * dt + cx - pts[:, 1]
 
 
 def _split_ballistic(arr: np.ndarray, idxs: list[int], resid_tol: float) -> list[list[int]]:

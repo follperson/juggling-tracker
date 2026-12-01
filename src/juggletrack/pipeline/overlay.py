@@ -1,13 +1,15 @@
 """Debug overlay: draw what the event core concluded on top of the source video."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import defaultdict
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import cv2
 
 from juggletrack.arcs.extract import assign_detections
-from juggletrack.events.catches import derive_events
+from juggletrack.events.catches import reported_catches
 from juggletrack.pipeline.draw import (
     draw_arc_tails,
     draw_detections,
@@ -15,8 +17,12 @@ from juggletrack.pipeline.draw import (
     draw_hand_line,
     draw_hud,
 )
-from juggletrack.types import Detection, SessionResult
+from juggletrack.types import Detection, SessionResult, run_hand_line
 from juggletrack.video.reader import VideoReader
+
+
+if TYPE_CHECKING:
+    from juggletrack.practice.patterns import RunPattern
 
 
 def render_overlay(
@@ -27,6 +33,7 @@ def render_overlay(
     detections: list[Detection] | None = None,
     tail_s: float = 0.4,
     dots: str = "verified",
+    patterns: list[RunPattern] | None = None,
 ) -> None:
     """Render the debug overlay.
 
@@ -51,12 +58,13 @@ def render_overlay(
     for d in dets:
         dets_by_frame[d.frame_idx].append(d)
 
-    _, catches = derive_events(session.arcs, session.hand_line_y)
+    by_arc = {c.arc_id: c.t for c in reported_catches(session)}
     catch_times_by_run = [
-        sorted(c.t for c in catches if c.arc_id in set(run.arc_ids))
+        sorted(by_arc[i] for i in run.arc_ids if i in by_arc)
         for run in session.runs
     ]
     arcs_by_id = {a.id: a for a in session.arcs}
+    by_run = {p.run_number: p for p in patterns or []}
 
     with VideoReader(video_path) as reader:
         w, h = reader.info.width, reader.info.height
@@ -67,22 +75,26 @@ def render_overlay(
             raise RuntimeError(f"cv2.VideoWriter failed to open: {out_path}")
 
         for idx, t, frame in reader.frames():
-            if session.arcs:
-                draw_hand_line(frame, session.hand_line_y)
-            draw_detections(frame, dets_by_frame.get(idx, []))
-            draw_arc_tails(frame, session.arcs, t, tail_s=tail_s)
-
             active = next(
                 (i for i, r in enumerate(session.runs) if r.start_t - 0.5 <= t <= r.end_t + 0.5),
                 None,
             )
+            if session.arcs:
+                height = (run_hand_line(session.runs[active], session.hand_line_y)
+                          if active is not None else session.hand_line_y)
+                draw_hand_line(frame, height)
+            draw_detections(frame, dets_by_frame.get(idx, []))
+            draw_arc_tails(frame, session.arcs, t, tail_s=tail_s)
             drops_so_far = sum(1 for d in session.drops if d.t <= t)
             if active is not None:
-                caught = sum(1 for ct in catch_times_by_run[active] if ct <= t)
+                caught = bisect_right(catch_times_by_run[active], t)
                 hud = f"run {active + 1}/{len(session.runs)}  catches {caught}  drops {drops_so_far}"
             else:
                 hud = f"runs {len(session.runs)}  drops {drops_so_far}"
             draw_hud(frame, hud)
+            if active is not None and (pattern := by_run.get(active + 1)):
+                if pattern.start_t <= t <= pattern.end_t:
+                    draw_hud(frame, pattern.family, y=48)
 
             for drop in session.drops:
                 if drop.t <= t <= drop.t + 0.5:

@@ -42,6 +42,9 @@ def test_remaining_analyze_defaults_are_pinned():
     (webcam_20260804_174639-640 went from 6 catches to 2) with every test
     passing."""
     assert AnalyzeConfig().model_dump(exclude={"cluster_merge_dist"}) == {
+        "estimate_contact_times": True,
+        "recover_regular_cascades": True,
+        "recover_stable_apexes": True,
         "g_range": (0.1, 8.0),
         "resid_tol": 0.02,
         "min_points": 6,

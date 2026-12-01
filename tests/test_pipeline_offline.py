@@ -122,3 +122,23 @@ def test_load_detections_names_the_file_line_and_field(tmp_path, bad_row, named)
     message = str(caught.value)
     assert message.startswith(f"{path}:4: "), message
     assert named in message
+
+
+@pytest.mark.parametrize(("saved", "stride", "enabled", "expected"), [
+    (False, 1, None, True), (False, 2, None, False), (True, 1, None, False),
+    (True, 1, True, True), (False, 1, False, False),
+])
+def test_source_pixel_recovery_defaults(video_path, sim, monkeypatch, saved, stride, enabled, expected):
+    from juggletrack.pipeline import color_recovery
+    from juggletrack.pipeline.offline import run_offline
+
+    calls = []
+
+    def recover(video, info, dets, session, cfg):
+        calls.append(video)
+        return session
+
+    monkeypatch.setattr(color_recovery, "supplement_color_runs", recover)
+    source = sim.detections if saved else FakeDetector(sim.detections)
+    run_offline(video_path, source, stride=stride, recover_color_runs=enabled)
+    assert bool(calls) == expected

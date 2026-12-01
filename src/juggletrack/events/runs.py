@@ -15,6 +15,21 @@ def estimate_period(throws: list[ThrowEvent], default: float = 0.5) -> float:
     return float(np.median(np.diff(ts)))
 
 
+def arc_landing_t(arc: Arc, hand_line: float) -> float:
+    """Fitted falling hand-line crossing, or observation end when unavailable."""
+    crossings = hand_line_crossings(arc, hand_line)
+    return crossings[1] if crossings else arc.t_end
+
+
+def flight_span_end(arcs: list[Arc], hand_line: float) -> float | None:
+    """Latest fitted landing owned by a group, independent of drop decisions.
+
+    This can be extrapolated beyond observation. It is neither a witnessed
+    catch nor proof that juggling continued without a drop.
+    """
+    return max((arc_landing_t(arc, hand_line) for arc in arcs), default=None)
+
+
 def segment_runs(
     arcs: list[Arc],
     throws: list[ThrowEvent],
@@ -31,19 +46,15 @@ def segment_runs(
         return []
     period = estimate_period(throws, default_period)
 
-    def arc_end(a: Arc) -> float:
-        crossings = hand_line_crossings(a, hand_line)
-        return crossings[1] if crossings else a.t_end
-
     groups: list[list[Arc]] = [[juggling_arcs[0]]]
-    cur_end = arc_end(juggling_arcs[0])
+    cur_end = arc_landing_t(juggling_arcs[0], hand_line)
     for a in juggling_arcs[1:]:
         if a.t_start > cur_end + gap_factor * period:
             groups.append([a])
-            cur_end = arc_end(a)
+            cur_end = arc_landing_t(a, hand_line)
         else:
             groups[-1].append(a)
-            cur_end = max(cur_end, arc_end(a))
+            cur_end = max(cur_end, arc_landing_t(a, hand_line))
 
     runs: list[Run] = []
     for group in groups:
@@ -53,7 +64,8 @@ def segment_runs(
         run_throws = sorted(e.t for e in throws if e.arc_id in ids)
         run_catches = [e for e in catches if e.arc_id in ids]
         start_t = run_throws[0]
-        end_t = max(arc_end(a) for a in group)
+        end_t = flight_span_end(group, hand_line)
+        assert end_t is not None  # groups are nonempty
         p = float(np.median(np.diff(run_throws))) if len(run_throws) >= 3 else None
         # Score periodicity over the arcs' OWN span (min t_start .. max
         # arc-end), not [start_t, end_t]: detect_drops later moves end_t to
@@ -68,12 +80,12 @@ def segment_runs(
         # true period (Meschke ground truth: period 1.19-2.89s, outside the
         # fixed default (0.2, 1.2)); falls back to that fixed default only
         # when the run has too few throws for its own period estimate.
-        # `arc_end(a)` (the hand-line crossing), not the raw `a.t_end`: a
+        # The hand-line crossing, not the raw `a.t_end`: a
         # real detection stream can keep tracking an arc past its own
         # analytic flight end (e.g. an uncaught ball still visible falling
         # toward the floor), and that extra tail is not part of "the arc's
         # own [flight] span" this comment means to bound the window by.
-        arc_span = (min(a.t_start for a in group), max(arc_end(a) for a in group))
+        arc_span = (min(a.t_start for a in group), end_t)
         lag_range = (max(0.1, 0.5 * p), 1.5 * p) if p else (0.2, 1.2)
         score, _ = periodicity_score(group, *arc_span, lag_range=lag_range)
         # periodicity_score returns None when the window can't be judged at

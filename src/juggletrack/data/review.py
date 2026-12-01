@@ -1,0 +1,481 @@
+"""Collect explicit frame reviews without showing detector predictions."""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Literal
+
+import cv2
+import numpy as np
+
+from juggletrack.eval.benchmark import _sha256
+from juggletrack.eval.reviewed_centers import (
+    ReviewedCenter,
+    ReviewedCenters,
+    ReviewedFrame,
+    same_frame_time,
+)
+from juggletrack.video.reader import VideoReader
+
+
+@dataclass
+class FrameDecision:
+    action: Literal["confirm", "empty", "skip", "quit"]
+    centers: list[ReviewedCenter] = field(default_factory=list)
+
+
+def select_frames(*, frame_count: int, start: int = 0, stop: int | None = None,
+                  stride: int = 30, max_frames: int = 30) -> list[int]:
+    """Preselect source indices; stop is exclusive, stride=1 is contiguous."""
+    stop = frame_count if stop is None else stop
+    if stride < 1 or max_frames < 1 or not 0 <= start < stop <= frame_count:
+        raise ValueError("require 0 <= start < stop <= frame count, stride/max_frames >= 1")
+    return list(range(start, stop, stride)[:max_frames])
+
+
+def _atomic_write(path: Path, content: bytes, expected: bytes | None):
+    """Replace only the revision we read; failed writes leave that revision intact."""
+    current = path.read_bytes() if path.exists() else None
+    if current != expected:
+        raise ValueError(f"review changed during collection; refusing to overwrite {path}")
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f'.{path.name}.',
+                                         delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def opencv_review_frame(frame: np.ndarray, idx: int, t: float) -> FrameDecision:
+    """Interactive clicks are provisional until Enter or explicit empty (E)."""
+    title = 'Juggletrack center review'
+    height, width = frame.shape[:2]
+    scale = min(1., 1280 / width, 760 / height)
+    shown_width, shown_height = max(1, round(width * scale)), max(1, round(height * scale))
+    full = (0, 0, width, height)
+    left, top, view_width, view_height = full
+    pointer = (shown_width // 2, shown_height // 2)
+    base = cv2.resize(frame, (shown_width, shown_height))
+    points: list[ReviewedCenter] = []
+    active = 'visible'
+    message = 'Review the entire frame. Uncertain ball? Use B (ambiguous).'
+    colors = {'airborne': (80, 240, 80), 'held': (240, 180, 60),
+              'visible': (60, 240, 240), 'ambiguous': (230, 100, 230)}
+
+    def mouse(event, x, y, flags, _param):
+        nonlocal pointer
+        if 0 <= x < shown_width and 0 <= y < shown_height:
+            pointer = (x, y)
+            if event == cv2.EVENT_LBUTTONDOWN:
+                points.append(ReviewedCenter(
+                    x=(left + x * view_width / shown_width) / width,
+                    y=(top + y * view_height / shown_height) / height, state=active,
+                ))
+        if event == cv2.EVENT_RBUTTONDOWN and points:
+            points.pop()
+
+    cv2.namedWindow(title, cv2.WINDOW_AUTOSIZE)
+    cv2.setMouseCallback(title, mouse)
+    try:
+        while True:
+            image = base.copy()
+            for i, point in enumerate(points, 1):
+                x = round((point.x * width - left) * shown_width / view_width)
+                y = round((point.y * height - top) * shown_height / view_height)
+                if not (0 <= x < shown_width and 0 <= y < shown_height):
+                    continue
+                color = colors[point.state]
+                cv2.drawMarker(image, (x, y), color, cv2.MARKER_CROSS, 12, 1)
+                cv2.putText(image, f'{i}:{point.state[0]}', (x + 6, y - 6),
+                            cv2.FONT_HERSHEY_SIMPLEX, .4, color, 1)
+            # A fixed-width footer keeps key help legible on portrait/tiny source frames.
+            canvas = np.zeros((shown_height + 125, max(880, shown_width), 3), dtype=np.uint8)
+            canvas[:shown_height, :shown_width] = image
+            lines = [f'Frame {idx} | decoded t={t:.6f}s | next click: {active} | {len(points)} points',
+                     'A airborne | H held | V visible | B ambiguous | left click adds',
+                     'Z zoom at pointer / full frame | U undo | Enter confirm | E empty',
+                     'S skip incomplete frame | Q quit (confirmed frames are saved)', message]
+            for i, line in enumerate(lines):
+                cv2.putText(canvas, line, (8, shown_height + 19 + i * 23),
+                            cv2.FONT_HERSHEY_SIMPLEX, .48, (240, 240, 240), 1)
+            cv2.imshow(title, canvas)
+            key = cv2.waitKey(30) & 0xff
+            if cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1 or key in (ord('q'), 27):
+                return FrameDecision('quit')
+            if key in (ord('a'), ord('h'), ord('v'), ord('b')):
+                active = {ord('a'): 'airborne', ord('h'): 'held',
+                          ord('v'): 'visible', ord('b'): 'ambiguous'}[key]
+            elif key == ord('z'):
+                if (left, top, view_width, view_height) == full:
+                    view_width, view_height = max(1, width // 4), max(1, height // 4)
+                    cx = round(pointer[0] * width / shown_width)
+                    cy = round(pointer[1] * height / shown_height)
+                    left = min(max(0, cx - view_width // 2), width - view_width)
+                    top = min(max(0, cy - view_height // 2), height - view_height)
+                else:
+                    left, top, view_width, view_height = full
+                crop = frame[top:top + view_height, left:left + view_width]
+                base = cv2.resize(crop, (shown_width, shown_height))
+            elif key in (ord('u'), 8, 127) and points:
+                points.pop()
+            elif key in (10, 13):
+                if points:
+                    return FrameDecision('confirm', points)
+                message = 'No points: use E to explicitly confirm an empty frame, or S to skip.'
+            elif key == ord('e'):
+                if not points:
+                    return FrameDecision('empty')
+                message = 'Undo all provisional points before confirming an empty frame.'
+            elif key == ord('s'):
+                return FrameDecision('skip')
+    finally:
+        cv2.destroyWindow(title)
+
+
+def collect_review(
+    video: Path, out: Path, *, start: int = 0, stop: int | None = None,
+    stride: int = 30, max_frames: int = 30,
+    review_method: Literal['human', 'model_assisted', 'synthetic'] = 'human',
+    reviewer: Callable[[np.ndarray, int, float], FrameDecision] = opencv_review_frame,
+) -> dict:
+    """Freeze a frame plan, resume confirmed reviews, checkpoint each new decision.
+
+    The callback is an explicit testing seam. Automated tests must use synthetic
+    provenance; it is not evidence of a human review. Unconfirmed/skip frames
+    never appear as empty labels. A POSIX advisory lock prevents simultaneous
+    collectors for an output; an interrupted process releases it automatically.
+    """
+    import fcntl
+
+    video, out = Path(video), Path(out)
+    plan_path = out.with_suffix(out.suffix + '.selection.json')
+    lock_path = out.with_suffix(out.suffix + '.lock')
+    if any(p.resolve() == video.resolve() for p in (out, plan_path, lock_path)):
+        raise ValueError('output must differ from source video')
+    if any(p.is_symlink() for p in (out, plan_path, lock_path)):
+        raise ValueError('review outputs must not be symlinks')
+    if review_method not in {'human', 'model_assisted', 'synthetic'}:
+        raise ValueError('unknown review method')
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError('another collector is using this review output') from exc
+        return _collect_locked(video, out, plan_path, start=start, stop=stop, stride=stride,
+                               max_frames=max_frames, review_method=review_method, reviewer=reviewer)
+
+
+def _collect_locked(video, out, plan_path, *, start, stop, stride, max_frames,
+                    review_method, reviewer):
+    def signature():
+        stat = video.stat()
+        return stat.st_size, stat.st_mtime_ns
+
+    source_stat = signature()
+    source_hash = _sha256(video)
+    if signature() != source_stat:
+        raise ValueError('source changed while hashing')
+    revision = out.read_bytes() if out.exists() else None
+    old = ReviewedCenters.model_validate_json(revision) if revision is not None else None
+    with VideoReader(video) as reader:
+        info = reader.info
+        selected = select_frames(frame_count=info.frame_count, start=start, stop=stop,
+                                 stride=stride, max_frames=max_frames)
+        plan = {'schema_version': 1, 'source_sha256': source_hash, 'width': info.width,
+                'height': info.height, 'review_method': review_method,
+                'selection': {'start': start, 'stop': stop, 'stride': stride,
+                              'max_frames': max_frames}, 'frame_indices': selected,
+                'clock': 'VideoReader decoded PTS with its documented fallback'}
+        if old and (old.source_sha256 != source_hash or old.width != info.width
+                    or old.height != info.height or old.review_method != review_method):
+            raise ValueError('existing review source, dimensions or review method differs')
+        if old and not {frame.frame_idx for frame in old.frames} <= set(selected):
+            raise ValueError('existing reviewed frames fall outside the requested selection')
+        if plan_path.exists():
+            if json.loads(plan_path.read_bytes()) != plan:
+                raise ValueError('selection differs from saved plan; resume with the original options')
+        else:
+            _atomic_write(plan_path, (json.dumps(plan, indent=2) + '\n').encode(), None)
+        confirmed = {frame.frame_idx: frame for frame in old.frames} if old else {}
+        remaining = set(selected)
+        skipped, saved, quit_early = 0, 0, False
+        for idx, t, frame in reader.frames():
+            if idx not in remaining:
+                continue
+            remaining.remove(idx)
+            if signature() != source_stat:
+                raise ValueError('source changed during review')
+            if (frame.shape[1], frame.shape[0]) != (info.width, info.height):
+                raise ValueError('decoded frame dimensions differ from source metadata')
+            if idx in confirmed:
+                if not same_frame_time(confirmed[idx].t, t):
+                    raise ValueError(f'existing review timestamp differs at frame {idx}')
+            else:
+                decision = reviewer(frame, idx, t)
+                if decision.action == 'quit':
+                    quit_early = True
+                    break
+                if decision.action == 'skip':
+                    skipped += 1
+                else:
+                    if (decision.action not in {'confirm', 'empty'}
+                            or bool(decision.centers) != (decision.action == 'confirm')):
+                        raise ValueError('confirm requires points; empty requires zero points')
+                    new_frame = ReviewedFrame(frame_idx=idx, t=t, centers=decision.centers)
+                    candidate = {**confirmed, idx: new_frame}
+                    review = ReviewedCenters(schema_version=1, review_method=review_method,
+                                             source_sha256=source_hash, width=info.width,
+                                             height=info.height,
+                                             frames=[candidate[i] for i in sorted(candidate)])
+                    if signature() != source_stat:
+                        raise ValueError('source changed during review')
+                    content = (review.model_dump_json(indent=2) + '\n').encode()
+                    _atomic_write(out, content, revision)
+                    revision, confirmed = content, candidate
+                    saved += 1
+            if not remaining:
+                break
+        if remaining and not quit_early:
+            raise ValueError(f'video ended before selected frame {min(remaining)}')
+    return {'selected': len(selected), 'confirmed': len(confirmed), 'newly_saved': saved,
+            'skipped': skipped, 'quit_early': quit_early,
+            'pending': len(selected) - len(confirmed), 'out': str(out), 'plan': str(plan_path)}
+
+
+def _source_frame_pts(video: Path) -> list[float]:
+    """Read stream-clock PTS, not OpenCV's potentially rebased POS_MSEC."""
+    import subprocess
+    from fractions import Fraction
+
+    try:
+        result = subprocess.run(
+            ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_frames',
+             '-show_entries', 'stream=time_base:frame=pts', '-of', 'json', str(video.resolve())],
+            check=True, capture_output=True, text=True)
+    except FileNotFoundError as exc:
+        raise ValueError('source-review requires ffprobe for original source PTS') from exc
+    except subprocess.CalledProcessError as exc:
+        raise ValueError('ffprobe could not read original source PTS') from exc
+    try:
+        metadata = json.loads(result.stdout)
+        time_base = Fraction(metadata['streams'][0]['time_base'])
+        pts = [float(int(row['pts']) * time_base) for row in metadata['frames']]
+    except (KeyError, ValueError, IndexError, TypeError, ZeroDivisionError) as exc:
+        raise ValueError('original source PTS unavailable') from exc
+    if not pts or any(not np.isfinite(t) for t in pts) or any(
+            b <= a for a, b in zip(pts, pts[1:])):
+        raise ValueError('original source PTS unavailable or non-increasing')
+    return pts
+
+
+def export_source_review(video: Path, out: Path, *, at: float | None = None,
+                         before: float | None = None, after: float | None = None, max_frames: int = 120,
+                         frames: tuple[int, int] | None = None,
+                         seed_track: Path | None = None,
+                         include_frames: tuple[int, ...] = ()) -> dict:
+    """Export an event-independent consecutive window with strict original PTS.
+
+    Native PNGs preserve every source pixel; HTML scales only the presentation.
+    Source indices count decoded frames from zero, not an FPS-derived seek.
+    """
+    import math
+    import shutil
+
+    if frames is not None:
+        if at is not None:
+            raise ValueError('choose either --frames FIRST LAST or --at, not both')
+        if before is not None or after is not None:
+            raise ValueError('before/after time windows cannot be used with --frames')
+        if (len(frames) != 2 or any(not isinstance(i, int) or i < 0 for i in frames)
+                or frames[1] < frames[0]):
+            raise ValueError('frames must be an inclusive nonnegative FIRST LAST range')
+        first_frame, last_frame = frames
+        if any(type(i) is not int or i < 0 for i in include_frames):
+            raise ValueError('included source frames must be nonnegative integers')
+        extras = {i for i in include_frames if not first_frame <= i <= last_frame}
+        if last_frame - first_frame + 1 + len(extras) > max_frames:
+            raise ValueError('frame range exceeds max_frames; shorten it or increase the cap')
+        decode_first, decode_last = min((first_frame, *include_frames)), max((last_frame, *include_frames))
+    else:
+        if include_frames:
+            raise ValueError('include_frames requires an inclusive --frames selection')
+        before = .15 if before is None else before
+        after = .3 if after is None else after
+        if (at is None or not math.isfinite(at) or at < 0
+                or not all(math.isfinite(t) and t >= 0 for t in (before, after))):
+            raise ValueError('require --at with finite nonnegative times, or an inclusive --frames range')
+    if max_frames < 1:
+        raise ValueError('max_frames must be >= 1')
+    video, out = Path(video), Path(out)
+    # Exclusive creation prevents overwriting either a source or a prior review.
+    out.mkdir(parents=True, exist_ok=False, mode=0o700)
+    try:
+        source_hash = _sha256(video)
+        pts = _source_frame_pts(video)
+        rows = []
+        first_pts = last_pts = None
+        with VideoReader(video) as reader:
+            for idx, reader_t, frame in reader.frames():
+                if idx >= len(pts):
+                    raise ValueError("decoded frame count differs from source PTS metadata")
+                t = pts[idx]
+                if first_pts is None:
+                    first_pts = t
+                last_pts = t
+                session_t = t - first_pts
+                if frames is None and abs(reader_t - session_t) > .002:
+                    raise ValueError(f"source/session decoder clocks disagree at frame {idx}")
+                if frames is not None:
+                    if idx > decode_last:
+                        break
+                    if idx < decode_first or not (first_frame <= idx <= last_frame or idx in extras):
+                        continue
+                elif session_t > at + after + 1e-9:
+                    break
+                elif session_t < at - before - 1e-9:
+                    continue
+                if len(rows) >= max_frames:
+                    raise ValueError('window exceeds max_frames; shorten it or increase the cap')
+                filename = f'frame_{idx:08d}.png'
+                if not cv2.imwrite(str(out / filename), frame):
+                    raise OSError(f'could not write source frame {idx}')
+                rows.append({'frame_idx': idx, 'source_pts_s': t,
+                             't': session_t,
+                             'offset_s': (session_t - at if at is not None else None),
+                             'image': filename})
+            else:
+                if last_pts is None or idx + 1 != len(pts):
+                    raise ValueError('decoded frame count differs from source PTS metadata')
+        if first_pts is None:
+            raise ValueError('decoded source has no frames')
+        if frames is not None:
+            if last_frame >= len(pts):
+                raise ValueError(f'frame range ends at {last_frame}, but source has {len(pts)} frames')
+            if len(rows) != last_frame - first_frame + 1 + len(extras):
+                raise ValueError('decoded source ended before all selected frames')
+            middle = first_frame + (last_frame - first_frame + 1) // 2
+            at = next(row['t'] for row in rows if row['frame_idx'] == middle)
+            for row in rows:
+                row['offset_s'] = row['t'] - at
+        elif not 0 <= at <= last_pts - first_pts + 1e-9:
+            raise ValueError('target is outside decoded source PTS bounds')
+        if not rows:
+            raise ValueError('no source frame in window; increase before/after')
+        if _sha256(video) != source_hash:
+            raise ValueError('source changed during export')
+        nearest_frame = min(rows, key=lambda r: abs(r['offset_s']))['frame_idx']
+        manifest = {'schema_version': 1, 'source_sha256': source_hash,
+                    'clock': 'session_seconds_zero_at_first_source_pts',
+                    'timestamp_mode': 'ffprobe_frame_pts_no_fallback',
+                    'source_pts_offset_s': first_pts,
+                    'frame_index': 'zero_based_decoded_source', 'nearest_frame_idx': nearest_frame,
+                    'target_t': at, 'target_source_pts_s': at + first_pts, 'before_s': before, 'after_s': after,
+                    'width': reader.info.width, 'height': reader.info.height,
+                    'frames': rows}
+        if frames is not None:
+            manifest.update(selection_mode='inclusive_decoded_frame_range',
+                            requested_frames=[first_frame, last_frame], before_s=None, after_s=None)
+            if extras:
+                manifest['included_frames'] = sorted(extras)
+        else:
+            manifest['selection_mode'] = 'session_time_window'
+        overlay = None
+        if seed_track is not None:
+            overlay = _validated_seed_overlay(Path(seed_track), manifest, out)
+        (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        cards = ''.join(
+            f'<figure id="frame-{r["frame_idx"]}"><figcaption>'
+            f'{"Nearest frame · " if r["frame_idx"] == nearest_frame else ""}'
+            f'Frame {r["frame_idx"]} · source '
+            f'{r["source_pts_s"]:.6f}s · session {r["t"]:.6f}s · '
+            f'offset {r["offset_s"]:+.6f}s</figcaption>'
+            f'<a href="{r["image"]}"><img src="{r["image"]}" '
+            f'alt="Source frame {r["frame_idx"]}" loading="lazy"></a></figure>' for r in rows)
+        template = Path(__file__).with_name('source_review.html').read_text()
+        frame_description = 'selected frames' if frames is not None and extras else 'consecutive frames'
+        summary = (f'<p>Session {at:.6f}s · source PTS {at + first_pts:.6f}s · '
+                   f'{len(rows)} {frame_description}</p>')
+        page = (template.replace('<!--SUMMARY-->', summary)
+                .replace('<!--NEAREST-->',
+                         f'<a href="#frame-{nearest_frame}">Jump to nearest frame</a>')
+                .replace('<!--CARDS-->', cards)
+                .replace('<!--MANIFEST-->', json.dumps(manifest))
+                .replace('<!--SEED-OVERLAY-->', json.dumps(overlay).replace('<', '\\u003c')))
+        (out / 'index.html').write_text(page)
+        return manifest
+    except BaseException:
+        shutil.rmtree(out)
+        raise
+
+
+def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path) -> dict:
+    """Validate a tracker report against source frames before exposing its marks."""
+    import hashlib
+    allowed_status = {'seed', 'observed', 'abstained_no_pixel_component',
+                      'abstained_ambiguous_components', 'abstained_clock_gap'}
+    report = json.loads(path.read_text())
+    if (not isinstance(report, dict)
+            or report.get('schema_version') != 1
+            or report.get('purpose') != 'experimental_pixel_track_not_catch_events'
+            or report.get('source_sha256') != manifest['source_sha256']
+            or report.get('width') != manifest['width']
+            or report.get('height') != manifest['height']
+            or report.get('clock') != manifest['clock']
+            or report.get('timestamp_mode') != manifest['timestamp_mode']
+            or report.get('source_pts_offset_s') != manifest['source_pts_offset_s']
+            or not isinstance(report.get('frames'), list)):
+        raise ValueError('seed track purpose or source identity differs')
+    images = {r['frame_idx']: r for r in manifest['frames']}
+    seen = set()
+    marks = []
+    for row in report['frames']:
+        if not isinstance(row, dict) or row.get('status') not in allowed_status:
+            raise ValueError('seed track has unknown row status')
+        idx = row.get('frame_idx')
+        if not isinstance(idx, int) or isinstance(idx, bool) or idx in seen:
+            raise ValueError('seed track frame indices must be unique integers')
+        seen.add(idx)
+        source = images.get(idx)
+        # Out-of-window rows are not part of this source review.
+        if source is None:
+            continue
+        if not isinstance(row.get('t'), (int, float)) or abs(row['t'] - source['t']) > 1e-6:
+            raise ValueError(f'seed track timestamp differs at frame {idx}')
+        rgb_hash = row.get('frame_rgb_sha256')
+        if rgb_hash is not None:
+            frame = cv2.imread(str(review_dir / source['image']), cv2.IMREAD_COLOR)
+            actual = hashlib.sha256(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).tobytes()).hexdigest()
+            if rgb_hash != actual:
+                raise ValueError(f'seed track RGB digest differs at frame {idx}')
+        elif row['status'] != 'abstained_clock_gap':
+            raise ValueError(f'seed track row lacks RGB digest at frame {idx}')
+        center = row.get('center_px')
+        if row['status'] in {'seed', 'observed'}:
+            if (not isinstance(center, list) or len(center) != 2
+                    or any(not isinstance(v, (int, float)) or not np.isfinite(v) for v in center)
+                    or not 0 <= center[0] < manifest['width']
+                    or not 0 <= center[1] < manifest['height']):
+                raise ValueError(f'invalid seed track center at frame {idx}')
+            marks.append({'frame_idx': idx, 'status': row['status'],
+                          'center': {'x': center[0] / manifest['width'],
+                                     'y': center[1] / manifest['height']}})
+        else:
+            marks.append({'frame_idx': idx, 'status': row['status'], 'center': None})
+    return {'kind': 'experimental_pixel_track_overlay',
+            'tracker_report_sha256': _sha256(path),
+            'source_sha256': report['source_sha256'], 'width': report['width'],
+            'height': report['height'], 'clock': report['clock'],
+            'timestamp_mode': report['timestamp_mode'],
+            'source_pts_offset_s': report['source_pts_offset_s'],
+            'method': report.get('method'), 'limitations': report.get('limitations'),
+            'frames': marks}
