@@ -387,3 +387,19 @@ and the opt-in persistent matcher gave this result. On the six other tested
 live replays, each matcher preserved its complete baseline confirmation
 ledger. The whole-recording analysis continues to use its separate receiving
 height and supports the fifth outdoor catch through explicit source review.
+
+### Measuring the wait for a live catch
+
+The recorded-source catch ledger now gives the delay between each fitted
+catch time and the video frame on which the live counter issued it. It also
+identifies the slowest catch by its one-based review index. On the outdoor
+640 replay above, that was catch 1. The difference from its fitted estimate
+was 5.905 seconds. Review of the last free frame and first retained frame put
+the wait from physical contact between 5.823 and 5.864 seconds.
+
+Across 20 replays of 11 distinct source videos, all 533 confirmations kept
+their original fitted flights, event times, issue frames and phases. The new
+report measured 532 feed confirmations. The remaining catch was added when
+the long replay closed, so it has no live issue delay. Both runs of the slip
+control had zero confirmations and an empty delay summary.
+See [recorded replay commands](../README.md#usage) for the ledger and review steps.
