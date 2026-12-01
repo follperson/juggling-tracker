@@ -112,13 +112,15 @@ def render_overlay(
             else:
                 hud = f"runs {len(session.runs)}  drops {drops_so_far}"
             draw_hud(frame, hud)
-            # Catch HUD padding must not hide a following run's active pattern.
-            pattern_active = next((i for i, run in enumerate(session.runs)
-                                   if run.start_t <= t <= run.end_t), None)
-            if pattern_active is not None and (pattern := by_run.get(pattern_active + 1)):
-                label = _pattern_label(pattern, t, window_starts.get(pattern_active + 1, []))
-                if label is not None:
-                    draw_hud(frame, label, y=48)
+            if active is not None and by_run:
+                pattern = by_run.get(active + 1)
+                # An earlier run's padded catch HUD may overlap the next window.
+                if window_starts and (pattern is None or not pattern.start_t <= t <= pattern.end_t):
+                    pattern = next((p for p in by_run.values() if p.start_t <= t <= p.end_t), None)
+                if pattern is not None:
+                    label = _pattern_label(pattern, t, window_starts.get(pattern.run_number, []))
+                    if label is not None:
+                        draw_hud(frame, label, y=48)
 
             for drop in session.drops:
                 if drop.t <= t <= drop.t + 0.5:
