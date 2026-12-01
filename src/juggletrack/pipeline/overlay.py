@@ -25,6 +25,22 @@ if TYPE_CHECKING:
     from juggletrack.practice.patterns import RunPattern
 
 
+def _pattern_label(pattern: RunPattern, t: float, window_starts: list[float]) -> str | None:
+    """Look up source-time evidence; skipped sparse bins remain unknown."""
+    if not pattern.start_t <= t <= pattern.end_t:
+        return None
+    review = getattr(pattern, "window_review", None)
+    if review is None:
+        return pattern.family
+    index = bisect_right(window_starts, t) - 1
+    if index >= 0:
+        window = review.windows[index]
+        if window.start_t <= t < window.end_t or (t == window.end_t == review.end_t):
+            qualifier = "; partial" if window.partial else ""
+            return f"window {window.window_index}{qualifier}: {window.evidence.family}"
+    return "window: undetermined (no assigned flight evidence)"
+
+
 def render_overlay(
     video_path: str | Path,
     session: SessionResult,
@@ -65,6 +81,10 @@ def render_overlay(
     ]
     arcs_by_id = {a.id: a for a in session.arcs}
     by_run = {p.run_number: p for p in patterns or []}
+    window_starts = {
+        p.run_number: [w.start_t for w in p.window_review.windows]
+        for p in patterns or [] if hasattr(p, "window_review")
+    }
 
     with VideoReader(video_path) as reader:
         w, h = reader.info.width, reader.info.height
@@ -92,9 +112,13 @@ def render_overlay(
             else:
                 hud = f"runs {len(session.runs)}  drops {drops_so_far}"
             draw_hud(frame, hud)
-            if active is not None and (pattern := by_run.get(active + 1)):
-                if pattern.start_t <= t <= pattern.end_t:
-                    draw_hud(frame, pattern.family, y=48)
+            # Catch HUD padding must not hide a following run's active pattern.
+            pattern_active = next((i for i, run in enumerate(session.runs)
+                                   if run.start_t <= t <= run.end_t), None)
+            if pattern_active is not None and (pattern := by_run.get(pattern_active + 1)):
+                label = _pattern_label(pattern, t, window_starts.get(pattern_active + 1, []))
+                if label is not None:
+                    draw_hud(frame, label, y=48)
 
             for drop in session.drops:
                 if drop.t <= t <= drop.t + 0.5:

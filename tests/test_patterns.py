@@ -433,3 +433,52 @@ def test_window_nonbinary_boundaries_match_assignment_and_partial_flags():
     report, = recognize_patterns(session, window_seconds=seconds)
     assert report.window_review.windows[-1].window_index == 12
     assert report.window_review.windows[-1].partial
+
+
+def test_analyze_window_sidecar_detached_report_and_overlay_agree(tmp_path, monkeypatch):
+    from juggletrack.pipeline import overlay
+    from juggletrack.pipeline.offline import save_detections_jsonl
+    from tests.helpers import write_test_video
+
+    sim = simulate_cascade(n_throws=30)
+    raw = tmp_path/'raw.mp4'
+    write_test_video(raw, n_frames=sim.detections[-1].frame_idx + 1)
+    replay = tmp_path/'detections.jsonl'
+    save_detections_jsonl(sim.detections, replay)
+    lines = []
+    original = overlay.draw_hud
+
+    def collect(frame, text, **kwargs):
+        if kwargs.get('y') == 48:
+            lines.append(text)
+        original(frame, text, **kwargs)
+
+    monkeypatch.setattr(overlay, 'draw_hud', collect)
+    runner = CliRunner()
+    out = tmp_path/'analyzed'
+    result = runner.invoke(app, ['analyze', str(raw), '--detections', str(replay),
+                                 '--out', str(out), '--pattern-window-seconds', '4'])
+    assert result.exit_code == 0, result.output
+    detached = tmp_path/'detached.json'
+    result = runner.invoke(app, ['patterns', str(out/'analysis.json'), '--window-seconds', '4',
+                                 '--out', str(detached)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(detached.read_text()) == json.loads((out/'patterns.json').read_text())
+    assert any(line.startswith('window 0: cascade-like') for line in lines)
+    assert any('undetermined' in line for line in lines)
+    assert (out/'overlay.mp4').stat().st_size > 0
+
+
+@pytest.mark.parametrize('seconds', ['0', '-1', 'nan', 'inf', '1e-320'])
+def test_analyze_window_rejects_invalid_duration_before_work(tmp_path, monkeypatch, seconds):
+    from juggletrack.pipeline import offline
+    from tests.helpers import write_test_video
+
+    raw = tmp_path/'raw.mp4'
+    write_test_video(raw, n_frames=2)
+    monkeypatch.setattr(offline, 'run_offline', lambda *a, **k: pytest.fail('analysis must not start'))
+    out = tmp_path/'must-not-exist'
+    result = CliRunner().invoke(app, ['analyze', str(raw), '--out', str(out),
+                                      '--pattern-window-seconds', seconds])
+    assert result.exit_code != 0
+    assert not out.exists()

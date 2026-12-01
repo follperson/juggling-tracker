@@ -174,6 +174,8 @@ def analyze(
     overlay: bool = typer.Option(True, help="Render debug overlay video"),
     show_patterns: bool = typer.Option(False, "--patterns",
         help="Write patterns.json and show the observed pattern during each run"),
+    pattern_window_seconds: float | None = typer.Option(None,
+        help="Review fixed source-time pattern windows; implies --patterns"),
     save_intermediates: bool = typer.Option(False, help="Save detections.jsonl"),
     recover_color_runs: bool | None = typer.Option(
         None, "--recover-color-runs/--no-recover-color-runs", show_default=False,
@@ -215,6 +217,21 @@ def analyze(
 
     from juggletrack.analyze import AnalyzeConfig
     from juggletrack.pipeline.offline import run_offline
+
+    if pattern_window_seconds is not None:
+        from math import isfinite
+
+        if not isfinite(pattern_window_seconds) or pattern_window_seconds <= 0:
+            raise typer.BadParameter("must be finite and positive", param_hint="--pattern-window-seconds")
+        from juggletrack.video.reader import VideoReader
+
+        # Reject obviously unrepresentable bins before detector setup or output
+        # creation. The classifier also checks actual source-clock bounds.
+        with VideoReader(video) as reader:
+            source_span = reader.info.duration
+        if source_span + pattern_window_seconds <= source_span:
+            raise typer.BadParameter("is below source-clock precision", param_hint="--pattern-window-seconds")
+        show_patterns = True
 
     try:
         config = AnalyzeConfig(link_max_dist=link_max_dist,
@@ -282,7 +299,7 @@ def analyze(
     if show_patterns:
         from juggletrack.practice.patterns import recognize_patterns
 
-        evidence = recognize_patterns(session)
+        evidence = recognize_patterns(session, window_seconds=pattern_window_seconds)
         _write_patterns(out_dir / "patterns.json", evidence)
     if overlay:
         from juggletrack.pipeline.overlay import render_overlay

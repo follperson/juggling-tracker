@@ -216,3 +216,11 @@ make candidates unknown even when a local family is named. Candidates remain
 conditional and do not establish an actual ball count. Omitting
 `--window-seconds` preserves the original report schema and behavior. This view
 helps select footage for review; it has no independent transition-accuracy claim.
+
+To include these windows during normal video analysis, use
+`juggletrack analyze practice.mp4 --pattern-window-seconds 4 --out practice-review`.
+This implies `--patterns`, writes the same window report as the detached command,
+and labels the active source-time window in the overlay, including undetermined
+windows and sparse gaps with unknown evidence. Lookups use decoded source-frame
+timestamps; an exported video's playback wall time may differ on variable-frame-rate
+sources. This offline review display makes no live-latency claim.
