@@ -66,12 +66,12 @@ signed source delay and reports the minimum, median and maximum for feed
 confirmations whose native source and engine clocks agree. Delays start at the
 fitted catch estimate, which requires source review before treating it as
 physical contact. Finalization, unavailable native clocks and clock mismatches
-are excluded with explicit reasons. These are source-time delays, not processing
-or display latency; no footage is copied into this report.
+are excluded with explicit reasons. Measuring processing or display latency
+requires a separate wall clock.
 Open the slowest eligible confirmation with
 `uv run juggletrack live-catch-review path/to/video.mp4 /tmp/catch-timing/live_session.json --catch-index N --around issue --out /tmp/slow-catch-review`,
 using `max_delay_catch_index` for `N`. Indices follow one-based confirmation
-order, including finalization entries; equal maximum delays select the first.
+order, including finalization entries. Equal maximum delays select the first.
 
 Analyze a recorded video (writes `analysis.json` + debug overlay):
 
