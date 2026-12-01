@@ -24,6 +24,7 @@ class _Candidate(BaseModel):
     arc: Arc
     event: CatchEvent
     search_stream: Literal["primary", "alternate"] | None = None
+    event_reference: Literal["observed_flight_end"] | None = None
 
 
 class _Report(BaseModel):
@@ -65,7 +66,7 @@ def export_catch_review(
         raise ValueError("candidate report differs from the video or expected schema")
     analysis = analysis_path.read_bytes()
     analysis_digest = hashlib.sha256(analysis).hexdigest()
-    if report.kind in {"catch_difference_review", "profile_flight_review"} and report.primary:
+    if report.kind in {"catch_difference_review", "profile_flight_review", "fitted_flight_review"} and report.primary:
         digest_matches = report.primary.get("analysis_sha256") == analysis_digest
         declared_count = report.primary.get("reported_catches")
     elif report.kind == "template_reception_review":
@@ -90,6 +91,10 @@ def export_catch_review(
     accepted_times = [event.t for event in accepted]
     for candidate in report.candidates:
         a, e = candidate.arc, candidate.event
+        if report.kind == "fitted_flight_review" and (
+            candidate.event_reference != "observed_flight_end" or e.t != a.t_end
+        ):
+            raise ValueError("fitted flight review needs an observed-end window anchor")
         if report.kind == "profile_flight_review" and candidate.search_stream is None:
             raise ValueError("profile flight is missing its detector stream")
         key = (candidate.search_stream if report.kind == "profile_flight_review" else None, a.id)
@@ -114,6 +119,7 @@ def export_catch_review(
                 arc=a.model_dump(),
                 event=e.model_dump(),
                 search_stream=key[0],
+                event_reference=candidate.event_reference,
                 frames=indices,
                 nearest=min(indices, key=lambda i: abs(times[i] - e.t)),
                 neighbors=[

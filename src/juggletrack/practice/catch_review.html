@@ -270,7 +270,9 @@ function draw() {
     ),
   );
   el('candidate').value = current;
-  el('model').textContent = `Estimated arrival ${c.event.t.toFixed(3)} s · Flight ${c.arc.id}`;
+  el('model').textContent = c.event_reference === 'observed_flight_end'
+    ? `Observed flight end ${c.event.t.toFixed(3)} s · Flight ${c.arc.id} · contact unverified`
+    : `Estimated arrival ${c.event.t.toFixed(3)} s · Flight ${c.arc.id}`;
   el('neighbors').textContent = c.neighbors.length
     ? 'Nearby automatic catches: ' + c.neighbors.map((v) => `${v.t.toFixed(3)} s`).join(', ')
     : 'No automatic catches in the primary analysis.';

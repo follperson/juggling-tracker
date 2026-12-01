@@ -47,6 +47,9 @@ el('held').onclick();
 el('accept').onclick();
 assert.equal(receipt().count_after_review, 8);
 const saved = receipt();
+restore(saved);
+restore(saved);
+assert.equal(receipt().count_after_review, 8); // reload replaces decisions, never adds again
 for (const key of ['source_sha256', 'report_sha256', 'count_after_review', 'pending']) {
   assert.throws(() => restore({...saved, [key]: 'wrong'}));
   assert.deepEqual(receipt(), saved);
