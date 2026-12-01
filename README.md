@@ -100,6 +100,25 @@ produce false positions and carried props can pass its witness. Review the
 export before using it; it does not classify catches. It cannot combine with
 `--merge-overlapping-profiles`. [Evidence and limits](docs/practice-results.md)
 
+To review early catches in a low-rate recording, supply the primary detections
+and extra color proposals from that same video. Each candidate includes its
+supporting frame indices. Its contribution to the count requires a source
+review of the released prop entering the hand and staying there.
+
+```bash
+uv run juggletrack balls propose practice.mp4 --profile green.json --ballistic-apex --out colors.jsonl
+uv run juggletrack reconcile-prefix practice.mp4 --detections primary/detections.jsonl --proposals colors.jsonl --out catches.json
+```
+
+To preserve the counts from a calibrated live session, include
+`--baseline-session live/live_session.json` from a persistent replay with
+`--catch-events`. To record a review, copy the report's `prefix_review`
+object into a JSON file. Set `review_method` to `human` or `model_assisted`
+and set each reviewed outcome to `retained`, `unretained`, or `uncertain`.
+Repeat the command with `--review decisions.json` and a new output path.
+Only `retained` adds a catch. The source and detection fingerprints bind
+decisions to this replay. [Phone and control results](docs/practice-results.md#low-frame-rate-catch-displacement)
+
 For a reproducible calibration package, provide a source circle and a declared
 exclusive cutoff in native session seconds (zero at the first source PTS):
 

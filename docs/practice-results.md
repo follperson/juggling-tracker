@@ -84,3 +84,45 @@ hand-contact accuracy. A [small fine-tuning pilot](synthetic-finetune-pilot-2026
 lost real center recall in both real-only and mixed arms, so neither fine-tuned
 checkpoint replaced v3. Private recording registers, source hashes, per-frame
 annotations and experiment receipts are outside the public release.
+
+## Low-frame-rate catch displacement
+
+Merging color positions into the primary detector changed the fit of an
+existing catch on the even-frame indoor replay. A single added position was
+sufficient to remove it. On the odd-frame replay the flight still fit, but
+observations earlier in the run shifted the estimated receiving height. Its
+projected contact moved from 137 to 163 ms beyond the last observed point,
+crossing the counter's 150 ms limit.
+
+The experimental offline `reconcile-prefix` command preserves the primary
+replay and looks for earlier flights in a separate replay with color positions.
+The two replays must agree on two consecutive primary flights. A proposed
+earlier flight needs supplemental positions on both sides of its apex. The
+report records the estimate, the later frame when the two replays agreed, and
+the supporting frames. The detector uses future frames. These times measure
+recorded-video reconstruction.
+
+| Indoor replay | Primary catches | Earlier mixed replay | After source review | Matches in five-catch window | Extra reports in window |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Even frames | 8 | 18 | 19 | 1/5 | 0 |
+| Odd frames | 9 | 19 | 20 | 3/5 | 0 |
+
+On each phase, the eleven added fits match eleven receptions previously
+reviewed on the original source. The phases sample the same performance.
+On a different phone, the correction retained 13 and 14 primary catches at
+the two native detector sizes, and 12 and 11 on its two half-rate phases. A
+separate July recording retained all 23. The correction added zero on these
+transfer runs. Existing errors include slips credited on both phones.
+On the dim native 15 fps archive recording, the mixed replay emitted three
+ambiguous reports. The revised method added zero and still missed the marked
+green reception.
+
+Two synthetic performances followed almost identical paths. In one the props
+were released and caught. In the other the props stayed in the hands. Both
+produced twelve candidates. A further control also proposed a slipped prop
+and its floor bounce. For this reason the automatic total uses the primary
+confirmations. A candidate enters the count only when its source review marks
+a retained reception. On films with a saved calibrated live baseline, the
+command checks the video, detector stream and native issue frames before
+adopting that ledger. If raw replay gives a different primary sequence, the
+saved baseline takes precedence and the command withholds the proposed prefix.
