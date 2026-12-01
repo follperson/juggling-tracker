@@ -2,6 +2,7 @@ import copy
 import json
 import shutil
 import subprocess
+from html.parser import HTMLParser
 from pathlib import Path
 
 import cv2
@@ -16,6 +17,50 @@ from juggletrack.pipeline.source_binding import sha256_file
 from juggletrack.video.reader import VideoReader
 from tests.helpers import write_test_video
 from tests.test_source_review import known_pts
+
+
+class _GalleryScripts(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.in_script = False
+        self.scripts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'script':
+            self.in_script = True
+
+    def handle_endtag(self, tag):
+        if tag == 'script':
+            self.in_script = False
+
+    def handle_data(self, text):
+        if self.in_script:
+            self.scripts.append(text)
+
+
+def _run_gallery_script(page, assertions):
+    """Run exported page startup and real handlers against a small DOM seam."""
+    if not shutil.which('node'):
+        pytest.skip('node unavailable')
+    parser = _GalleryScripts()
+    parser.feed(page)
+    dom = r'''const elements = {};
+function element() {
+  return {
+    value: '0', checked: false, style: {}, children: [],
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; },
+    setAttribute(key, value) { this[key] = value; },
+    click() {}
+  };
+}
+global.document = {
+  getElementById(id) { return elements[id] ??= element(); },
+  createElement: element
+};
+'''
+    return subprocess.run(['node', '-e', dom+'\n'.join(parser.scripts)+'\n'+assertions],
+                          check=True, capture_output=True, text=True).stdout
 
 
 @pytest.fixture
@@ -108,35 +153,30 @@ def test_cli_and_input_protection(case, tmp_path):
 
 
 def test_browser_load_validation_rejects_wrong_partial_and_duplicate_reviews(case, tmp_path):
-    if not shutil.which('node'):
-        pytest.skip('node unavailable')
     video, report, _, _, _ = case
-    result = export_prefix_review(video, report, tmp_path/'review')
+    export_prefix_review(video, report, tmp_path/'review')
     page = (tmp_path/'review/index.html').read_text()
-    function = page.split('function validated(v){', 1)[1].split("\n$('save')", 1)[0]
-    script = 'const data='+json.dumps(result)+';const allowed=["unreviewed","retained","unretained","uncertain"];\nfunction validated(v){'+function
-    script += '''
+    _run_gallery_script(page, '''
 validated(data.review);
-for(const change of [v=>v.input_id='a'.repeat(64),v=>v.decisions=[],
-v=>v.decisions.push(v.decisions[0]),v=>v.decisions[0].outcome='retained',
-v=>v.decisions[0].outcome='yes']) {
-const v=structuredClone(data.review);change(v);let rejected=false;
-try{validated(v)}catch(e){rejected=true}if(!rejected)throw Error('accepted invalid review');}
-const v=structuredClone(data.review);v.review_method='human';v.decisions[0].outcome='uncertain';validated(v);
-'''
-    subprocess.run(['node', '-e', script], check=True, capture_output=True, text=True)
-    # Exercise page startup and all frame navigation without browser/network APIs.
-    dom = '''
-const elements={};
-function element(){return {value:'0',checked:false,style:{},append(){},replaceChildren(){},
-setAttribute(){},click(){}};}
-global.document={getElementById(id){return elements[id]??=(element());},createElement:element};
-'''
-    full_script = page.split('<script>', 1)[1].split('</script>', 1)[0]
-    subprocess.run(['node', '-e', dom+full_script+'''
-$('marks').checked=true;
-for(let i=0;i<data.candidates[0].frames.length;i++){$('seek').value=i;showFrame();}
-'''], check=True, capture_output=True, text=True)
+for (const change of [v => v.input_id = 'a'.repeat(64), v => v.decisions = [],
+    v => v.decisions.push(v.decisions[0]), v => v.decisions[0].outcome = 'retained',
+    v => v.decisions[0].outcome = 'yes']) {
+  const v = structuredClone(data.review);
+  change(v);
+  let rejected = false;
+  try { validated(v); } catch (e) { rejected = true; }
+  if (!rejected) throw Error('accepted invalid review');
+}
+const v = structuredClone(data.review);
+v.review_method = 'human';
+v.decisions[0].outcome = 'uncertain';
+validated(v);
+$('marks').checked = true;
+for (let i = 0; i < data.candidates[0].frames.length; i++) {
+  $('seek').value = i;
+  $('seek').oninput();
+}
+''')
 
 
 @pytest.mark.parametrize('phase', [0, 1])
@@ -170,6 +210,12 @@ def test_parent_native_gallery_keeps_sample_identity_and_marks_skipped_frames(tm
     assert result.exit_code == 0, result.output
     manifest = json.loads((out/'manifest.json').read_text())
     entry = manifest['candidates'][0]
+    _run_gallery_script((out/'index.html').read_text(), '''
+const expected = `1: contact ${data.candidates[0].review_contact_t.toFixed(3)}s`;
+if ($('candidate').children[0].textContent !== expected) {
+  throw Error('candidate dropdown disagrees with parent contact clock');
+}
+''')
     assert manifest['review'] == data['prefix_review']
     assert manifest['source_sha256'] == sha256_file(parent)
     assert entry['review_contact_t'] == pytest.approx(pts[1]+receipt['source_session_offset_s'])
@@ -321,24 +367,24 @@ def test_fit_marker_uses_local_fit_time_with_parent_offset(case, tmp_path):
              frames=[dict(frame_idx=3, source_pts_s=sample_t+offset, t=sample_t+offset,
                           sample_t=sample_t, image='test.png', sample_observation=False,
                           candidate_support=False)])
-    function = page.split('function showFrame(){', 1)[1].split("\n$('marks').onchange", 1)[0]
-    script = '''const elements={};function $(id){return elements[id]??={value:'0',checked:true,style:{},setAttribute(k,v){this[k]=v;}};}
-'''+f"const current=0,data={{candidates:[{json.dumps(e)}]}};\nfunction showFrame(){{"+function+'''
+    actual = json.loads(_run_gallery_script(page,
+        f"data.candidates[0] = {json.dumps(e)};\n"+'''
+$('marks').checked = true;
+$('seek').value = 0;
 showFrame();
-const result={x:$('center').cx,y:$('center').cy,note:$('fitnote').textContent};
-data.candidates[0].frames[0].sample_t=data.candidates[0].candidate.fit.t_start-.01;
-showFrame();result.hiddenBefore=$('center').style.display;
-data.candidates[0].frames[0].sample_t=data.candidates[0].candidate.fit.t_end+.01;
-showFrame();result.hiddenAfter=$('center').style.display;
+const result = {x: $('center').cx, y: $('center').cy, note: $('fitnote').textContent};
+data.candidates[0].frames[0].sample_t = data.candidates[0].candidate.fit.t_start - .01;
+showFrame();
+result.hiddenBefore = $('center').style.display;
+data.candidates[0].frames[0].sample_t = data.candidates[0].candidate.fit.t_end + .01;
+showFrame();
+result.hiddenAfter = $('center').style.display;
 console.log(JSON.stringify(result));
-'''
-    actual = json.loads(subprocess.run(['node', '-e', script], check=True,
-                                      capture_output=True, text=True).stdout)
+'''))
     assert actual['x'] == pytest.approx(arc.x_at(sample_t))
     assert actual['y'] == pytest.approx(arc.y_at(sample_t))
     assert actual['hiddenBefore'] == actual['hiddenAfter'] == 'none'
     assert 'Interpolated fit on parent-only frame' in actual['note']
-    assert 'e.review_contact_t.toFixed(3)' in page
 
 
 def test_empty_report_disables_frame_controls_and_hides_stage(case, tmp_path):
@@ -352,17 +398,10 @@ def test_empty_report_disables_frame_controls_and_hides_stage(case, tmp_path):
     assert list(out.rglob('*.png')) == []
     page = (out/'index.html').read_text()
     assert 'aria-label="Selected source frame"' in page
-    if not shutil.which('node'):
-        pytest.skip('node unavailable')
-    script = page.split('<script>', 1)[1].split('</script>', 1)[0]
-    dom = '''const elements={};
-function element(){return {value:'0',checked:false,style:{},append(){},replaceChildren(){},
-setAttribute(){},click(){}};}
-global.document={getElementById(id){return elements[id]??=element();},createElement:element};
-'''
-    subprocess.run(['node', '-e', dom+script+'''
-for(const id of ['outcome','candidate','prev','play','next','seek','marks']){
-if(!$(id).disabled)throw Error('enabled empty control '+id);}
-if($('stage').style.display!=='none')throw Error('empty image stage still visible');
+    _run_gallery_script(page, '''
+for (const id of ['outcome', 'candidate', 'prev', 'play', 'next', 'seek', 'marks']) {
+  if (!$(id).disabled) throw Error('enabled empty control ' + id);
+}
+if ($('stage').style.display !== 'none') throw Error('empty image stage still visible');
 $('marks').onchange();
-'''], check=True, capture_output=True, text=True)
+''')
