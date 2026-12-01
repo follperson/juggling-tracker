@@ -311,3 +311,99 @@ def test_two_tone_ball_keeps_its_orientation_while_settled(tmp_path):
         frame = cv2.imread(str(scene / 'images' / f'frame_{idx:06d}.jpg'))
         patches.append(frame[y:y+h, x:x+w])
     assert all(np.array_equal(patches[0], patch) for patch in patches[1:])
+
+
+@pytest.mark.parametrize('rgb', [(0, 0, 0), (231, 47, 19)])
+def test_rgb_cli_preserves_geometry_and_records_color(tmp_path, monkeypatch, rgb):
+    for name, extra in [('default', []), ('override', ['--ball-rgb', *map(str, rgb)])]:
+        monkeypatch.setattr('sys.argv', [
+            'synthetic', '--out', str(tmp_path / name), '--scenes', '2',
+            '--modes', 'held', 'negative', '--width', '80', '--height', '60',
+            '--frames', '3', '--seed', '17', *extra])
+        main()
+    for scene in ['scene_0000', 'scene_0001']:
+        left = tmp_path / 'default' / 'sources' / scene
+        right = tmp_path / 'override' / 'sources' / scene
+        before = json.loads((left / 'manifest.json').read_text())
+        after = json.loads((right / 'manifest.json').read_text())
+        assert 'ball_rgb' not in before['config']
+        assert after['config'].pop('ball_rgb') == list(rgb)
+        assert before == after
+        for file in ['annotations.json', 'detections.jsonl', 'masks/frame_000000.png']:
+            assert (left / file).read_bytes() == (right / file).read_bytes()
+        images_equal = (left / 'images/frame_000000.jpg').read_bytes() == (
+            right / 'images/frame_000000.jpg').read_bytes()
+        assert images_equal == (scene == 'scene_0001')
+        if scene == 'scene_0000':
+            frame = cv2.imread(str(right / 'images/frame_000000.jpg'))
+            mask = cv2.imread(str(right / 'masks/frame_000000.png'), cv2.IMREAD_UNCHANGED)
+            mean_bgr = frame[mask > 0].mean(axis=0)
+            if rgb == (0, 0, 0):
+                assert mean_bgr.max() < 35
+            else:
+                assert mean_bgr[2] > mean_bgr[1] > mean_bgr[0]
+
+
+@pytest.mark.parametrize('channels', [['256', '0', '0'], ['-1', '0', '0'],
+                                     ['1.5', '0', '0'], ['1', '2'], ['1', '2', '3', '4']])
+def test_invalid_rgb_cli_rejected_before_writes(tmp_path, monkeypatch, channels):
+    out = tmp_path / 'invalid'
+    monkeypatch.setattr('sys.argv', ['synthetic', '--out', str(out), '--ball-rgb', *channels])
+    with pytest.raises(SystemExit):
+        main()
+    assert not out.exists()
+
+
+@pytest.mark.parametrize('rgb', [(0, 0), (1, 2, 3, 4), (0., 2, 3), (False, 2, 3),
+                                 (-1, 2, 3), (0, 2, 256)])
+def test_invalid_rgb_config_rejected_before_writes(tmp_path, rgb):
+    out = tmp_path / 'invalid'
+    with pytest.raises(ValueError, match='ball RGB'):
+        generate_scene(out, mode='held', seed=0, config=SceneConfig(ball_rgb=rgb))
+    assert not out.exists()
+
+
+@pytest.mark.parametrize('two_tone', [False, True])
+def test_rgb_changes_all_ball_base_colors_only(two_tone):
+    bg = np.full((60, 80, 3), 100, dtype=np.uint8)
+    positions = {1: (.2, .5), 2: (.5, .5), 3: (.8, .5)}
+    kwargs = {'radius': 6, 'panel_angles': {i: 0 for i in positions} if two_tone else None}
+    black, mask, labels = render_frame(bg, positions, ball_color_bgr=(0, 0, 0), **kwargs)
+    red, red_mask, red_labels = render_frame(bg, positions, ball_color_bgr=(19, 47, 231), **kwargs)
+    assert np.array_equal(mask, red_mask)
+    assert labels == red_labels
+    assert np.array_equal(black[mask == 0], red[mask == 0])
+    for ball in positions:
+        changed = np.any(black != red, axis=2) & (mask == ball)
+        assert changed.any()
+        assert np.all(red[changed, 2] > red[changed, 1])
+        assert np.all(red[changed, 1] > red[changed, 0])
+        if two_tone:
+            white = (mask == ball) & ~changed
+            assert white.any()
+            assert np.all(black[white, 0] > 0)
+
+
+@pytest.mark.parametrize('mode', ['cascade', 'drop', 'drop-continue', 'held', 'negative'])
+def test_rgb_preserves_blur_sampling_and_mode_semantics(tmp_path, mode):
+    controls = dict(width=80, height=60, frames=90, radius=2,
+                    motion_blur=True, two_tone=True, exposure_tracks=True)
+    before = generate_scene(tmp_path / 'before', mode=mode, seed=17,
+                            config=SceneConfig(**controls))
+    after = generate_scene(tmp_path / 'after', mode=mode, seed=17,
+                           config=SceneConfig(**controls, ball_rgb=(0, 0, 0)))
+    after['config'].pop('ball_rgb')
+    assert before == after
+    for file in ['annotations.json', 'detections.jsonl', 'exposure_tracks.json']:
+        assert (tmp_path / 'before' / file).read_bytes() == (tmp_path / 'after' / file).read_bytes()
+    for path in (tmp_path / 'before' / 'masks').iterdir():
+        assert path.read_bytes() == (tmp_path / 'after' / 'masks' / path.name).read_bytes()
+
+
+def test_rgb_backdrop_uses_overridden_bgr_shade(tmp_path):
+    from juggletrack.data.synthetic import _background
+
+    config = SceneConfig(width=80, height=60, clutter=0, noise=0,
+                         ball_color_backdrop=(.2, .2, .8, .8))
+    bg = _background(config, np.random.default_rng(0), ball_color_bgr=(20, 60, 200))
+    assert tuple(bg[30, 40]) == (9, 27, 90)

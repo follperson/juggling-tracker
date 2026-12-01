@@ -1,9 +1,8 @@
 # Research plan for counting a practice session
 
-> Current results, December 1, 2026: [cumulative release results](practice-results.md)
-> describe the changed offline defaults, opt-out flags, live experiments and
-> measured limits. The observations below preserve the earlier research plan;
-> historical counts describe the detector and counter at that time.
+> The [December 1 improvement evaluation](practice-results.md#december-1-evaluation)
+> covers catch counts, timing, dark-prop tracking and pattern recognition.
+> The observations below document the earlier research plan and its baselines.
 
 Can a juggler trust the reported streak, tell where it ended, and correct a mistake by replaying the recording? Start with normal-speed phone video of a solo three-ball cascade. Preserve separate evidence for other ball counts, patterns and camera setups as they enter the study. The unit of generalization is a new practice session.
 

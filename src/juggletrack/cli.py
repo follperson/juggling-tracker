@@ -154,12 +154,17 @@ def _check_report_output(out: Path, inputs: list[Path]) -> None:
 
 
 @contextmanager
-def _atomic_report(out: Path):
+def _atomic_report(out: Path, *, overwrite: bool = True):
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent) as tmp:
         path = Path(tmp) / "report"
         yield path
-        path.replace(out)
+        if overwrite:
+            path.replace(out)
+        else:
+            # Both names are on the same filesystem; link publishes atomically
+            # and fails if another writer created the requested NEW output.
+            os.link(path, out)
 
 
 def _write_patterns(out: Path, evidence: list[RunPattern]) -> None:
@@ -1668,6 +1673,28 @@ def review_template_events(
     except (ValueError, OSError, cv2.error) as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo(f"{report['candidate_count']} candidate receptions for review outside accepted runs -> {out}")
+
+
+@balls.command("propose-temporal")
+def propose_temporal(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    out: Path = typer.Option(..., help="Write a NEW source-bound review JSON, not detector JSONL"),
+) -> None:
+    """Review unseeded temporal silhouettes; requires five future source frames."""
+    import cv2
+
+    from juggletrack.detect.temporal import temporal_report
+
+    try:
+        _check_report_output(out, [video])
+        if out.exists():
+            raise ValueError("temporal output must be a new file")
+        report = temporal_report(video)
+        with _atomic_report(out, overwrite=False) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    except (OSError, ValueError, cv2.error) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Saved {report['candidate_count']} review-only temporal candidates -> {out}")
 
 
 @balls.command("propose-templates")

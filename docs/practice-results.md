@@ -16,17 +16,23 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
-The catch-review gallery lets a reviewer follow a proposed catch on the original
-phone video, including the frames omitted in a half-rate replay. Restoring
-the saved reviews in the gallery reproduced the same catch decisions. A
-separate test found that pixels next to an airborne ball often looked like
-a grip, so the counter still requires review before adding these catches.
-[Original-frame review and grip test](#reviewing-the-frames-that-sampling-omitted)
+## December 1 evaluation
 
-These results use the v3 detector and development recordings. Private phone
-reviews were model-assisted and await independent human adjudication.
-[Integrated counter update](https://github.com/follperson/juggling-tracker/pull/58),
-[Source-reviewed recovery](https://github.com/follperson/juggling-tracker/pull/59)
+| What changed | Measured result | What the evidence covers |
+| --- | --- | --- |
+| Catch reconstruction | Across 22 recordings, matches rose from 1,016 to 1,160 of 1,485 complete flights. Duplicate or unmatched reports stayed at ten. | Track-derived references from the development corpus. The 177/177 cascade is one of these recordings. |
+| Contact timestamps | On three reviewed cascade catches, errors fell from 249, 315 and 260 ms to 44, 177 and 0 ms. | These are distances to the first-contact interval. The gain on the ordinary-speed development panel was smaller than one frame. |
+| Half-rate catch review | Source review retained the genuine catch displaced on each replay. The gallery now shows 137 original frames omitted from the even sample and 123 from the odd sample. | Both samples use the same performance. Other phones gained zero catches, and the December and July recordings retained known false catches. |
+| Dark-prop localization | On one indoor flight, the v3 detector missed all eight marked positions at both sizes. A new offline motion method returned a candidate near the ball on all eight frames. On a second phone clip it covered 21/23 airborne marks. | This provides positions to inspect. The method also selected hair, clothing and moving held props. Neither detector size reported the marked reception on either clip. |
+| Pattern recognition | On 35 recordings, twelve-second windows identified cascade-like passages in two runs whose whole-run pattern was undetermined. | Of 252 occupied windows, 45 were cascade-like, three showed alternating landings and 204 were undetermined. Advance drop-warning accuracy remains unmeasured. |
+
+The phone annotations are model-assisted and await independent human review.
+The measured catch gains apply to the scored recordings and intervals.
+[Integrated counter update](https://github.com/follperson/juggling-tracker/pull/58) ·
+[Source-reviewed recovery](https://github.com/follperson/juggling-tracker/pull/59) ·
+[Original-frame gallery](https://github.com/follperson/juggling-tracker/pull/60) ·
+[Pattern-window evaluation](pattern-recognition.md#measured-window-coverage) ·
+[Dark-prop measurements](#dark-prop-localization-and-catch-recovery)
 
 ## Offline defaults and opting out
 
@@ -233,7 +239,7 @@ direction. These overlapping windows came from one recording and used
 model-assisted center marks. The cue remains experimental.
 
 
-### A dark prop on another phone recording
+## Dark-prop localization and catch recovery
 
 A reviewer marked one retained reception and a separate carried interval on
 the original frames before inspecting predictions. Both v3 resolutions missed
@@ -253,3 +259,68 @@ frames. An experimental filter for small dark regions produced 227 proposals
 across those frames. Its two candidates near the marked ball both merged the
 ball with the juggler’s hair. The experiment produced no isolated track of
 the ball.
+
+### Locating the prop in original phone frames
+
+The offline `balls propose-temporal` command compares each frame with four
+nearby frames to find small regions that darkened. It needs five future
+frames, about 0.21 seconds on these July recordings. It exports source
+timestamps and candidate boxes for review. [Command and output format](center-review.md#offline-temporal-silhouettes)
+
+On the eight indoor frames, the method returned **206** candidate regions.
+Source crops showed some of the moving ball on all eight frames. One image
+split the ball into two pieces, and several boxes also included hair or face
+pixels. On two of those frames alone, visual review identified 38 boxes on
+the juggler’s checked shorts. The method also returned 283 boxes in an
+eleven-frame carry. This volume of unrelated motion makes it unsuitable for
+issuing catch confirmations on its own.
+
+A second recording from the same day showed two dark props outdoors against
+foliage. The reviewer marked their airborne centers and followed the first
+prop into and through a retained catch before viewing predictions. The
+matching radius was 37.8 native pixels. A candidate could match only one
+mark per frame, including during the overlap between the two flights.
+
+| Method | First flight | Second flight | First prop carried after contact | All boxes across 19 marked frames | Boxes without a matching mark |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| v3 at 640 | 11/11 | 9/12 | 0/3 | 71 | 51 |
+| v3 at 1,280 | 7/11 | 5/12 | 0/3 | 41 | 29 |
+| Temporal regions | 9/11 | 12/12 | 1/3 | 622 | 600 |
+
+Neither v3 run reported a catch in the two-second review window. At 640,
+all eleven observations on the first flight survived initial filtering. The
+fitter built an accurate ten-point arc, then merged it with a later
+near-stationary group of points. The merge reduced its estimated vertical
+acceleration below the accepted range, and the extractor discarded it. At
+1,280, the seven-point arc fit the marked ball to a median 1.38 pixels, but
+the estimated receiving height was above the apex. The event logic therefore
+found no crossing. These are two distinct ways that accurate ball positions
+can still yield a missed catch.
+
+The 600 unmatched temporal boxes give a sense of the
+review workload. Only two flights and three carried positions were labeled,
+so whole-frame precision cannot be calculated. Both July clips had prior
+development exposure. A new performance with independently labeled flights,
+hand contacts and non-ball movement is needed to measure transfer.
+
+### What color and tracking controls explain
+
+In 21 synthetic scenes, changing the ball color preserved every instance mask,
+annotation, scripted event and trajectory in each paired comparison. Across
+three cascade seeds, the 640-pixel detector matched **249/394** visible centers
+for charcoal props versus **159/394** for the default palette. These scenes
+made the dark props easier for v3 to locate. The missing ingredient in the
+phone recording remains open. [Paired synthetic controls](synthetic-data.md#paired-ball-color-measurement)
+
+On the charcoal scenes the temporal method matched 369/394 centers in flight
+and 442/558 centers while the balls were carried. Both methods returned zero
+boxes on 186 frames of static, ball-free backgrounds. The real phone frames
+with moving clothing were a harder control.
+
+A separate tracker initialized with a manually supplied center followed four
+of seven subsequent indoor positions before losing the prop. Outdoors it
+followed one of ten subsequent positions on the first flight and six of
+eleven on the second. A different tracker that checked its motion in both
+directions followed stationary foliage through all eleven labeled positions
+of a missed flight. These trials gave no basis for adding a catch from a
+tracked patch alone.

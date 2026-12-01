@@ -14,7 +14,13 @@ A cascade alternates hands. A drop follows the same throw physics through a miss
 
 The seed controls each scene's background, throw spacing, flight height, hand spacing and position in the frame. Balls keep the same color and instance ID through a scene. A ball first appears at its first release. The display uses simple shaded discs, a fixed camera and a static background. Held balls have no visible human hands. Use `--clutter` and `--noise` for background variation and `--occluder .48 .35 .53 .72` for a foreground rectangle in normalized left, top, right, bottom coordinates. An unobstructed disc spans `2 * radius + 1` source pixels.
 
-To make a static patch in the first ball's hue for a controlled appearance comparison, add `--ball-color-backdrop X0 Y0 X1 Y1` with normalized xyxy coordinates, for example `--ball-color-backdrop .20 .25 .80 .75`. The darker patch is painted behind the balls; it does not alter the instance masks, boxes, events, or random background generation. Keep the patch fixed when comparing paired scenes.
+To make a static patch in the first ball's hue for a controlled appearance comparison, add `--ball-color-backdrop X0 Y0 X1 Y1` with normalized xyxy coordinates, for example `--ball-color-backdrop .20 .25 .80 .75`. The darker patch is painted behind the balls; it does not alter the instance masks, boxes, events, or random background generation. The patch follows the overridden first-ball shade when `--ball-rgb` is set. Omit `--ball-color-backdrop` when comparing color pairs that require identical backgrounds.
+
+Use `--ball-rgb R G B` to give every ball the same base color, with three integer
+channels from 0 through 255. For example, `--ball-rgb 0 0 0` renders black balls
+and `--ball-rgb 240 240 240` renders bright balls. Repeat the same seed and all
+other settings for paired scenes: geometry, masks, labels and events remain identical.
+The selected RGB is recorded in each scene manifest; omitting it preserves the defaults.
 
 Use `--two-tone` to add a rotating white half to each colored ball. During a crossing flight the
 panel turns at 1.5 revolutions per second, reversing direction for the return throw.
@@ -222,3 +228,29 @@ The report distinguishes the estimated reception time from the frame where
 the counter issued it and identifies confirmations made during finalization.
 The denominator covers the full scripted scene, including any portion after
 an early stop. Drop-identity scoring uses an offline analysis with drop fits.
+
+### Paired ball color measurement
+
+A December 1 diagnostic used seeds 31, 32 and 33 at 480×360, 24 fps, 72
+frames and a six-pixel ball radius. Each seed supplied cascade and held scenes
+in three appearances plus a ball-free scene. The default, charcoal
+(`--ball-rgb 42 42 42`) and light gray (`--ball-rgb 180 180 180`) versions
+had identical masks, COCO annotations, replay labels, events and physics.
+The backdrop and lighting settings were fixed across the three appearances.
+
+Both methods received the same decoded JPEG frames. The temporal method
+uses frames three and five steps before and after the current frame, so
+both were scored on frames 5–66 inclusive. Each visible-mask centroid could match one returned center
+within six native pixels. The v3 run used 640 pixels and confidence 0.05.
+
+| Cascade appearance | Visible centers | v3 matches | Temporal matches | v3 unmatched boxes | Temporal unmatched boxes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Default palette | 394 | 159 | 379 | 45 | 1 |
+| Charcoal | 394 | 249 | 369 | 56 | 5 |
+| Light gray | 394 | 190 | 354 | 39 | 5 |
+
+Both methods also found carried charcoal props (263/558 for v3 and 442/558
+for temporal regions). Both returned zero boxes in the 186 ball-free frames.
+The dark-prop failure on the real indoor phone recording did not recur here.
+The procedural backgrounds include static clutter and omit the moving hair
+and clothing that complicated the phone test.
