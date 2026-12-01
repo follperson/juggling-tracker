@@ -43,8 +43,13 @@ class SceneConfig:
     two_tone: bool = False
     motion_blur: bool = False
     exposure_tracks: bool = False
+    ball_rgb: tuple[int, int, int] | None = None
 
     def validate(self):
+        if self.ball_rgb is not None:
+            if (not isinstance(self.ball_rgb, (tuple, list)) or len(self.ball_rgb) != 3 or
+                    any(type(c) is not int or not 0 <= c <= 255 for c in self.ball_rgb)):
+                raise ValueError("ball RGB must contain three integer channels in 0..255")
         if min(self.width, self.height, self.frames, self.radius) < 1:
             raise ValueError("dimensions, frames and radius must be positive")
         if self.video and (self.width % 2 or self.height % 2):
@@ -71,6 +76,7 @@ def render_frame(
     background: np.ndarray, positions: dict[int, tuple[float, float]], *,
     radius: int, occluder: tuple[float, float, float, float] | None = None,
     panel_angles: dict[int, float] | None = None,
+    ball_color_bgr: tuple[int, int, int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, list[dict]]:
     """Render back-to-front balls, then foreground; label visible pixels only.
 
@@ -91,7 +97,8 @@ def render_frame(
         yy, xx = np.ogrid[top-cy:bottom-cy, left-cx:right-cx]
         disk = xx**2 + yy**2 <= radius**2
         shade = np.clip(1 - 0.45 * ((xx + yy) / (2 * radius) + 1), .25, 1)
-        color = np.asarray(BALL_COLORS_BGR[(i - 1) % len(BALL_COLORS_BGR)])
+        color = np.asarray(ball_color_bgr if ball_color_bgr is not None
+                           else BALL_COLORS_BGR[(i - 1) % len(BALL_COLORS_BGR)])
         if panel_angles is not None:
             angle = panel_angles[i] + i * (2 * math.pi / 3)
             white = xx * math.cos(angle) + yy * math.sin(angle) > 0
@@ -173,7 +180,8 @@ def _exposure_track(*, samples, steps, boundaries, boundary_steps, positions_at,
             "end_t": boundary_steps[1] / sample_fps, "instances": instances}
 
 
-def _background(config: SceneConfig, rng: np.random.Generator) -> np.ndarray:
+def _background(config: SceneConfig, rng: np.random.Generator,
+                ball_color_bgr: tuple[int, int, int] | None = None) -> np.ndarray:
     image = np.full((config.height, config.width, 3), rng.integers(35, 170, 3), dtype=np.uint8)
     for _ in range(config.clutter):
         x, y = rng.integers(0, config.width), rng.integers(0, config.height)
@@ -184,7 +192,8 @@ def _background(config: SceneConfig, rng: np.random.Generator) -> np.ndarray:
         x0, y0, x1, y1 = config.ball_color_backdrop
         left, top, right, bottom = (round(x0 * config.width), round(y0 * config.height),
                                     round(x1 * config.width), round(y1 * config.height))
-        image[top:bottom, left:right] = (np.asarray(BALL_COLORS_BGR[0]) * .45).astype(np.uint8)
+        color = ball_color_bgr if ball_color_bgr is not None else BALL_COLORS_BGR[0]
+        image[top:bottom, left:right] = (np.asarray(color) * .45).astype(np.uint8)
     if config.noise:
         image = np.clip(image.astype(float) + rng.normal(0, config.noise, image.shape),
                         0, 255).astype(np.uint8)
@@ -246,6 +255,8 @@ def generate_scene(out: Path, *, mode: str, seed: int, config: SceneConfig) -> d
     Held scenes move without flights; negative scenes contain zero balls.
     """
     config.validate()
+    # Convert the optional user-facing RGB once; all raster paths consume BGR.
+    ball_color_bgr = config.ball_rgb[::-1] if config.ball_rgb is not None else None
     if seed < 0:
         raise ValueError("seed must be nonnegative")
     if mode not in SCENE_MODES:
@@ -261,7 +272,7 @@ def generate_scene(out: Path, *, mode: str, seed: int, config: SceneConfig) -> d
         positions_by_frame, events, physics = _flight_scene(config, mode, seed, substeps)
     for name in ("images", "masks"):
         (out / name).mkdir(parents=True, exist_ok=True)
-    background = _background(config, np.random.default_rng(seed))
+    background = _background(config, np.random.default_rng(seed), ball_color_bgr)
     images, annotations, detections, tracks = [], [], [], []
 
     def positions_at(step):
@@ -284,7 +295,8 @@ def generate_scene(out: Path, *, mode: str, seed: int, config: SceneConfig) -> d
         if config.two_tone:
             angles = {ball: spin_per_x * (x - .5) for ball, (x, _) in positions.items()}
         return render_frame(background, positions, radius=config.radius,
-                            occluder=config.occluder, panel_angles=angles)
+                            occluder=config.occluder, panel_angles=angles,
+                            ball_color_bgr=ball_color_bgr)
 
     for idx in range(config.frames):
         step = idx * substeps
@@ -324,8 +336,11 @@ def generate_scene(out: Path, *, mode: str, seed: int, config: SceneConfig) -> d
     save_detections_jsonl(detections, out / "detections.jsonl")
     if config.video:
         _encode_video(out, config, images)
+    config_manifest = asdict(config)
+    if config.ball_rgb is None:
+        config_manifest.pop("ball_rgb")  # Preserve the historical default manifest shape.
     manifest = {"schema_version": 1, "synthetic": True, "seed": seed, "mode": mode,
-                "config": asdict(config), "events": events, "physics": physics, "n_images": len(images), "n_boxes": len(annotations),
+                "config": config_manifest, "events": events, "physics": physics, "n_images": len(images), "n_boxes": len(annotations),
                 "renderer": {"numpy": np.__version__, "opencv": cv2.__version__},
                 "label_policy": "visible-mask bbox; persistent ball IDs; fully hidden balls omitted",
                 "detection_policy": "visible bbox center, not hidden projected center",
@@ -365,6 +380,8 @@ def main():
     parser.add_argument("--fps", type=float, default=15)
     parser.add_argument("--radius", type=int, default=5, help="ball radius in source pixels")
     parser.add_argument("--clutter", type=int, default=12)
+    parser.add_argument("--ball-rgb", type=int, nargs=3, metavar=("R", "G", "B"),
+                        help="override every ball base color with RGB channels in 0..255")
     parser.add_argument("--two-tone", action="store_true", help="add rotating white panels to the colored balls")
     parser.add_argument("--motion-blur", action="store_true", help="expose each frame over the preceding frame period")
     parser.add_argument("--exposure-tracks", action="store_true",
@@ -380,10 +397,13 @@ def main():
         parser.error("seed must be nonnegative")
     if args.scenes < 2:
         parser.error("at least two scenes are required for independent synthetic splits")
+    if args.ball_rgb is not None and any(not 0 <= c <= 255 for c in args.ball_rgb):
+        parser.error("ball RGB channels must be in 0..255")
     config = SceneConfig(width=args.width, height=args.height, fps=args.fps,
                          frames=args.frames, radius=args.radius, clutter=args.clutter,
                          noise=args.noise, video=args.video, two_tone=args.two_tone, motion_blur=args.motion_blur,
                          exposure_tracks=args.exposure_tracks,
+                         ball_rgb=tuple(args.ball_rgb) if args.ball_rgb is not None else None,
                          occluder=tuple(args.occluder) if args.occluder else None,
                          ball_color_backdrop=tuple(args.ball_color_backdrop) if args.ball_color_backdrop else None)
     config.validate()
