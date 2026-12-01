@@ -79,5 +79,3 @@ def test_time_interleaved_same_direction_fits_abstain_even_with_different_coeffi
     report = review_fitted_receptions(video, directory)
     assert report["candidate_count"] == 0
     assert report["rejected"] == {"ambiguous_uncounted_pair": 2}
-
-
