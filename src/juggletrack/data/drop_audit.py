@@ -266,27 +266,23 @@ def export_drop_audit(video: Path, analysis: Path | None, detections: Path, out:
                    f'r="{max(6, h*.008)}"/>' if center is not None else '')
             issue_marker = ('FIRST ISSUE · ' if issue is not None
                             and row['frame_idx'] == issue['frame_idx'] else '')
+            fit_status = '' if interval else f' · {row["selected_arc_status"]}'
             cards.append(f'<figure id="frame-{row["frame_idx"]}"><figcaption>'
                          f'{issue_marker}'
                          f'Frame {row["frame_idx"]} · source PTS {row["source_pts_s"]:.6f}s · '
                          f'session {row["t"]:.6f}s · {row["raw_box_count"]} raw proposals'
-                         f'{" (NO RAW BOXES)" if not row["raw_box_count"] else ""} · '
-                         f'{row["selected_arc_status"]}</figcaption><div class="stage">'
+                         f'{" (NO RAW BOXES)" if not row["raw_box_count"] else ""}'
+                         f'{fit_status}</figcaption><div class="stage">'
                          f'<img src="{row["image"]}" alt="Unmodified native frame">'
                          f'<svg class="annotations" viewBox="0 0 {w} {h}">'
                          f'<g class="raw">{"".join(marks)}</g><g class="fit">{fit}</g>'
                          f'</svg></div><a href="{row["image"]}">Open original PNG</a></figure>')
         title = html.escape(title_text)
-        trace_note = ('No live timeline was supplied. '
-                      if live_evidence is None else 'Bound live evidence is summarized below. ')
-        lifecycle_note = (f'<p>Offline analysis: {len(interval_drops)} recorded drops with estimated '
-                          'event time in the inclusive selected native '
-                          'interval. Zero recorded drops does not establish zero physical losses. '
-                          + trace_note +
-                          'No physical outcome is assigned; '
-                          f'review source separately. {interval_summary["raw_proposal_count"]} raw '
-                          f'proposals; {interval_summary["frames_without_proposals"]} of '
-                          f'{len(manifest["frames"])} native frames have no saved proposals.</p>'
+        trace_note = ' No live timeline was supplied.' if live_evidence is None else ''
+        lifecycle_note = (f'<p>The offline analysis placed {len(interval_drops)} drop estimates '
+                          f'in these frames. The detector saved {interval_summary["raw_proposal_count"]} '
+                          f'boxes across {interval_summary["frames_with_proposals"]} of '
+                          f'{len(manifest["frames"])} frames.{trace_note}</p>'
                           if interval else '')
         if interval and interval_drops:
             lifecycle_note += '<ul>' + ''.join(
@@ -306,6 +302,15 @@ def export_drop_audit(video: Path, analysis: Path | None, detections: Path, out:
                               f'frame {issue["frame_idx"]} / source PTS '
                               f'{issue["source_pts_s"]:.6f}s. This does not establish '
                               'actual retention or loss.</p>')
+        description = ('Green boxes show detector proposals and their confidence. '
+                       'Use the original frames to judge whether the ball was caught or fell.'
+                       if interval else
+                       'Green boxes: raw detector proposals and confidence, not source truth. '
+                       'Red circle: selected fitted arc center within its observed span only, never extrapolated. '
+                       + ('First-issued live candidate fit; lifecycle status and closure time describe '
+                          'the timeline only, with no claim of actual retention.' if provisional
+                          else 'Recorded drops are inferences, not reviewed source outcomes.'))
+        toggle_label = 'Show detector proposals' if interval else 'Show proposals and fit'
         page = f'''<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Drop source audit</title>
 <style>body{{font:16px system-ui;background:#171717;color:#eee;margin:24px}}a{{color:#a8d5ff}}
@@ -315,13 +320,11 @@ svg{{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}}
 .raw rect{{stroke:#55ff88;stroke-width:3;fill:none}}.raw text{{fill:#55ff88;font-size:20px}}
 .fit circle{{stroke:#ff6e61;stroke-width:4;fill:none}}
 #marks:not(:checked)~main .annotations{{display:none}}figcaption{{padding:8px 0}}
-</style><h1>{title}</h1><p>Green boxes: raw detector proposals and confidence, not source truth.
-{('No fitted arc selected; interval review does not require an emitted drop.' if interval else 'Red circle: selected fitted arc center within its observed span only, never extrapolated.')}
-{('First-issued live candidate fit; lifecycle status and closure time describe the timeline only, with no claim of actual retention.' if provisional else 'Recorded drops are inferences, not reviewed source outcomes.')}</p>
+</style><h1>{title}</h1><p>{description}</p>
 {lifecycle_note}
 <p><a href="source-review.html">Review originals without predictions</a> ·
 <a href="manifest.json">Source, analysis, stream and image hashes; exact frame data</a></p>
-<input id="marks" type="checkbox" checked><label for="marks">Show proposals and fit</label>
+<input id="marks" type="checkbox" checked><label for="marks">{toggle_label}</label>
 <main>{''.join(cards)}</main></html>'''
         (out/'index.html').write_text(page)
         if ((analysis is not None and sha256_file(analysis) != analysis_hash)
