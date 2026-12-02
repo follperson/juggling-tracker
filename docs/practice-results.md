@@ -16,6 +16,41 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 2 tracking a ball from a source rectangle
+
+On a November phone recording, the detector missed a falling ball at the
+start of its descent. Drawing a rectangle around it in the source gallery
+let the pixel tracker follow it on all three subsequent reviewed frames.
+Its centers were 3.8, 6.4 and 9.6 native pixels from the source marks.
+For the December slip, selecting either the rectangle or the correct raw
+detector row found all nine subsequent marked positions.
+[Source rectangle instructions](center-review.md#inspect-the-tracker-from-a-selected-ball)
+
+We compared the two ways of starting the same tracker on 12 short sequences
+from nine recordings. Each rectangle was selected on the starting frame
+before running the tracker. The detector comparison used the highest-confidence
+proposal near the starting mark, when available. A match required the predicted
+center to be within 3% of the source image height of a definite reviewed mark
+after the starting frame.
+
+| Initialization | Matched positions | Outside tolerance | Missing positions |
+| --- | ---: | ---: | ---: |
+| Detector proposal | 51 | 0 | 68 |
+| Source rectangle | 55 | 0 | 64 |
+
+Six positions became trackable across the November fall and a cyan ball moving
+into a hand. On a different November fall, the rectangle lost two positions
+that the detector seed tracked. Its larger box included motion blur, raising
+the minimum component area above the size of the ball on the first lost frame.
+Of the 69 marked positions where a ball was held, the rectangle tracked 15.
+
+In a separate catch-counter replay all 533 confirmations across 20 live
+configurations kept their fitted trajectories and issue times. At 640 the
+outdoor phone retained all eight pre-fix trajectories plus the recovered
+catch. The existing source review still removes a different false confirmation.
+The long cascade again scored 177/177, and both indoor sizes scored 5/5,
+with zero extras in each scored interval.
+
 ## December 2 carry and escape benchmark
 
 A ball moving down in the image can still be in the juggler's hand. We compared

@@ -441,3 +441,63 @@ assert.equal(JSON.stringify({marks,palms,evidence}),before);
 '''
     result = subprocess.run([node, '-e', script], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_seed_region_geometry_uses_displayed_content_and_half_open_pixels():
+    """Portrait scaling, borders/scroll offsets, reversed drags and edge bounds."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('region geometry requires node')
+    page = (Path(__file__).parents[1] / 'src/juggletrack/data/source_review.html').read_text()
+    helpers = page[page.index('function nativeRegionPoint('):page.index('function regionImageRect(')]
+    result = subprocess.run([node, '-e', helpers + '''
+const rect={left:115,top:-530,width:270,height:480};
+const first=nativeRegionPoint(140.25,-479.875,rect,1080,1920);
+const last=nativeRegionPoint(160.125,-450,rect,1080,1920);
+const box=integerRegionBox(last,first,1080,1920);
+if (JSON.stringify(box)!==JSON.stringify([101,200,181,320])) throw Error(JSON.stringify(box));
+const edge=nativeRegionPoint(999,9999,rect,1080,1920);
+if (edge.x!==1080 || edge.y!==1920) throw Error('edge not clamped');
+if (JSON.stringify(integerRegionBox({x:1072,y:1912},edge,1080,1920))!==
+    '[1072,1912,1080,1920]') throw Error('half-open terminal pixel refused');
+for (const [a,b] of [[{x:1,y:1},{x:7,y:20}], [{x:-1,y:1},{x:20,y:20}],
+                     [{x:1,y:1},{x:20,y:1921}], [{x:NaN,y:1},{x:20,y:20}]]) {
+  let refused=false;try {integerRegionBox(a,b,1080,1920);} catch {refused=true;}
+  if (!refused) throw Error('invalid region accepted');
+}
+'''], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_seed_region_reset_releases_capture_after_clearing_active_pointer():
+    """Cancel cannot reenter through lost capture or retain an invisible tool."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('region reset requires node')
+    page = (Path(__file__).parents[1] / 'src/juggletrack/data/source_review.html').read_text()
+    reset = page[page.index('function resetRegion('):page.index("$('drawRegion').onclick")]
+    result = subprocess.run([node, '-e', '''
+let regionMode=true,regionStart={x:4,y:5},regionBox=[1,2,20,30],regionPointer=7,ignoreRegionClick=false;
+let capture=7,released=false,hidden=false;
+const nodes={source:{hasPointerCapture:id=>capture===id,releasePointerCapture:id=>{
+  if (regionPointer!==null || regionMode || regionStart!==null) throw Error('capture released before reset');
+  capture=null;released=true;
+}},stage:{classList:{remove:name=>{hidden=name==='region-select';}}},
+ drawRegion:{setAttribute:()=>{}},cancelRegion:{},saveRegion:{},regionStatus:{}};
+const $=id=>nodes[id];const renderRegionBox=box=>{if (box!==null) throw Error('stale box');};
+''' + reset + '''
+resetRegion();
+if (!released || !hidden || regionBox!==null || regionPointer!==null || regionMode ||
+    !ignoreRegionClick || !nodes.saveRegion.disabled || !nodes.cancelRegion.disabled)
+  throw Error('cancel retained active region state');
+resetRegion(); // Repeated close/cancel remains harmless without a captured pointer.
+'''], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

@@ -2121,20 +2121,24 @@ def inspect_catch_followthrough_command(
 @app.command('inspect-seed-track')
 def inspect_seed_track_command(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
-    detections: Path = typer.Option(..., exists=True, dir_okay=False),
+    detections: Path | None = typer.Option(None, exists=True, dir_okay=False,
+        help='Source-bound detector stream for --seed-row or --at-pixel.'),
+    seed_region: Path | None = typer.Option(None, exists=True, dir_okay=False,
+        help='Tracking rectangle exported by source-review.'),
     seed_row: int | None = typer.Option(None, min=0, help='Zero-based nonempty raw detector row'),
     at_pixel: tuple[int, int, int] | None = typer.Option(
         None, help='Select the detector box containing this native source pixel.', metavar='FRAME X Y'),
     out: Path = typer.Option(..., help='New inspection JSON file'),
     max_frames: int = typer.Option(30, min=1, max=300),
 ) -> None:
-    """Experimentally follow source pixels after one raw detector seed; no event counts."""
+    """Follow a selected ball through source pixels from a review rectangle or detector box."""
     from juggletrack.detect.seed_track import inspect_seed_track, write_inspection
 
     if out.exists() or out.is_symlink():
         raise typer.BadParameter('output must be a new file', param_hint='--out')
     try:
-        report = inspect_seed_track(video, detections, seed_row=seed_row, at_pixel=at_pixel, max_frames=max_frames)
+        report = inspect_seed_track(video, detections, region=seed_region, seed_row=seed_row,
+                                    at_pixel=at_pixel, max_frames=max_frames)
         write_inspection(out, report)
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
