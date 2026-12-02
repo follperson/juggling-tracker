@@ -2125,6 +2125,8 @@ def inspect_seed_track_command(
         help='Source-bound detector stream for --seed-row or --at-pixel.'),
     seed_region: Path | None = typer.Option(None, exists=True, dir_okay=False,
         help='Tracking rectangle exported by source-review.'),
+    adapt_area: bool = typer.Option(False, '--adapt-area',
+        help='Use recent observations to follow a smaller color component when the fixed-size track stops.'),
     seed_row: int | None = typer.Option(None, min=0, help='Zero-based nonempty raw detector row'),
     at_pixel: tuple[int, int, int] | None = typer.Option(
         None, help='Select the detector box containing this native source pixel.', metavar='FRAME X Y'),
@@ -2138,7 +2140,7 @@ def inspect_seed_track_command(
         raise typer.BadParameter('output must be a new file', param_hint='--out')
     try:
         report = inspect_seed_track(video, detections, region=seed_region, seed_row=seed_row,
-                                    at_pixel=at_pixel, max_frames=max_frames)
+                                    at_pixel=at_pixel, max_frames=max_frames, adapt_area=adapt_area)
         write_inspection(out, report)
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc

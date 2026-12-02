@@ -87,9 +87,15 @@ def test_region_cli_writes_a_track_and_preserves_existing_output(tmp_path, monke
     original = out.read_bytes()
     report = json.loads(original)
     assert report['seed_origin'] == 'source_region'
+    assert report['method'] == 'fixed_seed_lab_components_causal_velocity_v2_edge_abstention'
     assert [f['status'] for f in report['frames']] == ['seed', 'observed']
     assert runner.invoke(app, args).exit_code == 2
     assert out.read_bytes() == original
+
+    adaptive = tmp_path / 'adaptive.json'
+    result = runner.invoke(app, [*args[:-1], str(adaptive), '--adapt-area'])
+    assert result.exit_code == 0, result.output
+    assert json.loads(adaptive.read_bytes())['method'] == 'fixed_seed_lab_components_causal_velocity_v3_bounded_area_history'
 
 
 @pytest.mark.parametrize('kwargs', [dict(seed_row=0), dict(at_pixel=(1, 100, 100)),

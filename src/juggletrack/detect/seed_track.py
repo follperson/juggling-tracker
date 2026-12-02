@@ -1,6 +1,6 @@
 """Follow source pixels forward from a selected detector box or review rectangle.
 
-Fixed seed appearance and size restrict a constant-velocity search. No labels,
+Fixed seed appearance and bounded component-size history restrict a velocity search. No labels,
 future frames, interpolation, event inference, or detector updates are consumed.
 A missing/ambiguous observation ends the track permanently.
 """
@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 
 
-def follow_seed(frames, seed, *, max_frames=30):
+def follow_seed(frames, seed, *, max_frames=30, adapt_area=False):
     """Return evidence rows in source pixels; the seed itself is not a prediction."""
     import cv2
 
@@ -33,6 +33,8 @@ def follow_seed(frames, seed, *, max_frames=30):
     previous_index = None
     seed_area = diameter = None
     rows = []
+    area_history = []
+    history_fallbacks = 0
     for index, t, image in frames:
         if index < seed.frame_idx:
             continue
@@ -74,7 +76,16 @@ def follow_seed(frames, seed, *, max_frames=30):
             radius = 2.5*diameter if len(rows) == 1 else diameter
             x0, y0 = np.maximum(np.floor(predicted-radius), 0).astype(int)
             x1, y1 = np.minimum(np.ceil(predicted+radius), [width, height]).astype(int)
+            # A blurred seed rectangle can overstate the prop's component area.
+            # Learn only from ordinary, unambiguous observations, never from the
+            # seed ellipse or relaxed observations (which would ratchet the floor).
+            minimum_area = .25*seed_area
+            history_minimum = minimum_area
+            if adapt_area and len(area_history) == 3 and history_fallbacks < 2:
+                history_minimum = min(minimum_area, max(
+                    .125*seed_area, .5*float(np.median(area_history))))
             candidates = []
+            smaller_candidates = []
             if x1 > x0 and y1 > y0:
                 roi = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2LAB).astype(float)
                 mask = (np.mean(((roi-color)/spread)**2, axis=2) < 3).astype('uint8')
@@ -87,10 +98,19 @@ def follow_seed(frames, seed, *, max_frames=30):
                         continue
                     center = center+[x0, y0]
                     distance = float(np.linalg.norm(center-predicted))
-                    if (.25*seed_area <= area <= 2.5*seed_area and
+                    if (history_minimum <= area <= 2.5*seed_area and
                             max(bw, bh) <= 2*diameter and distance <= radius):
-                        candidates.append({'center_px': center.tolist(), 'area_px': int(area),
-                                           'prediction_distance_px': distance})
+                        component = {'center_px': center.tolist(), 'area_px': int(area),
+                                     'prediction_distance_px': distance}
+                        if area >= minimum_area:
+                            candidates.append(component)
+                        else:
+                            smaller_candidates.append(component)
+            # Preserve the original first choice and original ambiguity decision.
+            # A smaller component may rescue absence, never displace an ordinary one.
+            using_history = not candidates and bool(smaller_candidates)
+            if using_history:
+                candidates = smaller_candidates
             candidates.sort(key=lambda c: c['prediction_distance_px'])
             row = {'frame_idx': index, 't': t, 'predicted_px': predicted.tolist(),
                    'candidates': candidates, 'frame_rgb_sha256':
@@ -107,6 +127,13 @@ def follow_seed(frames, seed, *, max_frames=30):
             velocity = (new-xy)/dt
             xy = new
             row.update(status='observed', center_px=xy.tolist())
+            if using_history:
+                history_fallbacks += 1
+                row['area_gate'] = 'causal_history_fallback'
+                row['minimum_area_px'] = history_minimum
+            elif adapt_area:
+                area_history.append(candidates[0]['area_px'])
+                area_history = area_history[-3:]
         previous_t, previous_index = t, index
     if not rows:
         raise ValueError('seed frame unavailable')
@@ -131,12 +158,13 @@ def _select_seed_row(raw, width, height, at_pixel):
 
 def inspect_seed_track(video: Path, detections: Path | None = None, *,
                        region: Path | None = None, seed_row: int | None = None,
-                       at_pixel: tuple[int, int, int] | None = None, max_frames: int = 30):
+                       at_pixel: tuple[int, int, int] | None = None, max_frames: int = 30,
+                       adapt_area: bool = False):
     """Inspect source pixels after a bound detector seed or human native source region."""
     if region is not None:
         if detections is not None or seed_row is not None or at_pixel is not None:
             raise ValueError('source region is mutually exclusive with detector input and seeds')
-        return _inspect_source_region(video, region, max_frames=max_frames)
+        return _inspect_source_region(video, region, max_frames=max_frames, adapt_area=adapt_area)
     if detections is None:
         raise ValueError('choose a source region or source-bound detector input')
 
@@ -165,11 +193,12 @@ def inspect_seed_track(video: Path, detections: Path | None = None, *,
         if at_pixel is not None:
             seed_row = _select_seed_row(raw, reader.info.width, reader.info.height, at_pixel)
         seed = raw[seed_row]
-        rows = follow_seed(_source_frames(reader, pts), seed, max_frames=max_frames)
+        rows = follow_seed(_source_frames(reader, pts), seed, max_frames=max_frames,
+                           adapt_area=adapt_area)
         width, height = reader.info.width, reader.info.height
     if sha256_file(video) != source_hash:
         raise ValueError('source changed during inspection')
-    report = _inspection_metadata(source_hash, width, height, pts, max_frames, rows)
+    report = _inspection_metadata(source_hash, width, height, pts, max_frames, rows, adapt_area)
     report.update(detections_sha256=digest, seed_row=seed_row,
                   seed=seed.model_dump(mode='json'))
     if at_pixel is not None:
@@ -187,14 +216,15 @@ def _source_frames(reader, pts, *, check_dimensions=False):
         yield index, pts[index]-pts[0], image
 
 
-def _inspection_metadata(source_hash, width, height, pts, max_frames, rows):
+def _inspection_metadata(source_hash, width, height, pts, max_frames, rows, adapt_area):
     return dict(schema_version=1, purpose='experimental_pixel_track_not_catch_events',
                 source_sha256=source_hash, width=width, height=height,
                 clock='session_seconds_zero_at_first_source_pts',
                 timestamp_mode='ffprobe_frame_pts_no_fallback', source_pts_offset_s=pts[0],
                 max_frames=max_frames,
                 implementation_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                method='fixed_seed_lab_components_causal_velocity_v2_edge_abstention',
+                method=('fixed_seed_lab_components_causal_velocity_v3_bounded_area_history' if adapt_area
+                        else 'fixed_seed_lab_components_causal_velocity_v2_edge_abstention'),
                 limitations='inspection only; appearance can match held balls or clothing; no event inference',
                 frames=rows)
 
@@ -249,7 +279,7 @@ def _read_source_region(payload: bytes) -> dict:
     return data
 
 
-def _inspect_source_region(video: Path, region: Path, *, max_frames: int) -> dict:
+def _inspect_source_region(video: Path, region: Path, *, max_frames: int, adapt_area: bool) -> dict:
     from types import SimpleNamespace
     from juggletrack.data.review import _source_frame_pts
     from juggletrack.pipeline.source_binding import sha256_file
@@ -279,7 +309,7 @@ def _inspect_source_region(video: Path, region: Path, *, max_frames: int) -> dic
             raise ValueError(f'{region}: source region dimensions disagree with native display {video}')
 
         rows = follow_seed(_source_frames(reader, pts, check_dimensions=True), seed,
-                           max_frames=max_frames)
+                           max_frames=max_frames, adapt_area=adapt_area)
     if (not rows or rows[0].get('frame_idx') != index or rows[0].get('status') != 'seed' or
             not isinstance(rows[0].get('frame_rgb_sha256'), str) or
             len(rows[0]['frame_rgb_sha256']) != 64 or
@@ -289,7 +319,7 @@ def _inspect_source_region(video: Path, region: Path, *, max_frames: int) -> dic
         raise ValueError('source changed during inspection')
     if region.read_bytes() != payload:
         raise ValueError(f'{region}: source region changed during inspection')
-    report = _inspection_metadata(source_hash, width, height, pts, max_frames, rows)
+    report = _inspection_metadata(source_hash, width, height, pts, max_frames, rows, adapt_area)
     report.update(seed_origin='source_region', seed_region_sha256=region_digest,
                   seed_box_px=data['box_px'], seed=seed_data)
     return report

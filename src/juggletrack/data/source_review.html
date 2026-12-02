@@ -313,6 +313,10 @@ function validateModelEvidence(evidence) {
         center.x < 0 || center.x >= 1 || center.y < 0 || center.y >= 1 ||
         !['seed','observed'].includes(row.status))) throw Error('Invalid model evidence center.');
     if (['seed','observed'].includes(row.status) !== (center !== null)) throw Error('Model evidence status and center differ.');
+    if (row.size_history_from_frame !== undefined &&
+        (row.status !== 'observed' || !Number.isInteger(row.size_history_from_frame) ||
+         row.size_history_from_frame < 0 || row.size_history_from_frame > row.frame_idx))
+      throw Error('Invalid first size-history frame in model evidence.');
     return {...row,center:center === null ? null : {x:center.x,y:center.y}};
   });
   const canonical = value => Array.isArray(value) ? value.map(canonical) :
@@ -381,7 +385,9 @@ function render() {
     if (!seed.center) $('seedStatus').textContent = `Tracker ${seed.status.replaceAll('_',' ')} on frame ${f.frame_idx}; no center shown.`;
     else {
       $('seedMarker').style.left = `${seed.center.x*100}%`; $('seedMarker').style.top = `${seed.center.y*100}%`;
-      $('seedStatus').textContent = `Tracker ${seed.status} center on frame ${f.frame_idx}. This is model evidence, not a reviewed label.`;
+      const history = seed.size_history_from_frame === undefined ? '' :
+        ` The tracker first accepted a smaller component on frame ${seed.size_history_from_frame}. Check that it follows the same ball.`;
+      $('seedStatus').textContent = `Tracker ${seed.status} center on frame ${f.frame_idx}. Model overlay.${history}`;
     }
   } else if (seedShown) $('seedStatus').textContent = 'No tracker row for this frame.';
   $('center').textContent = mark.center ? `${mark.state === null ? 'Pending center — choose a state:' : 'Center:'} (${(mark.center.x*manifest.width).toFixed(1)}, ${(mark.center.y*manifest.height).toFixed(1)}) source px` : 'No center';

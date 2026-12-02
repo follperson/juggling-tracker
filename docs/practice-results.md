@@ -16,6 +16,38 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 2 following a ball as its visible area shrinks
+
+On one November phone recording a ball was still visible when its track
+stopped. The starting rectangle included motion blur, so the tracker required
+a color component of at least 2,392 pixels. The ball occupied 2,232 pixels
+on frame 1017. With the new optional `inspect-seed-track --adapt-area`, the
+reviewer can use recent measured component sizes to follow the ball. The
+tracker recovered frames 1017 and 1018, within 2.6 and 8.9 native pixels of
+the marked centers, then stopped on frame 1019.
+[Source review instructions](center-review.md#inspect-the-tracker-from-a-selected-ball)
+
+| Reviewed source positions after the starting frame | Fixed size | Adaptive size |
+| --- | ---: | ---: |
+| Original 12 sequences across nine recordings, including the November fall | 55/119 | 57/119 |
+| Five additional sequences across four other recordings | 35/63 | 35/63 |
+
+The two November frames account for the entire gain on these source-rectangle
+tests. All other scored positions kept the same outcome and neither method
+placed a center outside the 3%-of-image-height tolerance. A separate check
+started from 86 detector boxes across three phones. Eight extra positions
+appeared on one December recording. On visual review six followed a ball
+at the hand and two followed a ball rising near the face. Some starting
+points covered the same episode.
+
+A controlled video showed why this option needs source review. When the
+target disappeared and a separate, smaller spot of the same color remained
+nearby, the adaptive tracker followed the spot for two frames. The fixed-size
+tracker stopped immediately. Fixed size remains the default. The adaptive
+gallery identifies the first frame where the tracker accepted a smaller
+component so the reviewer can check ball identity. Catch counting uses its
+existing logic.
+
 ## December 2 tracking a ball from a source rectangle
 
 On a November phone recording, the detector missed a falling ball at the
