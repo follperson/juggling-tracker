@@ -1585,6 +1585,36 @@ def review_live_failed_reception(
 
 
 @app.command()
+def review_live_failed_receptions(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    ledger: Path = typer.Argument(..., exists=True, dir_okay=False),
+    windows: list[Path] = typer.Argument(..., exists=True, dir_okay=False,
+        help="Pairs of gallery manifest and focal review for each failed reception."),
+    radius_px: float = typer.Option(20., help="Maximum incoming center error in native pixels"),
+    out: Path | None = typer.Option(None, help="New JSON report; omit to print JSON"),
+) -> None:
+    """Correct a recorded-live total using source-only failure reviews."""
+    from juggletrack.detect.seed_track import write_inspection
+    from juggletrack.practice.live_failed_reception import review_live_failed_receptions as build
+
+    if len(windows) % 2:
+        raise typer.BadParameter("supply a manifest and focal review for each failed reception")
+    try:
+        pairs = list(zip(windows[::2], windows[1::2]))
+        report = build(video, ledger, pairs, radius_px=radius_px)
+        if out is None:
+            typer.echo(json.dumps(report, indent=2, allow_nan=False))
+        else:
+            write_inspection(out, report)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{report['original_confirmed_count']} original confirmations, "
+               f"{report['reviewed_confirmed_count']} after source review "
+               f"({len(report['removed_confirmation_indices'])} removed)"
+               + (f" -> {out}" if out is not None else ""), err=out is None)
+
+
+@app.command()
 def review_drops(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     analysis: Path = typer.Argument(..., exists=True, dir_okay=False),

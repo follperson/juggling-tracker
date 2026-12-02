@@ -16,6 +16,45 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 2 outdoor replay and false catch corrections
+
+Replaying the outdoor phone at 640 pixels reproduced eight live catches before
+the fragment fix and nine after it. Both live matching modes kept all eight
+original fitted trajectories. The added throw followed the ball within 2.55
+native pixels at the median across eleven marked frames. The ball was free on
+frame 59 and in the hand on frame 60. The counter issued this catch on frame 95
+at 3.951 s. Whole-recording analysis still counts four automatically and credits
+this particular reception after source review. [Fragment recovery](#recovering-a-flight-lost-in-a-fragment-merge)
+
+A different ball in the same recording fell past the hand and also received a
+live confirmation. A new command compares source-marked descents against every
+confirmation in the saved session and returns a corrected total. At the default
+20-pixel radius it produced the following results with existing model-assisted
+source reviews. Other catches in each session still await full adjudication.
+[Recorded-session review instructions](live-catch-review.md#correct-a-saved-live-session-total)
+
+| Recording | Automatic live total | After supplied reviews | What changed |
+| --- | ---: | ---: | --- |
+| Outdoor, 640 | 9 | 8 | Removed confirmation 3. The recovered catch on frame 95 stayed. An earlier escape had no matching confirmation. |
+| Separate July phone, 640 | 17 | 15 | Removed confirmations 15 and 17 for two different balls that fell. Reversing the reviews or repeating one produced the same total. |
+| December phone, 1,280 | 16 | 15 | Removed confirmation 16 for the marked slip. |
+| Same December phone, 640 | 14 | 14 | The same marked slip had no matching confirmation. |
+
+Two attempts to recognize escapes automatically fell short. An extra detector
+pass on a fitted 640-pixel crop found neither of the two marked falling positions
+in each of the outdoor and late July escapes. An appearance tracker followed the
+July ball for the first falling frame and lost it at the second. It missed both
+outdoor frames. Both trials used fits from the saved session. Their results
+support keeping the removal in retrospective source review.
+
+The automatic counter reproduced all 533 saved confirmations across 20 live
+configurations and all 57 offline results across 14 original recordings and
+synthetic controls. Comparison used fitted trajectories as well as counts. The
+long cascade scored 177/177 complete flights, and the original-speed indoor
+window scored 5/5 at both 640 and 1,280. All three scored intervals had zero
+extra catches. The separately documented four automatic July additions since the
+fragment fix still match their source-reviewed trajectories.
+
 ## December 2 reception review
 
 Matching live confirmations to uncounted offline flights identified **five
