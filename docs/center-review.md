@@ -222,6 +222,24 @@ has no detector seed. Viewing the overlay records model assistance in the
 export, including after it is hidden again. Enter your own ball states and
 centers to create reviewed marks.
 
+If a blurred starting rectangle makes the tracker stop as the ball gets
+smaller, rerun `inspect-seed-track` with **`--adapt-area`** and save a second
+report. You can use this option with either kind of seed.
+
+```bash
+juggletrack inspect-seed-track "$VIDEO" --seed-region "$HOME/Downloads/track-seed-region-90.json" \
+  --adapt-area --max-frames 20 --out review/ball-track-adaptive.json
+juggletrack source-review "$VIDEO" --frames 90 109 \
+  --seed-track review/ball-track-adaptive.json --out review/tracked-adaptive
+```
+
+After three ordinary observations, the option can accept a smaller color
+component using the median of the last three measured areas. It can do this
+twice per track and stops on an ambiguous choice. The gallery identifies
+the first frame that used the smaller size, including when you open a window
+farther along the track. Check the ball across that frame. A similar-colored
+prop can occupy the search area after the original ball disappears.
+
 ### Optional three-anchor trace guide
 
 For a clearly visible airborne interval, mark the same ball at its first,

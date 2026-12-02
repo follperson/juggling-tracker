@@ -219,6 +219,18 @@ def test_seed_track_validated_and_kept_out_of_source_labels(video, tmp_path, mon
     assert "review.model_evidence = seedEvidence" in page
     assert "review.frames = manifest.frames.map((f,i) => ({...f,...marks[i]}))" in page
 
+    # The first smaller-component match can precede the exported gallery.
+    report['frames'].insert(0, {'frame_idx': 1, 't': .04, 'status': 'observed',
+                                 'area_gate': 'causal_history_fallback',
+                                 'center_px': [18, 28], 'frame_rgb_sha256': rgb(1)})
+    report_path.write_text(json.dumps(report))
+    later = tmp_path / 'after-smaller-match'
+    export_source_review(video, later, at=.08, before=0, after=.08, seed_track=report_path)
+    page = (later / 'index.html').read_text()
+    embedded = json.loads(page.split('<script id="seedOverlay" type="application/json">')[1].split('</script>')[0])
+    assert embedded['frames'][0]['size_history_from_frame'] == 1
+    assert 'size_history_from_frame' not in embedded['frames'][1]
+
 
 def test_seed_track_mismatch_and_invalid_geometry_refused(video, tmp_path, monkeypatch):
     known_pts(monkeypatch, [0, .1, .2, .3, .4, .5])

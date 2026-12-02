@@ -431,7 +431,8 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path) -> dic
     import hashlib
     allowed_status = {'seed', 'observed', 'abstained_no_pixel_component',
                       'abstained_ambiguous_components', 'abstained_clock_gap'}
-    report = json.loads(path.read_text())
+    payload = path.read_bytes()
+    report = json.loads(payload)
     if (not isinstance(report, dict)
             or report.get('schema_version') != 1
             or report.get('purpose') != 'experimental_pixel_track_not_catch_events'
@@ -446,13 +447,19 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path) -> dic
     images = {r['frame_idx']: r for r in manifest['frames']}
     seen = set()
     marks = []
+    first_smaller_frame = None
     for row in report['frames']:
         if not isinstance(row, dict) or row.get('status') not in allowed_status:
             raise ValueError('seed track has unknown row status')
         idx = row.get('frame_idx')
-        if not isinstance(idx, int) or isinstance(idx, bool) or idx in seen:
-            raise ValueError('seed track frame indices must be unique integers')
+        if type(idx) is not int or idx < 0 or idx in seen:
+            raise ValueError('seed track frame indices must be unique nonnegative integers')
         seen.add(idx)
+        if row.get('area_gate') == 'causal_history_fallback':
+            if row['status'] != 'observed':
+                raise ValueError('size-history match requires an observed position')
+            if first_smaller_frame is None or idx < first_smaller_frame:
+                first_smaller_frame = idx
         source = images.get(idx)
         # Out-of-window rows are not part of this source review.
         if source is None:
@@ -479,8 +486,13 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path) -> dic
                                      'y': center[1] / manifest['height']}})
         else:
             marks.append({'frame_idx': idx, 'status': row['status'], 'center': None})
+    # A gallery may start after the tracker first accepted a smaller component.
+    if first_smaller_frame is not None:
+        for mark in marks:
+            if mark['status'] == 'observed' and mark['frame_idx'] >= first_smaller_frame:
+                mark['size_history_from_frame'] = first_smaller_frame
     return {'kind': 'experimental_pixel_track_overlay',
-            'tracker_report_sha256': _sha256(path),
+            'tracker_report_sha256': hashlib.sha256(payload).hexdigest(),
             'source_sha256': report['source_sha256'], 'width': report['width'],
             'height': report['height'], 'clock': report['clock'],
             'timestamp_mode': report['timestamp_mode'],
