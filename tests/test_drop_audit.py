@@ -566,3 +566,88 @@ def test_interval_live_bad_lifecycle_rows_and_fallback_are_rejected(tmp_path, mo
         export_drop_audit(video, analysis, raw, out, interval=True, frames=(1, 4),
                           live_timeline=timeline)
     assert not out.exists()
+
+
+def producer_zero_frame_timeline(tmp_path, video, raw):
+    from juggletrack.pipeline.drop_timeline import DropTimeline
+    from juggletrack.pipeline.realtime import RealtimeAnalyzer
+
+    analyzer = RealtimeAnalyzer()
+    analyzer.capture_drop_candidates = True
+    final = analyzer.finalize()
+    producer = DropTimeline(source=str(video), provisional=True)
+    producer.observe(analyzer.confirmed_drop_times, final, frame_idx=None,
+        source_pts_s=None, clock_mode='file_pts', phase='finalize',
+        candidate_snapshot=analyzer.drop_candidate_snapshot)
+    producer.finish(final, stop_reason='source_end', frames_processed=0)
+    producer.report.update(source_sha256=hashlib.sha256(video.read_bytes()).hexdigest(),
+        detections_sha256=hashlib.sha256(raw.read_bytes()).hexdigest(),
+        detector_source_binding='verified_detector_source')
+    path = tmp_path/'zero-frame-producer.json'
+    path.write_text(json.dumps(producer.report))
+    return path
+
+
+def test_interval_live_accepts_actual_zero_frame_producer_receipt_without_coverage(tmp_path, monkeypatch):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    timeline = producer_zero_frame_timeline(tmp_path, video, raw)
+    receipt = json.loads(timeline.read_text())['provisional']['snapshots'][0]
+    assert receipt['sequence'] == 1 and receipt['candidates'] == []
+    assert receipt['frame_idx'] is None and receipt['source_pts_s'] is None
+    out = tmp_path/'zero-frame-producer-audit'
+    report = export_drop_audit(video, analysis, raw, out, interval=True,
+                               frames=(0, 2), live_timeline=timeline)
+    evidence = report['interval_live_evidence']
+    assert evidence['unpositioned_empty_finalize_receipts'] == [receipt]
+    assert evidence['interval_feed_snapshot_count'] == 0
+    assert evidence['sampled_frame_count'] == 0
+    assert evidence['interval_feed_candidate_count'] == 0
+    assert evidence['feed_snapshots'] == evidence['finalize_snapshots'] == []
+    assert evidence['feed_confirmations'] == evidence['finalize_confirmations'] == []
+    assert evidence['replay_extent'] == 'ends_before_interval'
+    assert evidence['sample_coverage'] == 'no_feed_samples'
+    assert evidence['processed_last_frame_idx'] is None
+    assert 'candidate presence is unknown' in (out/'index.html').read_text()
+    assert 'Samples cover 0 of 3 native frames' in (out/'index.html').read_text()
+
+
+@pytest.mark.parametrize('change', ['nonempty_candidates', 'positioned', 'partial_position',
+    'confirmation', 'transition', 'episode', 'counter', 'hud_change', 'nonzero_state',
+    'nonzero_extent', 'missing_extent', 'duplicate_receipt', 'bad_sequence'])
+def test_interval_live_zero_frame_receipt_exception_is_narrow(tmp_path, monkeypatch, change):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    timeline = producer_zero_frame_timeline(tmp_path, video, raw)
+    data = json.loads(timeline.read_text())
+    receipt = data['provisional']['snapshots'][0]
+    if change == 'nonempty_candidates':
+        receipt['candidates'] = [dict(estimated_event_t=.1)]
+    elif change == 'positioned':
+        receipt.update(frame_idx=0, source_pts_s=2)
+    elif change == 'partial_position':
+        receipt['source_pts_s'] = 2
+    elif change == 'confirmation':
+        data['confirmations'] = [dict(receipt, estimated_event_t=.1, finalized_only=True)]
+    elif change == 'transition':
+        data['provisional']['transitions'] = [dict(receipt, action='confirm', estimated_event_t=.1)]
+    elif change == 'episode':
+        data['provisional']['episodes'] = [dict(id=1)]
+    elif change == 'counter':
+        data['final_drops_total'] = 1
+    elif change == 'hud_change':
+        data['hud_drop_changes'] = [dict(drops_total=1)]
+    elif change == 'nonzero_state':
+        data['final_state_t'] = .1
+    elif change == 'nonzero_extent':
+        data.update(frames_processed=1, final_state_t=0)
+    elif change == 'missing_extent':
+        del data['frames_processed']
+    elif change == 'duplicate_receipt':
+        data['provisional']['snapshots'].append(dict(receipt))
+    else:
+        receipt['sequence'] = 2
+    timeline.write_text(json.dumps(data))
+    out = tmp_path/'invalid-zero-frame-receipt'
+    with pytest.raises(ValueError):
+        export_drop_audit(video, analysis, raw, out, interval=True, frames=(0, 2),
+                          live_timeline=timeline)
+    assert not out.exists()

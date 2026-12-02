@@ -84,6 +84,28 @@ def summarize_interval_timeline(timeline: dict, pts: list[float], first: int, la
     if 'confirmations' not in timeline:
         raise ValueError('interval live timeline requires an explicit confirmations array')
     confirmations = rows(timeline, 'confirmations')
+    unpositioned_receipts = []
+    if type(timeline.get('frames_processed')) is int and timeline['frames_processed'] == 0:
+        # finalize() still analyzes an empty buffer and the producer records its
+        # empty candidate set. It is a closure receipt, not a native-frame sample.
+        if (transitions or confirmations or rows(provisional or {}, 'episodes')
+                or timeline.get('hud_drop_changes', []) != []
+                or any(type(timeline.get(k, 0)) is not int or timeline.get(k, 0) != 0
+                       for k in ('last_hud_drops_total', 'final_drops_total'))
+                or type(timeline.get('final_state_t')) not in (int, float)
+                or timeline['final_state_t'] != 0):
+            raise ValueError('zero-frame timeline cannot contain events or nonzero final state')
+        for row in snapshots:
+            if (row.get('phase') == 'finalize' and row.get('clock_mode') == 'file_pts'
+                    and 'frame_idx' in row and row['frame_idx'] is None
+                    and 'source_pts_s' in row and row['source_pts_s'] is None
+                    and type(row.get('state_t')) in (int, float) and row['state_t'] == 0
+                    and type(row.get('sequence')) is int and row['sequence'] == 1
+                    and row.get('candidates') == [] and estimate(row) is None):
+                unpositioned_receipts.append(row)
+        if len(unpositioned_receipts) > 1:
+            raise ValueError('zero-frame timeline has duplicate empty finalize receipts')
+        snapshots = [r for r in snapshots if r not in unpositioned_receipts]
     for row in snapshots + transitions + confirmations:
         position(row)
         estimate(row)
@@ -148,6 +170,7 @@ def summarize_interval_timeline(timeline: dict, pts: list[float], first: int, la
         sample_coverage=('no_feed_samples' if not feed else 'cadence_samples_only'),
         replay_extent=extent, processed_last_frame_idx=processed_last,
         stop_reason=timeline.get('stop_reason'),
+        unpositioned_empty_finalize_receipts=unpositioned_receipts,
         feed_snapshots=feed,
         feed_transitions=[r for r in events if r['phase'] == 'feed'],
         feed_confirmations=[r for r in confirms if r['phase'] == 'feed'],
