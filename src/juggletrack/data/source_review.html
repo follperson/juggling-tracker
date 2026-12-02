@@ -12,8 +12,11 @@ figure{margin:0}main img{width:100%;height:auto}figcaption{padding:8px 0}
 #ghost{position:absolute;width:24px;height:24px;border:2px dashed #b8a5ff;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 2px 1px #000}
 #seedMarker{position:absolute;width:20px;height:20px;border:2px solid #ff735c;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 2px 1px #000}
 #regionBox{position:absolute;box-sizing:border-box;border:2px solid #fff;outline:1px solid #111;pointer-events:none;background:#ffffff18}
+#searchBox,#rejectedBox{position:absolute;box-sizing:border-box;pointer-events:none}
+#searchBox{border:2px dotted white;outline:1px solid #333}
+#rejectedBox{border:2px dashed #ffbb49;outline:1px solid #402800}
 #stage.region-select #source{touch-action:none;user-select:none}
-#stage.region-select #marker,#stage.region-select #palmMarker,#stage.region-select #ghost,#stage.region-select #seedMarker{visibility:hidden}
+#stage.region-select :is(#marker,#palmMarker,#ghost,#seedMarker,#searchBox,#rejectedBox){visibility:hidden}
 #palmMarker{border-color:#42d9ff;border-radius:0}
 #guideStatus{position:sticky;top:0;z-index:2;background:#181818;padding:6px 0}
 #comparison{display:grid;grid-template-columns:minmax(0,1fr);gap:20px}
@@ -42,6 +45,8 @@ Marks describe observations, not a confirmed catch or drop. Other balls are not 
 <label>Place on image <select id="target"><option value="ball">Ball center</option><option value="palm">Receiving palm center</option></select></label>
 <p id="guideStatus" role="status">Guide off.</p>
 <p id="seed-control" hidden><label><input id="showSeed" type="checkbox"> Show optional model track overlay</label> <span id="seedStatus" role="status">Overlay off.</span></p>
+<div id="rejectionPanel" hidden><label>Rejected color region <select id="rejectionChoice"></select></label>
+<span id="rejectionReason" role="status"></span></div>
 <details id="regionPanel"><summary>Track a selected region</summary>
 <p>Draw a rectangle around the ball on this source frame, then save it for tracking. Use at least 8 × 8 source pixels.</p>
 <button id="drawRegion" type="button" aria-pressed="false">Draw region</button>
@@ -51,7 +56,7 @@ Marks describe observations, not a confirmed catch or drop. Other balls are not 
 <div id="comparison">
 <section aria-label="Selected frame for marking"><h3>Selected frame · editable</h3>
 <p id="position" aria-live="polite"></p>
-<div id="viewport"><div id="stage"><img id="source" alt="Selected source frame"><span id="regionBox" hidden></span><span id="marker" hidden></span><span id="palmMarker" hidden></span><span id="ghost" hidden aria-label="Interpolated trace guide"></span><span id="seedMarker" hidden aria-label="Model track center"></span></div></div></section>
+<div id="viewport"><div id="stage"><img id="source" alt="Selected source frame"><span id="searchBox" hidden></span><span id="rejectedBox" hidden></span><span id="regionBox" hidden></span><span id="marker" hidden></span><span id="palmMarker" hidden></span><span id="ghost" hidden aria-label="Interpolated trace guide"></span><span id="seedMarker" hidden aria-label="Model track center"></span></div></div></section>
 <section id="reference" aria-label="Pinned source reference" hidden>
 <h3>Pinned source · read only</h3><p id="referencePosition" aria-live="polite"></p>
 <div id="referenceViewport"><img id="referenceImage" alt=""></div>
@@ -138,14 +143,40 @@ function regionImageRect() {
     bottom=parseFloat(style.borderBottomWidth)+parseFloat(style.paddingBottom);
   return {left:rect.left+left,top:rect.top+top,width:rect.width-left-right,height:rect.height-top-bottom};
 }
-function renderRegionBox(box) {
-  $('regionBox').hidden = !box;
+function placeSourceBox(element, box) {
+  element.hidden = !box;
   if (!box) return;
   const rect=regionImageRect(),stage=$('stage').getBoundingClientRect();
-  Object.assign($('regionBox').style,{left:`${rect.left-stage.left+box[0]*rect.width/manifest.width}px`,
+  Object.assign(element.style,{left:`${rect.left-stage.left+box[0]*rect.width/manifest.width}px`,
     top:`${rect.top-stage.top+box[1]*rect.height/manifest.height}px`,
     width:`${(box[2]-box[0])*rect.width/manifest.width}px`,height:`${(box[3]-box[1])*rect.height/manifest.height}px`});
 }
+function renderRegionBox(box) { placeSourceBox($('regionBox'), box); }
+let rejection = null;
+function positionRejections() {
+  const example = rejection?.examples[$('rejectionChoice').selectedIndex];
+  placeSourceBox($('searchBox'), rejection?.search_box_px);
+  placeSourceBox($('rejectedBox'), example?.box_px);
+  $('rejectionReason').textContent = example?.explanation || '';
+}
+function showRejections(next) {
+  if (next === rejection) { positionRejections(); return; }
+  rejection = next;
+  const choices = $('rejectionChoice');
+  choices.replaceChildren();
+  for (const [i, example] of (next?.examples || []).entries()) {
+    const option = document.createElement('option');
+    option.textContent = `${i+1} · ${example.area_px.toLocaleString()} px²`;
+    choices.append(option);
+  }
+  $('rejectionPanel').hidden = !choices.length;
+  if (choices.length) {
+    const largest = Math.max(...next.examples.map(example => example.area_px));
+    choices.selectedIndex = next.examples.findIndex(example => example.area_px === largest);
+  }
+  positionRejections();
+}
+$('rejectionChoice').onchange = positionRejections;
 function resetRegion() {
   const pointer=regionPointer;
   ignoreRegionClick = ignoreRegionClick || pointer !== null;
@@ -202,8 +233,12 @@ $('saveRegion').onclick = () => {
   const link=document.createElement('a');link.href=url;link.download=`track-seed-region-${f.frame_idx}.json`;link.click();
   setTimeout(()=>URL.revokeObjectURL(url),1000);$('regionStatus').textContent='Region JSON saved. Use it with the source video for tracking.';
 };
-new ResizeObserver(()=>{if (regionBox) renderRegionBox(regionBox);}).observe($('source'));
-window.addEventListener('resize',()=>{if (regionBox) renderRegionBox(regionBox);});
+function resizeBoxes() {
+  if (regionBox) renderRegionBox(regionBox);
+  if (rejection) positionRejections();
+}
+new ResizeObserver(resizeBoxes).observe($('source'));
+window.addEventListener('resize', resizeBoxes);
 // Pure geometry: actual irregular source PTS; never frame_idx / FPS.
 function buildTraceGuide(frames, observations, indices, width, height) {
   if (indices.length !== 3 || new Set(indices).size !== 3) throw Error('Choose three distinct airborne frames.');
@@ -380,9 +415,16 @@ function render() {
     $('marker').style.left = `${mark.center.x*100}%`; $('marker').style.top = `${mark.center.y*100}%`;
   }
   const seed = seedOverlay && seedOverlay.frames.find(row => row.frame_idx === f.frame_idx);
+  showRejections(seedShown && seed ? seed.rejected_components || null : null);
   $('seedMarker').hidden = !seedShown || !seed || !seed.center;
   if (seedShown && seed) {
-    if (!seed.center) $('seedStatus').textContent = `Tracker ${seed.status.replaceAll('_',' ')} on frame ${f.frame_idx}; no center shown.`;
+    if (rejection) {
+      const count = rejection.total;
+      const details = count
+        ? `${count} color region${count === 1 ? ' was' : 's were'} rejected. White dots outline the search area. Orange dashes outline the selected example.`
+        : (rejection.search_box_px ? 'No matching color regions remained in the outlined search area.' : 'The predicted search area fell outside the image.');
+      $('seedStatus').textContent = `Tracker stopped on frame ${f.frame_idx}. ${details}`;
+    } else if (!seed.center) $('seedStatus').textContent = `Tracker ${seed.status.replaceAll('_',' ')} on frame ${f.frame_idx}; no center shown.`;
     else {
       $('seedMarker').style.left = `${seed.center.x*100}%`; $('seedMarker').style.top = `${seed.center.y*100}%`;
       const history = seed.size_history_from_frame === undefined ? '' :
@@ -439,7 +481,7 @@ $('source').onclick = event => {
 $('zoom').onclick = () => {
   const native = $('stage').classList.toggle('native'); $('zoom').setAttribute('aria-pressed',String(native));
   $('zoom').textContent = native ? 'Fit frame' : 'Native pixels';
-  if (regionBox) renderRegionBox(regionBox);
+  resizeBoxes();
 };
 window.addEventListener('keydown', event => {
   if (event.ctrlKey || event.metaKey || event.altKey || /^(INPUT|SELECT|TEXTAREA)$/.test(event.target.tagName)) return;

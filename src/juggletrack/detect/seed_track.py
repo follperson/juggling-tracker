@@ -7,6 +7,7 @@ A missing/ambiguous observation ends the track permanently.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import io
 import json
 import math
@@ -86,26 +87,26 @@ def follow_seed(frames, seed, *, max_frames=30, adapt_area=False):
                     .125*seed_area, .5*float(np.median(area_history))))
             candidates = []
             smaller_candidates = []
-            if x1 > x0 and y1 > y0:
+            maximum_area = 2.5*seed_area
+            maximum_side = 2*diameter
+            has_search = x1 > x0 and y1 > y0
+            if has_search:
                 roi = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2LAB).astype(float)
                 mask = (np.mean(((roi-color)/spread)**2, axis=2) < 3).astype('uint8')
                 mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
                 _, _, stats, centers = cv2.connectedComponentsWithStats(mask)
-                for stat, center in zip(stats[1:], centers[1:]):
-                    left, top, bw, bh, area = stat
-                    if (left <= 0 or top <= 0 or left+bw >= x1-x0 or
-                            top+bh >= y1-y0):
-                        continue
-                    center = center+[x0, y0]
-                    distance = float(np.linalg.norm(center-predicted))
-                    if (history_minimum <= area <= 2.5*seed_area and
-                            max(bw, bh) <= 2*diameter and distance <= radius):
-                        component = {'center_px': center.tolist(), 'area_px': int(area),
-                                     'prediction_distance_px': distance}
-                        if area >= minimum_area:
-                            candidates.append(component)
-                        else:
-                            smaller_candidates.append(component)
+                stats = stats[1:]
+                centers, distances, edges, failed = _component_gates(
+                    stats, centers[1:], predicted, (x0, y0), (x1-x0, y1-y0),
+                    history_minimum, maximum_area, maximum_side, radius)
+                for i in np.flatnonzero(~failed.any(axis=1)):
+                    area = stats[i, 4]
+                    component = {'center_px': centers[i].tolist(), 'area_px': int(area),
+                                 'prediction_distance_px': float(distances[i])}
+                    if area >= minimum_area:
+                        candidates.append(component)
+                    else:
+                        smaller_candidates.append(component)
             # Preserve the original first choice and original ambiguity decision.
             # A smaller component may rescue absence, never displace an ordinary one.
             using_history = not candidates and bool(smaller_candidates)
@@ -118,6 +119,19 @@ def follow_seed(frames, seed, *, max_frames=30, adapt_area=False):
             rows.append(row)
             if not candidates:
                 row['status'] = 'abstained_no_pixel_component'
+                # Reuse measured components and the exact decision gates. Selection
+                # and serialization run only on this terminal no-candidate row.
+                examples = _rejected_examples(stats, centers, distances, edges, failed,
+                                              (x0, y0)) if has_search else []
+                row['rejected_components'] = dict(
+                    search_box_px=([int(x0), int(y0), int(x1), int(y1)]
+                                   if has_search else None),
+                    thresholds=dict(minimum_area_px=history_minimum,
+                                    ordinary_minimum_area_px=minimum_area,
+                                    maximum_area_px=maximum_area,
+                                    maximum_side_px=maximum_side,
+                                    maximum_prediction_distance_px=radius),
+                    total=len(stats) if has_search else 0, examples=examples)
                 break
             if len(candidates) > 1 and (candidates[1]['prediction_distance_px']-
                                        candidates[0]['prediction_distance_px'] < diameter*.25):
@@ -138,6 +152,48 @@ def follow_seed(frames, seed, *, max_frames=30, adapt_area=False):
     if not rows:
         raise ValueError('seed frame unavailable')
     return rows
+
+
+def _component_gates(stats, centers, predicted, origin, search_size,
+                     minimum_area, maximum_area, maximum_side, radius):
+    """Measure each opened color component once for both decisions and diagnostics."""
+    centers = centers+origin
+    distances = np.linalg.norm(centers-predicted, axis=1)
+    edges = np.column_stack((stats[:, 0] <= 0, stats[:, 1] <= 0,
+                             stats[:, 0]+stats[:, 2] >= search_size[0],
+                             stats[:, 1]+stats[:, 3] >= search_size[1]))
+    failed = np.column_stack((edges.any(axis=1), stats[:, 4] < minimum_area,
+                              stats[:, 4] > maximum_area,
+                              np.maximum(stats[:, 2], stats[:, 3]) > maximum_side,
+                              distances > radius))
+    return centers, distances, edges, failed
+
+
+def _rejected_examples(stats, centers, distances, edges, failed, origin):
+    """Bound stop diagnostics to nearest, largest, then next nearest; no identity claim."""
+    def near_key(i):
+        return (float(distances[i]), -int(stats[i, 4]), tuple(int(v) for v in stats[i, :4]))
+
+    nearest = heapq.nsmallest(3, range(len(stats)), key=near_key)
+    if not nearest:
+        return []
+    largest = min(range(len(stats)), key=lambda i: (-int(stats[i, 4]), near_key(i)))
+    selected = dict.fromkeys(nearest[:1]+[largest]+nearest[1:])
+    reasons = ('touches_search_edge', 'area_below_minimum', 'area_above_maximum',
+               'side_above_maximum', 'prediction_distance_above_maximum')
+    examples = []
+    for i in selected:
+        left, top, width, height, area = (int(v) for v in stats[i])
+        x, y = int(left+origin[0]), int(top+origin[1])
+        examples.append(dict(
+            box_px=[x, y, x+width, y+height], center_px=centers[i].tolist(),
+            area_px=area, prediction_distance_px=float(distances[i]),
+            touches_search_edges=[name for name, hit in zip(
+                ('left', 'top', 'right', 'bottom'), edges[i]) if hit],
+            reasons=[name for name, hit in zip(reasons, failed[i]) if hit]))
+        if len(examples) == 3:
+            break
+    return examples
 
 
 def _select_seed_row(raw, width, height, at_pixel):

@@ -254,6 +254,32 @@ def test_seed_track_mismatch_and_invalid_geometry_refused(video, tmp_path, monke
         assert not out.exists()
 
 
+def test_rejection_overlay_geometry_limits_and_reasons():
+    from copy import deepcopy
+    from juggletrack.data.review import _rejection_overlay
+
+    raw = dict(search_box_px=[1, 2, 70, 60], total=6,
+               thresholds=dict(minimum_area_px=8, maximum_area_px=90,
+                               maximum_side_px=30, maximum_prediction_distance_px=24),
+               examples=[dict(box_px=[6, 11, 39, 60], area_px=270,
+                              prediction_distance_px=25, touches_search_edges=['bottom'],
+                              reasons=['touches_search_edge', 'area_above_maximum', 'side_above_maximum'])])
+    example = _rejection_overlay(raw, 80, 60)['examples'][0]
+    assert example['box_px'] == [6, 11, 39, 60]
+    assert example['area_px'] == 270
+    assert 'bottom' in example['explanation'] and '90.0 px²' in example['explanation']
+    assert 'center' not in example
+    for edit in ({'box_px': [0, 0, 30, 30]}, {'reasons': ['unknown']},
+                 {'area_px': 0}, {'touches_search_edges': ['unlisted']}):
+        bad = deepcopy(raw)
+        bad['examples'][0].update(edit)
+        with pytest.raises(ValueError):
+            _rejection_overlay(bad, 80, 60)
+    for search in (None, raw['search_box_px']):
+        assert _rejection_overlay(dict(raw, total=0, examples=[], search_box_px=search), 80, 60) == {
+            'total': 0, 'examples': [], 'search_box_px': search}
+
+
 def test_seed_assistance_provenance_stays_sticky_across_export_and_restore(tmp_path):
     import shutil
     import subprocess
