@@ -26,6 +26,8 @@ figure{margin:0}main img{width:100%;height:auto}figcaption{padding:8px 0}
 #referenceViewport{overflow:auto;max-height:75vh;background:#080808}
 #referenceImage{display:block;width:min(100%,var(--fit-width,100%));height:auto;cursor:default}
 #referencePosition{font-variant-numeric:tabular-nums}
+#seedContext img{max-width:180px;max-height:180px;width:auto;height:auto}
+#seedContext figcaption{font-size:14px}
 @media(max-width:700px){body{margin:12px}#comparison.pinned{grid-template-columns:minmax(0,1fr)}main{grid-template-columns:minmax(0,1fr)}}
 #message{min-height:1.5em;color:#ffdf80}#position{font-variant-numeric:tabular-nums}fieldset{margin:12px 0;border:1px solid #777}small{line-height:1.6}label{display:inline-block}
 </style>
@@ -49,6 +51,8 @@ Marks describe observations, not a confirmed catch or drop. Other balls are not 
 <div id="rejectionPanel" hidden><label><span id="modelRegionLabel">Rejected color region</span> <select id="rejectionChoice"></select></label>
 <span id="rejectionReason" role="status"></span></div>
 <p id="foregroundStatus" role="status" hidden></p>
+<figure id="seedContext" hidden><figcaption id="seedContextPosition"></figcaption>
+<a id="seedContextLink"><img id="seedContextImage" alt="Unmodified native source crop of the tracker seed"></a></figure>
 <div id="foregroundReviewPanel" hidden>
 <p>The cyan box is a foreground proposal for review. Check the original image, then save your judgement of this region.</p>
 <label>Region judgement <select id="foregroundVerdict"><option value="">Choose a judgement</option>
@@ -170,6 +174,7 @@ function resetForegroundJudgement() {
   $('foregroundReviewStatus').textContent='';
 }
 function selectedModelRegion() { return modelRegionChoices[$('rejectionChoice').selectedIndex] || null; }
+$('seedContextImage').onerror=()=>{$('seedContext').hidden=true;};
 function positionRejections() {
   const selected=selectedModelRegion(),proposal=selected?.kind === 'preview' ? selected.item : null;
   placeSourceBox($('searchBox'), selected?.kind === 'preview' ? null : rejection?.search_box_px);
@@ -179,6 +184,15 @@ function positionRejections() {
   $('foregroundReviewPanel').hidden=!proposal;
 }
 function showRejections(next, preview=null, frameIndex=null) {
+  const candidate=manifest.seed_context;
+  const context=preview && candidate?.source_sha256 === manifest.source_sha256 &&
+    candidate.tracker_report_sha256 === seedOverlay?.tracker_report_sha256 ? candidate : null;
+  $('seedContext').hidden=!context;
+  if (context) {
+    $('seedContextImage').src=context.image;$('seedContextLink').href=context.image;
+    const origin=context.origin === 'source_region' ? 'selected source region' : 'detector box (enclosing pixels, clipped)';
+    $('seedContextPosition').textContent=`Seed source crop · read only · ${origin} · frame ${context.frame_idx} · source ${context.source_pts_s.toFixed(6)}s · box [${context.box_px.join(', ')}]`;
+  }
   if (next === rejection && preview === foregroundPreview && frameIndex === modelRegionFrame) {
     positionRejections();return;
   }

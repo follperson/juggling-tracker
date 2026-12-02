@@ -94,7 +94,10 @@ def summarize_foreground_reviews(report: Path, reviews: list[Path]) -> dict:
     contribute to no single-verdict count. This evaluates preview proposals only;
     it makes no prop-identity, tracking, catch or event inference.
     """
-    payload, inspection = _read(report)
+    return _summarize_inspection(*_read(report), reviews)
+
+
+def _summarize_inspection(payload: bytes, inspection: dict, reviews: list[Path]) -> dict:
     digest = hashlib.sha256(payload).hexdigest()
     if (type(inspection.get('schema_version')) is not int
             or inspection['schema_version'] != 1

@@ -16,6 +16,33 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 2 foreground review across recordings
+
+Of 27 inspections on 16 original recordings, 15 stopped with no foreground
+proposal and six reached the end of the requested window. Six inspections
+showed a proposal. Two of them used the same starting ball region and showed
+the same box on the same July frame. That left **five distinct regions on
+four recordings**. Source review identified three isolated ball cores, one
+ball mixed with fingers at release and one uncertain orange region against a
+forehead. These were model-assisted judgements on selected recordings. An
+empty proposal list supplied no evidence about whether the ball was visible.
+[Source gallery and cohort command](center-review.md#review-a-collection-of-foreground-proposals)
+
+A trial used forward and backward optical flow to check whether points on
+the seed moved together before extending its track. It recovered three
+visible ball positions across two synthetic controls. On the separate
+119-position and 63-position panels it matched the existing tracker
+at 57/119 and 35/63 respectively. It also missed all five marked positions
+after the outdoor ball escaped the hand. The original videos supplied no
+additional tracked positions to justify enabling this rule.
+
+A second trial let a reviewer select the same ball at both ends of a short
+interval. Reversing the tracker from the later selection added five wrong
+interior positions and recovered zero additional correct ones across 48
+scored marks in seven sequences. On the outdoor escape, it followed the
+background as the ball moved away. The gallery uses the seed crop as a visual
+reference while the reviewer decides what the original frame shows.
+
 ## December 2 collecting foreground proposal judgements
 
 The source gallery now lets a reviewer record what a proposed region contains

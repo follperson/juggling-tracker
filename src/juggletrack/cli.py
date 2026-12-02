@@ -2139,6 +2139,25 @@ def summarize_foreground_reviews_command(
                f"{summary['total_proposals_in_report']} proposals -> {out}")
 
 
+@app.command('summarize-foreground-cohort')
+def summarize_foreground_cohort_command(
+    manifest: Path = typer.Argument(..., exists=True, dir_okay=False,
+        help='JSON manifest of inspection reports and their downloaded reviews.'),
+    out: Path = typer.Option(..., help='New cohort summary JSON file'),
+) -> None:
+    """Find reviewed, conflicting and unreviewed foreground regions across recordings."""
+    from juggletrack.detect.seed_track import write_inspection
+    from juggletrack.eval.foreground_cohort import summarize_foreground_cohort
+
+    try:
+        summary = summarize_foreground_cohort(manifest)
+        write_inspection(out, summary)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{summary['unique_proposals']} distinct seed/frame regions across "
+               f"{summary['unique_inspections']} inspections on {summary['source_count']} sources -> {out}")
+
+
 @app.command('inspect-seed-track')
 def inspect_seed_track_command(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
