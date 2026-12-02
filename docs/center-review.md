@@ -179,11 +179,33 @@ format used by `reviewed-detection-eval`.
 
 ### Inspect the tracker from a selected ball
 
-If you can see the ball at the start of a difficult flight, select a native
-pixel inside its raw detector box. Use detections saved by `analyze
---save-intermediates` for the same source. The sibling `analysis.json` binds
-those detections to the recording. Substitute a frame and pixel inside your
-selected ball’s detector box; the coordinates below are illustrative.
+When the ball is visible, you can start a track directly from the video. For
+example, open a short gallery around the start of the flight.
+
+```bash
+juggletrack source-review "$VIDEO" --frames 90 109 --out review/source
+```
+
+In `review/source/index.html`, select the starting frame. Open **Track a
+selected region**, choose **Draw region**, drag a rectangle around the visible
+ball and select **Save region JSON**. Draw at least 8 × 8 native pixels. The
+download records the rectangle, the original frame and its timestamp, and the
+video's SHA-256. Use the same video to track forward and inspect the result.
+
+```bash
+juggletrack inspect-seed-track "$VIDEO" --seed-region "$HOME/Downloads/track-seed-region-90.json" \
+  --max-frames 20 --out review/ball-track.json
+juggletrack source-review "$VIDEO" --frames 90 109 \
+  --seed-track review/ball-track.json --out review/tracked
+```
+
+Use the downloaded filename for the frame you selected. This works even when
+the detector missed the ball or returned overlapping boxes. The rectangle
+initializes the tracker. Scoring starts on subsequent frames.
+
+You can also select a raw detector box using detections saved by
+`analyze --save-intermediates`. The sibling `analysis.json` binds that file
+to the recording. Substitute the frame and native pixel for your ball.
 
 ```bash
 juggletrack inspect-seed-track "$VIDEO" --detections "$ANALYSIS/detections.jsonl" \

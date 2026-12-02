@@ -1,4 +1,4 @@
-"""Opt-in, causal source-pixel inspection after one detector seed.
+"""Follow source pixels forward from a selected detector box or review rectangle.
 
 Fixed seed appearance and size restrict a constant-velocity search. No labels,
 future frames, interpolation, event inference, or detector updates are consumed.
@@ -48,7 +48,8 @@ def follow_seed(frames, seed, *, max_frames=30):
                 raise ValueError('seed frame/time disagrees with decoded source')
             xy = np.array([seed.x*width, seed.y*height])
             bw, bh = seed.w*width, seed.h*height
-            if not all(math.isfinite(v) and v >= 8 for v in (bw, bh)):
+            # An exact 8px native side can round-trip one ULP low through normalization.
+            if not all(math.isfinite(v) and v >= math.nextafter(8., 0.) for v in (bw, bh)):
                 raise ValueError('seed box must be finite and at least 8 source pixels wide/high')
             x0, y0 = np.floor(xy-[bw/4, bh/4]).astype(int)
             x1, y1 = np.ceil(xy+[bw/4, bh/4]).astype(int)
@@ -128,9 +129,17 @@ def _select_seed_row(raw, width, height, at_pixel):
     return candidates[0]
 
 
-def inspect_seed_track(video: Path, detections: Path, *, seed_row: int | None = None,
+def inspect_seed_track(video: Path, detections: Path | None = None, *,
+                       region: Path | None = None, seed_row: int | None = None,
                        at_pixel: tuple[int, int, int] | None = None, max_frames: int = 30):
-    """Bind an explicitly selected raw detector row and inspect only source pixels thereafter."""
+    """Inspect source pixels after a bound detector seed or human native source region."""
+    if region is not None:
+        if detections is not None or seed_row is not None or at_pixel is not None:
+            raise ValueError('source region is mutually exclusive with detector input and seeds')
+        return _inspect_source_region(video, region, max_frames=max_frames)
+    if detections is None:
+        raise ValueError('choose a source region or source-bound detector input')
+
     from juggletrack.data.review import _source_frame_pts
     from juggletrack.pipeline.offline import parse_detections_jsonl
     from juggletrack.pipeline.source_binding import check_detector_source, sha256_file
@@ -156,27 +165,133 @@ def inspect_seed_track(video: Path, detections: Path, *, seed_row: int | None = 
         if at_pixel is not None:
             seed_row = _select_seed_row(raw, reader.info.width, reader.info.height, at_pixel)
         seed = raw[seed_row]
-        def frames():
-            for i, _, image in reader.frames():
-                if i >= len(pts):
-                    raise ValueError('decoded frames exceed original source PTS')
-                yield i, pts[i]-pts[0], image
-        rows = follow_seed(frames(), seed, max_frames=max_frames)
+        rows = follow_seed(_source_frames(reader, pts), seed, max_frames=max_frames)
         width, height = reader.info.width, reader.info.height
     if sha256_file(video) != source_hash:
         raise ValueError('source changed during inspection')
-    report = {'schema_version': 1, 'purpose': 'experimental_pixel_track_not_catch_events',
-            'source_sha256': source_hash, 'width': width, 'height': height,
-            'clock': 'session_seconds_zero_at_first_source_pts',
-            'timestamp_mode': 'ffprobe_frame_pts_no_fallback', 'source_pts_offset_s': pts[0],
-            'detections_sha256': digest, 'seed_row': seed_row,
-            'seed': seed.model_dump(mode='json'), 'max_frames': max_frames,
-            'implementation_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-            'method': 'fixed_seed_lab_components_causal_velocity_v2_edge_abstention',
-            'limitations': 'inspection only; appearance can match held balls or clothing; no event inference',
-            'frames': rows}
+    report = _inspection_metadata(source_hash, width, height, pts, max_frames, rows)
+    report.update(detections_sha256=digest, seed_row=seed_row,
+                  seed=seed.model_dump(mode='json'))
     if at_pixel is not None:
         report['selection_pixel'] = dict(frame_idx=at_pixel[0], x=at_pixel[1], y=at_pixel[2])
+    return report
+
+
+def _source_frames(reader, pts, *, check_dimensions=False):
+    """Decode original pixels against the strict source clock, never reader fallback time."""
+    for index, _, image in reader.frames():
+        if index >= len(pts):
+            raise ValueError('decoded frames exceed original source PTS')
+        if check_dimensions and image.shape[:2] != (reader.info.height, reader.info.width):
+            raise ValueError('decoded pixels disagree with native display dimensions')
+        yield index, pts[index]-pts[0], image
+
+
+def _inspection_metadata(source_hash, width, height, pts, max_frames, rows):
+    return dict(schema_version=1, purpose='experimental_pixel_track_not_catch_events',
+                source_sha256=source_hash, width=width, height=height,
+                clock='session_seconds_zero_at_first_source_pts',
+                timestamp_mode='ffprobe_frame_pts_no_fallback', source_pts_offset_s=pts[0],
+                max_frames=max_frames,
+                implementation_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                method='fixed_seed_lab_components_causal_velocity_v2_edge_abstention',
+                limitations='inspection only; appearance can match held balls or clothing; no event inference',
+                frames=rows)
+
+
+def _read_source_region(payload: bytes) -> dict:
+    """Strict v1 human-selected native display rectangle, never detector evidence."""
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError('duplicate source region JSON key')
+            result[key] = value
+        return result
+
+    def constant(_):
+        raise ValueError('source region JSON must contain only finite numbers')
+
+    try:
+        data = json.loads(payload.decode('utf-8'), object_pairs_hook=pairs,
+                          parse_constant=constant)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError('source region must be strict UTF-8 JSON') from exc
+    keys = {'schema_version', 'kind', 'source_sha256', 'width', 'height', 'frame_idx',
+            'source_pts_s', 'source_pts_offset_s', 'box_px'}
+    if not isinstance(data, dict) or set(data) != keys:
+        raise ValueError('source region requires exactly the v1 artifact fields')
+    if type(data['schema_version']) is not int or data['schema_version'] != 1:
+        raise ValueError('unsupported source region schema version')
+    if data['kind'] != 'source_track_seed_region':
+        raise ValueError('unsupported source region kind')
+    digest = data['source_sha256']
+    if (not isinstance(digest, str) or len(digest) != 64 or
+            any(c not in '0123456789abcdef' for c in digest)):
+        raise ValueError('source region requires a lowercase source SHA-256')
+    for name in ('width', 'height', 'frame_idx'):
+        if type(data[name]) is not int or data[name] < (0 if name == 'frame_idx' else 1):
+            raise ValueError('source region dimensions and frame must be valid integers')
+    for name in ('source_pts_s', 'source_pts_offset_s'):
+        try:
+            finite = type(data[name]) in (int, float) and math.isfinite(data[name])
+        except OverflowError:
+            finite = False
+        if not finite:
+            raise ValueError('source region requires finite native source PTS')
+    box = data['box_px']
+    if not isinstance(box, list) or len(box) != 4 or any(type(v) is not int for v in box):
+        raise ValueError('source region box must contain four integer pixel bounds')
+    left, top, right, bottom = box
+    if not (0 <= left < right <= data['width'] and
+            0 <= top < bottom <= data['height'] and right-left >= 8 and bottom-top >= 8):
+        raise ValueError('source region requires half-open in-image bounds at least 8 pixels per side')
+    return data
+
+
+def _inspect_source_region(video: Path, region: Path, *, max_frames: int) -> dict:
+    from types import SimpleNamespace
+    from juggletrack.data.review import _source_frame_pts
+    from juggletrack.pipeline.source_binding import sha256_file
+    from juggletrack.video.reader import VideoReader
+
+    payload = region.read_bytes()
+    try:
+        data = _read_source_region(payload)
+    except ValueError as exc:
+        raise ValueError(f'{region}: {exc}') from exc
+    region_digest = hashlib.sha256(payload).hexdigest()
+    source_hash = sha256_file(video)
+    if data['source_sha256'] != source_hash:
+        raise ValueError(f'{region}: source region SHA-256 disagrees with source {video}')
+    pts = _source_frame_pts(video)
+    index = data['frame_idx']
+    if (index >= len(pts) or abs(data['source_pts_s']-pts[index]) > 1e-6 or
+            abs(data['source_pts_offset_s']-pts[0]) > 1e-6):
+        raise ValueError(f'{region}: source region frame or native PTS disagrees with source {video}')
+    width, height = data['width'], data['height']
+    left, top, right, bottom = data['box_px']
+    seed_data = dict(frame_idx=index, t=pts[index]-pts[0], x=(left+right)/(2*width),
+                     y=(top+bottom)/(2*height), w=(right-left)/width, h=(bottom-top)/height)
+    seed = SimpleNamespace(**seed_data)
+    with VideoReader(video) as reader:
+        if (reader.info.width, reader.info.height) != (width, height):
+            raise ValueError(f'{region}: source region dimensions disagree with native display {video}')
+
+        rows = follow_seed(_source_frames(reader, pts, check_dimensions=True), seed,
+                           max_frames=max_frames)
+    if (not rows or rows[0].get('frame_idx') != index or rows[0].get('status') != 'seed' or
+            not isinstance(rows[0].get('frame_rgb_sha256'), str) or
+            len(rows[0]['frame_rgb_sha256']) != 64 or
+            any(c not in '0123456789abcdef' for c in rows[0]['frame_rgb_sha256'])):
+        raise ValueError(f'{region}: source region seed frame lacks decoded pixel evidence')
+    if sha256_file(video) != source_hash:
+        raise ValueError('source changed during inspection')
+    if region.read_bytes() != payload:
+        raise ValueError(f'{region}: source region changed during inspection')
+    report = _inspection_metadata(source_hash, width, height, pts, max_frames, rows)
+    report.update(seed_origin='source_region', seed_region_sha256=region_digest,
+                  seed_box_px=data['box_px'], seed=seed_data)
     return report
 
 
