@@ -442,6 +442,31 @@ extras in their scored windows. The 22-recording flight-reference results
 and the offline outputs on all 113 saved detector streams matched the
 previous release.
 
+### Checking that a catch survives a fragment merge
+
+An early candidate and its baseline each reported eight outdoor catches.
+Comparing the two saved live ledgers found seven identical flight fits. The
+unmatched fit in each ledger was its first confirmation. Source frames showed
+two different receptions on opposite hands. The released fix retained all eight
+original fits and added the missing reception as the ninth catch.
+
+Fresh 640-pixel inference on the outdoor video reproduced all nine live
+confirmations. It issued the recovered catch at frame 95 (3.951 seconds).
+Whole-recording analysis reproduced its four automatic catches and the fitted
+flight for the fifth, source-reviewed reception. Fresh inference on a separate July
+phone reproduced the 11 catches from the fragment fix, including its four
+previously reviewed additions. The December phone kept its five automatic
+catches. All 57 offline replay inputs matched the verified fragment-fix
+release. The 20 source-clock live replays also matched the subsequent release that shortened the wait for confirmation.
+Both original-speed indoor analyses scored 5/5 with zero extras. The long
+cascade retained 177/177 complete flights with zero duplicates or extras.
+
+The saved-ledger comparison reports old and new confirmation indices for each
+exactly matching trajectory. This makes a catch swap visible even when both
+totals agree. A refit can also produce an unmatched trajectory, so the original
+frames settle whether the two reports describe different receptions.
+[Compare saved live catch ledgers](benchmarking.md#compare-saved-live-catch-ledgers)
+
 ## Auditing losses that produced no drop report
 
 Frame-by-frame review of the outdoor recording showed the same prop arriving
@@ -481,3 +506,20 @@ an estimated event time of 4.259 seconds, outside both reviewed brackets.
 The detector settings and automatic counter were retained. Replays verified
 the 177 complete cascade flights and five indoor catches at each detector
 size, with zero extras in those scored windows.
+
+### Following the prop through a miss
+
+On the earlier of the two reviewed outdoor losses, extending a detector box
+using the prop's color put its center within 40 native pixels on all six
+marked frames. The detector alone covered two. At one frame the extended box
+also included fingers and fence and covered 4.7 times the marked area.
+
+Two separate phone sequences tested whether that improvement transferred.
+A model-assisted reviewer marked the visible prop before viewing predictions.
+On a December slip, the detector located the ball on all 16 marked frames
+through approach, hand contact and escape. The tracker returned zero positions.
+On a July reception, the detector located all four incoming positions. The
+tracker located one, then followed foliage. On the next nine frames the incoming
+and held props overlapped, so the reviewer left the individual ball's extent
+unscored. These failures kept the color extension out of automatic counting
+and drop warnings.
