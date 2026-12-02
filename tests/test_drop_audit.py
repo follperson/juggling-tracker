@@ -239,3 +239,98 @@ def test_existing_symlink_output_is_never_removed(tmp_path, monkeypatch):
     with pytest.raises(FileExistsError):
         export_drop_audit(video, analysis, raw, out, drop_index=0, frames=(1, 4))
     assert out.is_symlink() and marker.read_text() == 'keep'
+
+
+@pytest.mark.parametrize('empty_stream', [False, True])
+def test_interval_zero_drop_analysis_and_proposal_coverage(tmp_path, monkeypatch, empty_stream):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    data = json.loads(analysis.read_text())
+    data['drops'] = []
+    data['arcs'] = []  # No engine hypothesis is needed to review a missed loss.
+    if empty_stream:
+        raw.write_text('')
+        data['meta']['detector_detections_sha256'] = hashlib.sha256(raw.read_bytes()).hexdigest()
+    analysis.write_text(json.dumps(data))
+    out = tmp_path/'interval'
+    report = export_drop_audit(video, analysis, raw, out, interval=True, frames=(1, 4))
+    assert report['kind'] == 'interval_native_source_audit'
+    assert report['selected_arc'] is None and report['recorded_drop'] is None
+    assert report['interval_recorded_drops'] == []
+    assert report['interval_recorded_drop_count'] == 0
+    summary = report['interval_summary']
+    assert summary['evidence_scope'] == 'offline_analysis_only_no_live_trace'
+    assert [summary['first_t'], summary['last_t']] == pytest.approx([.04, .21])
+    assert summary['frames_without_proposals'] == (4 if empty_stream else 3)
+    assert summary['frames_with_proposals'] == (0 if empty_stream else 1)
+    assert summary['raw_proposal_count'] == (0 if empty_stream else 1)
+    assert [r['frame_idx'] for r in report['frames']] == [1, 2, 3, 4]
+    assert all(r['selected_arc_center'] is None for r in report['frames'])
+    with VideoReader(video) as reader:
+        originals = dict((idx, f) for idx, _, f in reader.frames())
+    for row in report['frames']:
+        assert np.array_equal(cv2.imread(str(out/row['image'])), originals[row['frame_idx']])
+    assert 'does not establish zero physical losses' in report['limitation']
+    assert 'No live warning or confirmation trace was supplied' in (out/'index.html').read_text()
+    assert 'NO RAW BOXES' in (out/'index.html').read_text()
+    assert (out/'source-review.html').exists()
+
+
+def test_interval_event_time_selection_is_inclusive_and_retains_original_indices(tmp_path, monkeypatch):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    data = json.loads(analysis.read_text())
+    data['drops'] = [dict(t=t, x=.5, arc_id=7, signals=[]) for t in [.01, .04, .17, .21, .32]]
+    analysis.write_text(json.dumps(data))
+    report = export_drop_audit(video, analysis, raw, tmp_path/'events', interval=True, frames=(1, 4))
+    assert report['interval_recorded_drop_count'] == 3
+    assert [d['recorded_drop_index'] for d in report['interval_recorded_drops']] == [1, 2, 3]
+    assert [d['t'] for d in report['interval_recorded_drops']] == [.04, .17, .21]
+    assert report['interval_summary']['event_selection'].startswith('estimated_drop_t')
+
+
+def test_interval_negative_control_has_no_events_in_bracket(tmp_path, monkeypatch):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    report = export_drop_audit(video, analysis, raw, tmp_path/'control', interval=True, frames=(4, 5))
+    assert report['interval_recorded_drops'] == []  # The saved event is earlier than this control.
+    assert report['interval_summary']['raw_proposal_count'] == 0
+    assert report['interval_summary']['frames_without_proposals'] == 2
+
+
+def test_interval_cli_and_collision_protection(tmp_path, monkeypatch):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    out = tmp_path/'cli-interval'
+    args = ['drop-audit', str(video), str(analysis), str(raw), '--interval',
+            '--frames', '1', '4', '--out', str(out)]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert 'source interval' in result.output
+    before = (out/'manifest.json').read_bytes()
+    assert CliRunner().invoke(app, args).exit_code != 0
+    assert (out/'manifest.json').read_bytes() == before
+    for selector in [[], ['--drop-index', '0'], ['--provisional-episode', '1']]:
+        invalid = args[:-2] + ['--out', str(tmp_path/'bad-selector')] + selector
+        if not selector:
+            invalid.remove('--interval')
+        assert CliRunner().invoke(app, invalid).exit_code != 0
+        assert not (tmp_path/'bad-selector').exists()
+
+
+@pytest.mark.parametrize('change', ['hash', 'clock', 'dimensions', 'nan_drop'])
+def test_interval_mismatches_leave_no_output(tmp_path, monkeypatch, change):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    data = json.loads(analysis.read_text())
+    if change == 'hash':
+        data['meta']['detector_source_sha256'] = 'a'*64
+    elif change == 'clock':
+        row = json.loads(raw.read_text())
+        row['t'] = .1
+        raw.write_text(json.dumps(row)+'\n')
+        data['meta']['detector_detections_sha256'] = hashlib.sha256(raw.read_bytes()).hexdigest()
+    elif change == 'dimensions':
+        data['meta']['height'] = 61
+    else:
+        data['drops'][0]['t'] = float('nan')
+    analysis.write_text(json.dumps(data))
+    out = tmp_path/'bad-interval'
+    with pytest.raises(ValueError):
+        export_drop_audit(video, analysis, raw, out, interval=True, frames=(1, 4))
+    assert not out.exists()

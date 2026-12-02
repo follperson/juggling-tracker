@@ -64,3 +64,37 @@ The integration tests cover irregular PTS with nonzero source offset, native
 pixel equality, low-confidence proposals, no-box frames, fit-span boundaries,
 CLI export, collisions, provisional issue frame inclusion outside the selected
 slice, and hash/clock/dimension mismatches.
+
+## Review an interval with no emitted drop
+
+A source-reviewed loss can have no corresponding engine event or fitted arc.
+Select an interval independently of the event arrays, including negative controls:
+
+```sh
+juggletrack drop-audit source.mp4 analysis.json detections.jsonl \
+  --interval --frames 520 550 --out /new/private/missed-drop-review
+```
+
+`--interval`, `--drop-index`, and `--provisional-episode` are mutually exclusive.
+Interval mode requires the content-bound **offline analysis** JSON, not a live
+timeline. It works with empty `drops` and `arcs` arrays and an empty, correctly
+bound raw stream. Every selected native frame is exported, including frames
+with no saved proposals. The gallery retains the original unmodified images,
+proposal toggle, source-only review link, and exact source/analysis/stream/image
+hashes. No fitted arc is selected.
+
+The gallery and manifest summarize proposal counts and frames with and without
+saved proposals. `interval_recorded_drops` retains the original analysis array
+indices for events whose estimated `drop.t` lies within the inclusive session
+PTS bracket of the exported first and last frames (1 ns floating-point boundary
+tolerance). This is not the time a live warning or confirmation became available.
+`interval_summary.evidence_scope` explicitly records that no live trace was
+supplied. Zero recorded drops cannot establish zero physical losses, and zero
+saved proposals cannot establish no balls in the images. This export assigns no
+physical outcome or drop label; the reviewer must establish that from source.
+
+The same binding checks, raw-clock checks, new-output-directory protection and
+failure cleanup apply. Regression cases include zero drops, no fitted arcs,
+empty proposals, an event-free control interval, inclusive event boundaries,
+unmodified source pixels, conflicting selectors, output collisions, nonfinite
+events, and source/hash/clock/dimension mismatches.

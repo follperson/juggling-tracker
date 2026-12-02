@@ -1,4 +1,4 @@
-"""Source-bound review of one recorded drop, without inferring source truth."""
+"""Source-bound review of drop hypotheses or intervals, without inferring source truth."""
 from __future__ import annotations
 
 import hashlib
@@ -29,8 +29,8 @@ def export_drop_audit(video: Path, analysis: Path | None, detections: Path, out:
                       drop_index: int | None = None, frames: tuple[int, int],
                       provisional_timeline: Path | None = None,
                       provisional_episode: int | None = None,
-                      max_frames: int = 120) -> dict:
-    """Reuse exact sequential source export; add proposals and an observed-span fit.
+                      max_frames: int = 120, interval: bool = False) -> dict:
+    """Reuse exact source export; add proposals and, when selected, an observed-span fit.
 
     The original PNGs are never annotated. JSONL rows are not confidence-filtered.
     Require a content-bound analysis/stream/video combination, not a filename guess.
@@ -43,8 +43,9 @@ def export_drop_audit(video: Path, analysis: Path | None, detections: Path, out:
     meta = session.meta if session is not None else None
     bound_source_hash = meta.get('detector_source_sha256') if meta is not None else None
     provisional = provisional_episode is not None
-    if provisional != (provisional_timeline is not None) or provisional == (drop_index is not None):
-        raise ValueError('choose exactly one of --drop-index or --provisional-episode')
+    if (provisional != (provisional_timeline is not None)
+            or sum((provisional, drop_index is not None, interval)) != 1):
+        raise ValueError('choose exactly one of --drop-index, --provisional-episode or --interval')
     timeline_path = provisional_timeline
     timeline_raw = timeline_hash = None
     timeline = None
@@ -67,7 +68,7 @@ def export_drop_audit(video: Path, analysis: Path | None, detections: Path, out:
             or meta.get('detector_source_sha256') != bound_source_hash)):
         raise ValueError('analysis/raw stream/video content binding missing or mismatched')
     drop = None
-    episode = issue = closure = None
+    episode = issue = closure = arc = None
     if provisional:
         if (not isinstance(timeline, dict) or timeline.get('schema_version') != 1
                 or not isinstance(timeline.get('provisional'), dict)):
@@ -134,6 +135,12 @@ def export_drop_audit(video: Path, analysis: Path | None, detections: Path, out:
         if arc.t_end > issue['state_t'] + 1e-9:
             raise ValueError('timeline first-issued fit extends past the issue time')
         title_text = f'Provisional episode {provisional_episode} · {episode["status"]}'
+    elif interval:
+        if session is None:
+            raise ValueError('interval mode requires an analysis JSON')
+        if any(not math.isfinite(d.t) or not math.isfinite(d.x) for d in session.drops):
+            raise ValueError('recorded drop values must be finite')
+        title_text = f'Offline analysis source interval · frames {frames[0]}–{frames[1]}'
     else:
         if session is None:
             raise ValueError('recorded-drop mode requires an analysis JSON')
@@ -147,10 +154,10 @@ def export_drop_audit(video: Path, analysis: Path | None, detections: Path, out:
             raise ValueError('recorded drop must identify exactly one fitted arc')
         arc = matches[0]
         title_text = f'Recorded drop {drop_index} · arc {drop.arc_id} · {drop.t:.6f}s'
-    if not all(math.isfinite(v) for v in
+    if arc is not None and not all(math.isfinite(v) for v in
                [arc.t_start, arc.t_end, arc.ay, arc.by, arc.cy, arc.bx, arc.cx, arc.rmse]):
         raise ValueError('selected arc values must be finite')
-    if not 0 <= arc.t_start <= arc.t_end:
+    if arc is not None and not 0 <= arc.t_start <= arc.t_end:
         raise ValueError('selected arc span must be ordered and nonnegative')
     by_frame: dict[int, list] = {}
     for d in parse_detections_jsonl(detections_raw.splitlines(), detections):
@@ -184,18 +191,38 @@ def export_drop_audit(video: Path, analysis: Path | None, detections: Path, out:
             if any(abs(d.t-row['t']) > 1e-5 for d in proposals):
                 raise ValueError(f'raw detector/native PTS disagree at frame {row["frame_idx"]}')
             t = row['t']
-            inside = arc.t_start-1e-9 <= t <= arc.t_end+1e-9
-            fit_t = min(max(t, arc.t_start), arc.t_end)
+            inside = arc is not None and arc.t_start-1e-9 <= t <= arc.t_end+1e-9
+            fit_t = min(max(t, arc.t_start), arc.t_end) if arc is not None else None
             row.update(raw_box_count=len(proposals),
                        raw_boxes=[d.model_dump() for d in proposals],
                        selected_arc_center=(dict(x=arc.x_at(fit_t), y=arc.y_at(fit_t)) if inside else None),
-                       selected_arc_status='within_observed_fit_span' if inside else
+                       selected_arc_status='no_arc_selected_interval_audit' if interval else
+                       'within_observed_fit_span' if inside else
                        'outside_observed_fit_span_no_extrapolation',
                        image_sha256=sha256_file(out/row['image']))
             image = cv2.imread(str(out/row['image']))
             row['frame_rgb_sha256'] = hashlib.sha256(
                 cv2.cvtColor(image, cv2.COLOR_BGR2RGB).tobytes()).hexdigest()
-        manifest.update(kind=('provisional_episode_native_source_audit' if provisional else
+        interval_drops = ([dict(recorded_drop_index=i, **d.model_dump())
+                           for i, d in enumerate(session.drops)
+                           if manifest['frames'][0]['t']-1e-9 <= d.t
+                           <= manifest['frames'][-1]['t']+1e-9]
+                          if interval else None)
+        interval_summary = (dict(
+            evidence_scope='offline_analysis_only_no_live_trace',
+            event_selection='estimated_drop_t_in_inclusive_native_session_time_bracket',
+            boundary_tolerance_s=1e-9,
+            first_frame_idx=manifest['frames'][0]['frame_idx'],
+            last_frame_idx=manifest['frames'][-1]['frame_idx'],
+            first_t=manifest['frames'][0]['t'], last_t=manifest['frames'][-1]['t'],
+            first_source_pts_s=manifest['frames'][0]['source_pts_s'],
+            last_source_pts_s=manifest['frames'][-1]['source_pts_s'],
+            frames_with_proposals=sum(r['raw_box_count'] > 0 for r in manifest['frames']),
+            frames_without_proposals=sum(r['raw_box_count'] == 0 for r in manifest['frames']),
+            raw_proposal_count=sum(r['raw_box_count'] for r in manifest['frames']),
+        ) if interval else None)
+        manifest.update(kind=('interval_native_source_audit' if interval else
+                              'provisional_episode_native_source_audit' if provisional else
                               'recorded_drop_native_source_audit'),
                         analysis_sha256=analysis_hash, detections_sha256=detections_hash,
                         detector_source_binding='verified_detector_source',
@@ -206,8 +233,17 @@ def export_drop_audit(video: Path, analysis: Path | None, detections: Path, out:
                         provisional_closure=closure,
                         closure_time=closure.get('state_t') if closure else None,
                         lifecycle_status=episode.get('status') if episode else None,
-                        selected_arc=arc.model_dump(),
-                        limitation=('Boxes are raw detector proposals, not ball or support truth. '
+                        selected_arc=arc.model_dump() if arc is not None else None,
+                        interval_summary=interval_summary,
+                        interval_recorded_drops=interval_drops,
+                        interval_recorded_drop_count=(len(interval_drops) if interval else None),
+                        limitation=('This interval was selected independently of emitted drops. '
+                        'Offline analysis only: no live warning or confirmation trace was supplied. '
+                        'Events are selected by estimated drop time, not issue/availability time. '
+                        'Recorded drops in the interval are engine inferences; zero recorded drops '
+                        'does not establish zero physical losses. No physical outcome is assigned. '
+                        'Boxes are raw detector proposals, not ball or support truth.' if interval else
+                        'Boxes are raw detector proposals, not ball or support truth. '
                         'The episode lifecycle is an engine timeline, not reviewed physical outcome. '
                         'Fit centers appear only within their observed span; no extrapolation.'
                         if provisional else
@@ -244,7 +280,19 @@ def export_drop_audit(video: Path, analysis: Path | None, detections: Path, out:
                          f'<g class="raw">{"".join(marks)}</g><g class="fit">{fit}</g>'
                          f'</svg></div><a href="{row["image"]}">Open original PNG</a></figure>')
         title = html.escape(title_text)
-        lifecycle_note = ''
+        lifecycle_note = (f'<p>Offline analysis only: {len(interval_drops)} recorded drops with estimated '
+                          'event time in the inclusive selected native '
+                          'interval. Zero recorded drops does not establish zero physical losses. '
+                          'No live warning or confirmation trace was supplied; this does not measure '
+                          'when evidence became available. No physical outcome is assigned; '
+                          f'review source separately. {interval_summary["raw_proposal_count"]} raw '
+                          f'proposals; {interval_summary["frames_without_proposals"]} of '
+                          f'{len(manifest["frames"])} native frames have no saved proposals.</p>'
+                          if interval else '')
+        if interval and interval_drops:
+            lifecycle_note += '<ul>' + ''.join(
+                f'<li>Recorded drop {d["recorded_drop_index"]}: estimated event '
+                f'{d["t"]:.6f}s, arc {d["arc_id"]}</li>' for d in interval_drops) + '</ul>'
         if provisional:
             finalized_note = (' · finalized-only; never in HUD'
                               if closure and closure['action'] == 'confirm'
@@ -266,8 +314,8 @@ svg{{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}}
 .fit circle{{stroke:#ff6e61;stroke-width:4;fill:none}}
 #marks:not(:checked)~main .annotations{{display:none}}figcaption{{padding:8px 0}}
 </style><h1>{title}</h1><p>Green boxes: raw detector proposals and confidence, not source truth.
-Red circle: selected fitted arc center within its observed span only, never extrapolated.
-{('First-issued live candidate fit; lifecycle status and closure time describe the timeline only, with no claim of actual retention.' if provisional else 'The recorded drop is an inference, not a reviewed source outcome.')}</p>
+{('No fitted arc selected; interval review does not require an emitted drop.' if interval else 'Red circle: selected fitted arc center within its observed span only, never extrapolated.')}
+{('First-issued live candidate fit; lifecycle status and closure time describe the timeline only, with no claim of actual retention.' if provisional else 'Recorded drops are inferences, not reviewed source outcomes.')}</p>
 {lifecycle_note}
 <p><a href="source-review.html">Review originals without predictions</a> ·
 <a href="manifest.json">Source, analysis, stream and image hashes; exact frame data</a></p>
