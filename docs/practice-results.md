@@ -16,6 +16,24 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 2 native crops from reviewed regions
+
+A second panel followed 24 detector-selected seeds spread across three of the
+same recordings. One new region showed a dark outdoor bag. Another showed
+a green ball mixed with a hand. Twenty-one inspections stopped without a
+proposal and one reached the end of the recording. Checking the intervening
+frames also exposed three tracking errors before the tracker stopped. It
+followed a branch, skin, or foliage beside a shirt while the ball was
+elsewhere. These errors are distinct from judgements about the stopped frame.
+
+Together the two panels supplied **seven distinct reviewed regions on six
+recordings** from 51 inspections. The export command generated seven pairs of
+lossless seed and proposal crops. Four regions contained an isolated ball
+core, two contained both a ball and background or hand, and one remained
+uncertain. A separate synthetic export yielded two known ball regions and
+one containing a similarly colored background patch. Each saved PNG matched its native source rectangle pixel for pixel.
+[Export commands and output](center-review.md#export-native-crops-with-their-reviewed-judgements)
+
 ## December 2 foreground review across recordings
 
 Of 27 inspections on 16 original recordings, 15 stopped with no foreground
