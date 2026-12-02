@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 from collections import Counter, defaultdict
 from itertools import groupby
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -61,6 +62,7 @@ class _Mark(_Frame):
     palm: _Palm | None = None
     state: Literal["airborne", "held", "falling", "uncertain", "occluded"] | None
     center: _Center | None
+    center_origin: Literal["confirmed_tracker"] | None = None
 
     @model_validator(mode="after")
     def consistent_center(self):
@@ -77,6 +79,7 @@ class _Review(_Gallery):
     kind: Literal["focal_flight_review"]
     focal_id: str = Field(min_length=1, max_length=120)
     review_method: Literal["human", "model_assisted", "synthetic"]
+    model_evidence: dict[str, Any] | None = None
     frames: list[_Mark] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -90,6 +93,44 @@ class _Review(_Gallery):
             "palm" in f.model_fields_set for f in self.frames
         ):
             raise ValueError("receiving palm annotations require review schema version 2")
+        return self
+
+    @model_validator(mode="after")
+    def confirmed_centers_match_overlay(self):
+        tagged = {f.frame_idx: f for f in self.frames if f.center_origin == "confirmed_tracker"}
+        if not tagged:
+            return self
+        if self.review_method == "human" or self.model_evidence is None:
+            raise ValueError("confirmed centers require an assisted review with model evidence")
+        evidence = self.model_evidence
+        source_keys = ("source_sha256", "width", "height", "clock", "timestamp_mode", "source_pts_offset_s")
+        if (evidence.get("kind") != "experimental_pixel_track_overlay"
+                or any(evidence.get(key) != getattr(self, key) for key in source_keys)
+                or type(evidence.get("width")) is not int or type(evidence.get("height")) is not int
+                or type(evidence.get("source_pts_offset_s")) not in (float, int)
+                or not isinstance(evidence.get("tracker_report_sha256"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", evidence["tracker_report_sha256"])):
+            raise ValueError("confirmed tracker evidence source, clock or report digest is invalid")
+        if not isinstance(evidence.get("frames"), list):
+            raise ValueError("confirmed tracker evidence frames are missing")
+        seen = set()
+        for row in evidence["frames"]:
+            if not isinstance(row, dict) or type(row.get("frame_idx")) is not int:
+                raise ValueError("invalid model evidence frame")
+            index = row["frame_idx"]
+            if index in seen:
+                raise ValueError("duplicate model evidence frame")
+            seen.add(index)
+            if index not in tagged:
+                continue
+            frame = tagged[index]
+            if (frame.state not in VISIBLE_STATES or row.get("status") != "observed"
+                    or _Center.model_validate(row.get("center")) != frame.center
+                    or row.get("source_pts_s", frame.source_pts_s) != frame.source_pts_s
+                    or row.get("t", frame.t) != frame.t):
+                raise ValueError("confirmed tracker center lacks matching observed model evidence")
+        if not tagged.keys() <= seen:
+            raise ValueError("confirmed tracker center is missing its model evidence frame")
         return self
 
     @field_validator("focal_id")

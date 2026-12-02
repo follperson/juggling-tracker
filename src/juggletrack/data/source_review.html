@@ -78,11 +78,12 @@ Marks describe observations, not a confirmed catch or drop. Other balls are not 
 </section></div>
 <fieldset><legend>Selected ball in this frame</legend>
 <label>State <select id="state"><option value="">Unreviewed / choose state</option><option value="airborne">Airborne (A)</option><option value="held">Held (H)</option><option value="falling">Falling (F)</option><option value="occluded">Occluded (O)</option><option value="uncertain">Uncertain (U)</option></select></label>
-<button id="clear">Clear ball</button><span id="center"></span>
+<button id="clear">Clear ball</button><button id="confirmTrackCenter" type="button" disabled>Confirm tracker center for this frame</button><span id="center"></span>
 <p><small>Click the ball center; click again to correct it. A click without a chosen state stays pending.
 Airborne = free flight, including ordinary descent; held = visibly retained by a hand;
 falling = visibly traveling past the expected receiving hand after a suspected miss; these require a center. Occluded = selected ball hidden, no center.
 Uncertain = identity or state cannot be resolved, center optional. Unreviewed = no decision, never absence evidence.
+A confirmed tracker center remains tagged across visible state changes and is cleared when set to Uncertain, Occluded, or Unreviewed.
 No state or center is copied to the next frame.</small></p>
 </fieldset>
 <details id="tracePanel"><summary>Optional three-anchor trace guide</summary>
@@ -267,11 +268,13 @@ function resetRegion() {
   $('stage').classList.remove('region-select');$('drawRegion').setAttribute('aria-pressed','false');
   $('cancelRegion').disabled=true;$('saveRegion').disabled=true;renderRegionBox(null);
   $('regionStatus').textContent='No region selected.';
+  if (typeof updateConfirmTrackCenter === 'function') updateConfirmTrackCenter();
 }
 $('drawRegion').onclick = () => {
   resetRegion();regionMode=true;$('stage').classList.add('region-select');
   $('drawRegion').setAttribute('aria-pressed','true');$('cancelRegion').disabled=false;
   $('regionStatus').textContent='Drag a rectangle on the source frame. Marks and model overlays are hidden while drawing.';
+  updateConfirmTrackCenter();
 };
 $('cancelRegion').onclick=resetRegion;
 $('regionPanel').addEventListener('toggle',()=>{if (!$('regionPanel').open) resetRegion();});
@@ -318,6 +321,7 @@ $('saveRegion').onclick = () => {
 function resizeBoxes() {
   if (regionBox) renderRegionBox(regionBox);
   if (rejection || foregroundPreview || colorConflict) positionRejections();
+  updateConfirmTrackCenter();
 }
 new ResizeObserver(resizeBoxes).observe($('source'));
 window.addEventListener('resize', resizeBoxes);
@@ -535,16 +539,51 @@ function render() {
     }
   } else if (seedShown) $('seedStatus').textContent = 'No tracker row for this frame.';
   $('center').textContent = mark.center ? `${mark.state === null ? 'Pending center — choose a state:' : 'Center:'} (${(mark.center.x*manifest.width).toFixed(1)}, ${(mark.center.y*manifest.height).toFixed(1)}) source px` : 'No center';
+  updateConfirmTrackCenter();
   const done = marks.filter(m => m.state && !incomplete(m)).length;
   $('progress').textContent = `${done}/${marks.length} reviewed · ${marks.filter(m=>!m.state && m.center === null).length} unreviewed · ${marks.filter(incomplete).length} incomplete`;
   renderGuide();
 }
+function canConfirmTrackCenter() {
+  if (!seedShown || !seedOverlay || regionMode || $('target').value !== 'ball' ||
+      !visible.includes(marks[current]?.state) || marks[current]?.center !== null) return false;
+  const frame = manifest.frames[current];
+  const image = $('source');
+  if (!frame || image.getAttribute('src') !== frame.image || !image.complete ||
+      image.naturalWidth !== manifest.width || image.naturalHeight !== manifest.height ||
+      image.currentSrc !== new URL(frame.image, document.baseURI).href) return false;
+  const row = seedOverlay.frames.find(item => item.frame_idx === frame.frame_idx);
+  return Boolean(row && row.status === 'observed' && row.center &&
+    Number.isFinite(row.center.x) && Number.isFinite(row.center.y) &&
+    row.center.x >= 0 && row.center.x < 1 && row.center.y >= 0 && row.center.y < 1 &&
+    (row.source_pts_s === undefined || row.source_pts_s === frame.source_pts_s));
+}
+function updateConfirmTrackCenter() {
+  const button = $('confirmTrackCenter');
+  if (!button) return;
+  button.hidden = !seedOverlay;
+  button.disabled = !canConfirmTrackCenter();
+}
+// One explicit, frame-local action; manual image clicks remain available for corrections.
+$('confirmTrackCenter').onclick = () => {
+  if (!canConfirmTrackCenter()) { render(); announce('Tracker center is unavailable for this frame or review state.'); return; }
+  const frame = manifest.frames[current];
+  const row = seedOverlay.frames.find(item => item.frame_idx === frame.frame_idx);
+  marks[current].center = {x:row.center.x,y:row.center.y};
+  marks[current].center_origin = 'confirmed_tracker';
+  seedSeen = true; seedEvidence = seedOverlay;
+  $('method').value = assistedMethod($('method').value);
+  dirty = true; render(); announce('Tracker center confirmed for this frame; assisted provenance will be retained on export.');
+};
 function select(index) { resetForegroundJudgement();resetRegion(); current = Math.max(0, Math.min(marks.length-1,index)); announce(''); render(); }
 function changeState(state) {
   if (guide && anchorIndices.includes(current)) { guide=null;$('sameFlight').checked=false; }
   $('target').value = 'ball';
+  if (state === 'uncertain' && marks[current].center_origin === 'confirmed_tracker') {
+    marks[current].center = null; delete marks[current].center_origin;
+  }
   marks[current].state = state || null;
-  if (!state || state === 'occluded') marks[current].center = null;
+  if (!state || state === 'occluded') { marks[current].center = null; delete marks[current].center_origin; }
   dirty = true; render();
   announce(incomplete(marks[current]) ? 'Click this ball’s center to complete this frame.' : 'Frame updated; export to save.');
 }
@@ -552,8 +591,8 @@ $('prev').onclick = () => select(current-1); $('next').onclick = () => select(cu
 $('frames').onchange = () => select(Number($('frames').value));
 $('state').onchange = () => changeState($('state').value);
 $('clear').onclick = () => changeState('');
-$('target').onchange = () => { if ($('target').value === 'palm') $('palmPanel').open = true; renderGuide(); };
-$('markPalm').onclick = () => { $('target').value = 'palm'; renderGuide(); announce('Click the receiving palm on the image.'); };
+$('target').onchange = () => { if ($('target').value === 'palm') $('palmPanel').open = true; renderGuide(); updateConfirmTrackCenter(); };
+$('markPalm').onclick = () => { $('target').value = 'palm'; renderGuide(); updateConfirmTrackCenter(); announce('Click the receiving palm on the image.'); };
 $('hand').onchange = () => { dirty = true; };
 function palmState(state) {
   const palm = palms[current];
@@ -580,6 +619,8 @@ $('source').onclick = event => {
   dirty = true; render();
   announce(marks[current].state === null ? 'Pending center: choose a state to complete this frame.' : 'Center updated; export to save.');
 };
+$('source').addEventListener('load', updateConfirmTrackCenter);
+$('source').addEventListener('error', updateConfirmTrackCenter);
 $('zoom').onclick = () => {
   const native = $('stage').classList.toggle('native'); $('zoom').setAttribute('aria-pressed',String(native));
   $('zoom').textContent = native ? 'Fit frame' : 'Native pixels';
@@ -656,11 +697,13 @@ function validateReview(review) {
   const next = review.frames.map((row,i) => {
     if (!row || identity.some(k => row[k] !== manifest.frames[i][k])) throw Error('Review frame identity differs.');
     const {state,center} = row;
+    if (row.center_origin != null && row.center_origin !== 'confirmed_tracker') throw Error('Unknown center origin.');
     if (state !== null && !states.includes(state)) throw Error('Unknown frame state.');
     if (center !== null && (!center || typeof center.x !== 'number' || typeof center.y !== 'number' ||
         !Number.isFinite(center.x) || !Number.isFinite(center.y) || center.x < 0 || center.x >= 1 || center.y < 0 || center.y >= 1)) throw Error('Invalid normalized center.');
     if (((state === null || state === 'occluded') && center !== null) || (visible.includes(state) && center === null)) throw Error('Center does not match state semantics.');
     const mark = {state,center:center === null ? null : {x:center.x,y:center.y}};
+    if (row.center_origin === 'confirmed_tracker') mark.center_origin = row.center_origin;
     if (paired) {
       const p = row.palm;
       if (!p || ![null,'visible','occluded','uncertain'].includes(p.state)) throw Error('Invalid palm state.');
@@ -679,8 +722,20 @@ $('import').onchange = async event => {
   try {
     const review = JSON.parse(await file.text()); const next = validateReview(review);
     const incomingEvidence = review.model_evidence ? validateModelEvidence(review.model_evidence) : null;
+    next.forEach((mark,i) => {
+      if (mark.center_origin === 'confirmed_tracker') {
+        const frame = review.frames[i];
+        const row = incomingEvidence?.frames.find(item => item.frame_idx === frame.frame_idx);
+        if (!visible.includes(mark.state) || !row || row.status !== 'observed' || !row.center ||
+            incomingEvidence.source_pts_offset_s !== manifest.source_pts_offset_s ||
+            row.center.x !== mark.center.x || row.center.y !== mark.center.y ||
+            review.review_method === 'human')
+          throw Error('Confirmed tracker center lacks matching observed model evidence and assisted provenance.');
+      }
+    });
     palms = next.map(m => m.palm || {state:null,center:null});
-    marks = next.map(({state,center}) => ({state,center}));
+    marks = next.map(({state,center,center_origin}) => ({state,center,
+      ...(center_origin ? {center_origin} : {})}));
     $('hand').value = review.receiving_hand || '';
     $('palmPanel').open = review.schema_version === 2; $('target').value = 'ball';
     $('focal').value = review.focal_id;

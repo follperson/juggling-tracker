@@ -2030,6 +2030,30 @@ def focal_arc_eval(
                f"analysis source {report['analysis_source_binding']} -> {out}")
 
 
+@app.command('seed-track-eval')
+def seed_track_eval(
+    manifest: Path = typer.Argument(..., exists=True, dir_okay=False, help="Source gallery manifest"),
+    review: Path = typer.Argument(..., exists=True, dir_okay=False, help="Focal ball review JSON"),
+    inspection: Path = typer.Argument(..., exists=True, dir_okay=False, help="inspect-seed-track report"),
+    radius_px: float = typer.Option(..., help="Maximum center error in native pixels"),
+    compare: Path | None = typer.Option(None, exists=True, dir_okay=False,
+                                       help="Second inspection starting on the same source frame"),
+    out: Path = typer.Option(..., help="New JSON file for the per-frame score"),
+) -> None:
+    """Compare observed track centers with reviewed ball positions on the original frames."""
+    from juggletrack.detect.seed_track import write_inspection
+    from juggletrack.eval.seed_inspections import score_seed_inspections
+
+    try:
+        report = score_seed_inspections(manifest, review, inspection, radius_px=radius_px, compare=compare)
+        write_inspection(out, report)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    for name, counts in report['totals'].items():
+        typer.echo(f"{name}: {counts['matched']}/{sum(counts.values())} centers within radius, "
+                   f"{counts['outside_radius']} outside, {counts['missing']} missing")
+
+
 @app.command()
 def focal_track_eval(
     manifest: Path = typer.Argument(..., exists=True, dir_okay=False),

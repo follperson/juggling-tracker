@@ -219,8 +219,8 @@ hidden. A marker indicates an observed position. When the tracker stops, the
 gallery gives the reason and leaves the position blank. A pixel covered by
 multiple raw boxes needs a specific `--seed-row`; a pixel outside every box
 has no detector seed. Viewing the overlay records model assistance in the
-export, including after it is hidden again. Enter your own ball states and
-centers to create reviewed marks.
+export, including after it is hidden again. Choose the state yourself, then
+place the center on the image or confirm the observed center for this frame.
 
 When a new track report stops because no color region passed the checks,
 turn on the model overlay and go to the stopping frame. White dots outline the
@@ -248,6 +248,37 @@ twice per track and stops on an ambiguous choice. The gallery identifies
 the first frame that used the smaller size, including when you open a window
 farther along the track. Check the ball across that frame. A similar-colored
 prop can occupy the search area after the original ball disappears.
+
+### Confirm a tracked center and compare starting boxes
+
+Open a source gallery with a seed track, show the overlay, and follow the same
+physical ball. For an observed center that lands on the ball, choose
+**Airborne**, **Held**, or **Falling**, then **Confirm tracker center for this
+frame**. A source-image click places a replacement when the center is off.
+The saved review tags each copied position with
+`center_origin: "confirmed_tracker"` and includes the inspected track's digest. Choosing a
+different visible state keeps that tag. A manual replacement removes it.
+
+To compare a detector seed with a box drawn around the visible ball, run
+`inspect-seed-track` twice on the same starting frame using `--seed-row` and
+`--seed-region` respectively. Use a separate source gallery covering the seed
+and subsequent frames. Mark the same ball there before viewing the two
+tracks and export its focal review. Choose the native-pixel tolerance before
+scoring. The following example uses 15 pixels.
+
+```bash
+juggletrack seed-track-eval review/source/manifest.json review/focal-flight-review.json \
+  review/detector-seed.json --compare review/drawn-seed.json \
+  --radius-px 15 --out review/seed-comparison.json
+```
+
+Each output row shows the original frame, the reference and track centers,
+and the error in native pixels. The paired result counts transitions among
+within-radius, outside-radius and missing positions over the common requested
+window. Initialization, uncertain, occluded, unreviewed and tracker-confirmed
+positions are excluded. The report records whether either tested overlay was
+present in the reference review. A nearby center on a different ball can
+still pass a distance check, so inspect changed positions in the original frames.
 
 ### Stop when the predicted pixel and the selected color region disagree
 
