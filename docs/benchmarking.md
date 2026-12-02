@@ -520,3 +520,27 @@ uv run juggletrack live private/odd/video.mp4 --catch-events --no-display --out 
 Each output directory must be new. The sampler uses FFmpeg and FFprobe, keeps the first video stream and verifies the displayed pixels of every retained frame through the project's decoder. It checks each timestamp against the source to within one microsecond, including variable-rate phone footage. Lossless output can be considerably larger than the source. Input formats the encoder changes are rejected if the decoded verification fails.
 
 Use `frames.json` to map each sample index to its original frame and native timestamp. Add `source_session_offset_s` to sample-relative event times before comparing them with labels on the source clock. The two subsets share the same performance and test sensitivity to which images the camera retained. Recordings actually captured at a lower rate can also differ in exposure and motion blur.
+
+## Compare saved live catch ledgers
+
+To find an exchanged catch when two totals agree, compare two live reports
+from the same source video and processed time span.
+
+```bash
+uv run python scripts/compare_catch_ledgers.py old/live_session.json new/live_session.json > comparison.json
+```
+
+The JSON lists one-based confirmation indices, which fits match, when each was
+issued and which rows need video review. A match requires the same five fitted
+coefficients and both observed time bounds. Window-local IDs can differ. A
+refit of the same physical throw can therefore appear as two unmatched entries.
+
+When multiple confirmations share a fit, the report gives both groups of
+indices and counts their common occurrences. Any excess stays unattributed
+within that group. Rows with missing fits or unclear color evidence are listed
+separately. Registered-color matches also require compatible saved profiles
+or enrollment records.
+
+The script checks the recorded source hashes, final timestamps and native issue
+clocks. Review the indexed frames on the original video to judge whether an
+unmatched catch was real.

@@ -445,6 +445,62 @@ def test_two_apex_rescue_requires_prior_stationary_recovery_ancestry():
     assert not any(arc is b for arc in lineage)
 
 
+@pytest.mark.parametrize('mode', ['whole-recording', 'streaming'])
+def test_stationary_then_two_apex_merge_keeps_original_flight_through_extraction(monkeypatch, mode):
+    """Preserve flight ownership across both outdoor merge failures.
+
+    Fix only the initial seed linking. Assignment, refitting, merging,
+    plausibility, gravity recovery and final stitching all run normally.
+    Streaming must also retain the later, independently witnessed flight.
+    """
+    flight_times = np.linspace(0, .375, 10)
+    parked_times = np.linspace(.458, .666, 13)
+    later_times = np.linspace(.416, .707, 8)
+    later_elapsed = later_times - later_times[0]
+    first = np.column_stack((
+        flight_times,
+        .44 + .079 * flight_times,
+        1.5 * flight_times**2 - .66 * flight_times + .55,
+        np.ones(len(flight_times)),
+    ))
+    parked = np.column_stack((
+        parked_times, np.full(len(parked_times), .381),
+        np.full(len(parked_times), .504), np.ones(len(parked_times)),
+    ))
+    second = np.column_stack((
+        later_times,
+        .37 + .119 * later_elapsed,
+        1.5 * later_elapsed**2 - .55 * later_elapsed + .48,
+        np.ones(len(later_times)),
+    ))
+    cohorts = [first + np.array([2 + i, 0, 0, 0]) for i in range(4)]
+    sources = [first, parked, second, *cohorts]
+    rows = np.concatenate(sources)
+    dets = [Detection(frame_idx=i, t=t, x=x, y=y, confidence=w)
+            for i, (t, x, y, w) in enumerate(rows)]
+
+    def seeds(arr, *args):
+        row_indices = {tuple(row): i for i, row in enumerate(arr)}
+        return [[row_indices[tuple(row)] for row in source] for source in sources]
+
+    monkeypatch.setattr(extract, '_link_fragments', seeds)
+    result = extract_arcs(dets, em_iters=2, recovery_mode=mode)
+    # Compare the full owner fit, including actual observed endpoints: a
+    # correct count with another flight's coefficients is still a failure.
+    assert result[0] == fit_arc(first).model_copy(update={'id': 0})
+    cohort_start = 1
+    if mode == 'streaming':
+        later = result[1]
+        assert (later.t_start, later.t_end) == (later_times[0], later_times[-1])
+        assert max(abs(later.x_at(t) - x) for t, x, _, _ in second) < .02
+        assert max(abs(later.y_at(t) - y) for t, _, y, _ in second) < .02
+        cohort_start = 2
+    assert result[cohort_start:] == [
+        fit_arc(points).model_copy(update={'id': i + cohort_start})
+        for i, points in enumerate(cohorts)
+    ]
+
+
 def test_stationary_recovery_ancestry_follows_em_refit():
     t = np.linspace(0, 0.4, 10)
     arr = np.column_stack((t, 0.4 + 0.01*t, (t-0.2)**2 + 0.5, np.ones(len(t))))
