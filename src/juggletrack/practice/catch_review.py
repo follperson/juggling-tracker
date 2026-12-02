@@ -20,9 +20,50 @@ from juggletrack.types import Arc, CatchEvent, SessionResult
 from juggletrack.video.reader import VideoReader
 
 
+class _LiveConfirmation(BaseModel):
+    model_config = ConfigDict(strict=True, allow_inf_nan=False, extra="forbid")
+    confirmation_index: int = Field(ge=1)
+    frame_idx: int = Field(ge=0)
+    phase: Literal["feed", "finalize"]
+    state_t: float = Field(ge=0)
+    source_pts_s: float
+    estimated_event_t: float = Field(ge=0)
+    evidence_source: Literal["primary", "registered_color_cohort"]
+    fit_id: int
+
+
+class _UnboundConfirmation(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    confirmation_index: int = Field(ge=1)
+    reason: Literal["missing_fit", "missing_color_provenance", "unknown_evidence_source",
+                    "no_eligible_candidate_geometry"]
+
+
+class _LiveSession(BaseModel):
+    model_config = ConfigDict(strict=True, allow_inf_nan=False, extra="forbid")
+    path: str
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    source: str
+    config: dict
+    replay_provenance: dict
+    session_provenance: dict
+    close_out_t: float = Field(ge=0)
+    source_duration_s: float = Field(ge=0)
+    processed_horizon: Literal["partial_source", "full_source"]
+    confirmation_count: int = Field(ge=0)
+    confirmation_index_mode: Literal["one_based_confirmation_order"]
+    matched_confirmation_indices: list[int]
+    omitted_confirmations: list[_UnboundConfirmation]
+    unbound_confirmations: list[_UnboundConfirmation]
+    limitation: str
+
+
 class _Candidate(BaseModel):
     arc: Arc
     event: CatchEvent
+    live_confirmations: list[_LiveConfirmation] | None = None
+    live_confirmation_ambiguity: bool | None = None
     search_stream: Literal["primary", "alternate"] | None = None
     event_reference: Literal["observed_flight_end"] | None = None
 
@@ -40,8 +81,38 @@ class _Report(BaseModel):
     candidate_count: int = Field(ge=0)
     candidates: list[_Candidate]
     primary: dict | None = None
+    live_session: _LiveSession | None = None
+    unaugmented_report: dict | None = None
     accepted_count: int | None = None
     input_sha256: dict[str, str] = {}
+
+
+def _verify_original_report(data: bytes, parent: dict | None) -> None:
+    """Rebuild the original report in its saved order before allowing decision import."""
+    if (not isinstance(parent, dict) or set(parent) != {"sha256", "candidates"}
+            or not isinstance(parent["candidates"], list)):
+        raise ValueError("live review requires its exact unaugmented report lineage")
+    original = json.loads(data)
+    original.pop("live_session")
+    original.pop("unaugmented_report")
+    by_id = {c["arc"]["id"]: c for c in original["candidates"]}
+    ordered = []
+    for identity in parent["candidates"]:
+        if (not isinstance(identity, dict) or set(identity) != {"arc_id", "search_stream", "proposed_t"}
+                or type(identity["arc_id"]) is not int or identity["arc_id"] not in by_id):
+            raise ValueError("invalid or repeated unaugmented candidate identity")
+        candidate = by_id.pop(identity["arc_id"])
+        if identity["search_stream"] is not None or identity["proposed_t"] != candidate["event"]["t"]:
+            raise ValueError("unaugmented candidate differs from current flight")
+        candidate.pop("live_confirmations")
+        candidate.pop("live_confirmation_ambiguity")
+        ordered.append(candidate)
+    if by_id:
+        raise ValueError("unaugmented report is missing candidate identities")
+    original["candidates"] = ordered
+    original_bytes = (json.dumps(original, indent=2, allow_nan=False) + "\n").encode()
+    if hashlib.sha256(original_bytes).hexdigest() != parent["sha256"]:
+        raise ValueError("unaugmented report SHA256 differs from exact original report")
 
 
 def export_catch_review(
@@ -112,10 +183,26 @@ def export_catch_review(
         indices = list(range(start, stop))
         if not indices:
             raise ValueError("no source frames in candidate window")
+        if candidate.live_confirmations is not None:
+            if (report.kind != "fitted_flight_review" or report.live_session is None
+                    or candidate.live_confirmation_ambiguity != (len(candidate.live_confirmations) > 1)):
+                raise ValueError("live fit evidence needs replay provenance and explicit ambiguity")
+            for issue in candidate.live_confirmations:
+                if (issue.frame_idx >= len(pts)
+                        or abs(issue.source_pts_s - pts[issue.frame_idx]) > 1e-5
+                        or abs(issue.state_t - times[issue.frame_idx]) > 1e-5
+                        or issue.state_t > report.live_session.close_out_t + 1e-5
+                        or (issue.phase == 'finalize'
+                            and abs(issue.state_t - report.live_session.close_out_t) > 1e-5)
+                        or a.t_end > issue.state_t + 1e-9):
+                    raise ValueError("live fit evidence differs from native source clock")
         needed.update(indices)
         insert = bisect_left(accepted_times, e.t)
         candidates.append(
             dict(
+                **({"live_confirmations": [v.model_dump() for v in candidate.live_confirmations],
+                    "live_confirmation_ambiguity": candidate.live_confirmation_ambiguity}
+                   if candidate.live_confirmations is not None else {}),
                 arc=a.model_dump(),
                 event=e.model_dump(),
                 search_stream=key[0],
@@ -141,6 +228,27 @@ def export_catch_review(
         candidates=candidates,
         frames={i: dict(t=times[i], pts=pts[i]) for i in sorted(needed)},
     )
+    if report.live_session is not None:
+        if (report.kind != "fitted_flight_review"
+                or report.live_session.source_sha256 != digest
+                or report.live_session.confirmation_index_mode != "one_based_confirmation_order"):
+            raise ValueError("live replay provenance differs from candidate source")
+        live = report.live_session
+        if any(c.live_confirmations is None for c in report.candidates):
+            raise ValueError("live replay candidate is missing explicit confirmation evidence")
+        represented = [v.confirmation_index for c in report.candidates
+                       for v in (c.live_confirmations or [])]
+        omitted = [r.confirmation_index for r in live.omitted_confirmations + live.unbound_confirmations]
+        if (len(represented) + len(omitted) != live.confirmation_count
+                or sorted(represented) != live.matched_confirmation_indices
+                or sorted(represented + omitted) != list(range(1, live.confirmation_count + 1))
+                or (live.processed_horizon == 'partial_source') != (live.close_out_t < times[-1] - 1e-5)
+                or abs(live.source_duration_s - times[-1]) > 1e-5
+                or live.close_out_t > times[-1] + 1e-5):
+            raise ValueError("live replay evidence coverage or source horizon is inconsistent")
+        manifest["live_session"] = report.live_session.model_dump()
+        _verify_original_report(data, report.unaugmented_report)
+        manifest["unaugmented_report"] = report.unaugmented_report
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     try:
         with VideoReader(video) as reader:

@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 
 
-def test_partial_marks_import_and_uncertain_counts(tmp_path):
+@pytest.mark.parametrize("live", [False, True, "parent"])
+def test_partial_marks_import_and_uncertain_counts(tmp_path, live):
     node = shutil.which("node")
     if not node:
         pytest.skip("decision roundtrip requires Node")
@@ -33,11 +34,31 @@ const document = {
 const window = {addEventListener() {}};
 function Option() {}
 """
+    if live:
+        harness += """
+manifest.live_session = {path: '<ledger>', sha256: 'ledgerhash', confirmation_count: 2,
+  processed_horizon: 'partial_source', close_out_t: .2, source_duration_s: 1.,
+  omitted_confirmations: [], unbound_confirmations: [], limitation: 'Replay inference'};
+Object.assign(manifest.candidates[0], {live_confirmation_ambiguity: true,
+  live_confirmations: [1, 2].map(i => ({confirmation_index: i, phase: 'feed', frame_idx: 4,
+    state_t: .2, source_pts_s: 1.2, fit_id: 99, evidence_source: 'primary'}))});
+"""
+    if live == "parent":
+        harness += """
+const original = manifest.candidates[0];
+const second = JSON.parse(JSON.stringify(original));
+second.arc.id = 3;
+second.event.t = .25;
+manifest.candidates = [second, original];
+manifest.unaugmented_report = {sha256: 'original-report-hash', candidates: [
+  {arc_id: 2, search_stream: null, proposed_t: .2},
+  {arc_id: 3, search_stream: null, proposed_t: .25}]};
+"""
     checks = """
 el('method').value = 'synthetic';
 el('air').onclick();
 const partial = receipt();
-assert.equal(partial.pending, 1);
+assert.equal(partial.pending, manifest.candidates.length);
 assert.equal(partial.decisions[0].last_free.frame_idx, 3);
 el('reset').onclick();
 restore(partial);
@@ -65,6 +86,36 @@ assert.match(el('progress').textContent, /1 uncertain/);
 el('image').naturalWidth = 0;
 el('image').onerror();
 assert.ok(el('held').disabled && el('air').disabled);
+"""
+    if live:
+        checks += """
+assert.match(el('live-evidence').textContent, /Confirmation #1.*Confirmation #2/);
+assert.match(el('live-evidence').textContent, /Ambiguous repeated exact fit/);
+assert.ok(el('live-provenance').textContent.includes('partial_source: 0.200000 / 1.000000 s'));
+"""
+    if live == "parent":
+        checks += """
+const currentReceipt = receipt();
+const oldReceipt = JSON.parse(JSON.stringify(currentReceipt));
+oldReceipt.report_sha256 = 'original-report-hash';
+oldReceipt.decisions.reverse();
+restore(oldReceipt);
+restore(oldReceipt);
+assert.deepEqual(receipt(), currentReceipt);
+assert.equal(receipt().report_sha256, manifest.report_sha256);
+for (const change of [
+  d => d.report_sha256 = 'other-annotated-report',
+  d => d.source_sha256 = 'other-source',
+  d => d.decisions[1].arc_id = d.decisions[0].arc_id,
+  d => d.decisions.pop(),
+  d => delete d.decisions[0].arc_id,
+  d => d.decisions[0].last_free = {frame_idx: 3, t: .11, source_pts_s: 1.1},
+]) {
+  const wrong = JSON.parse(JSON.stringify(oldReceipt));
+  change(wrong);
+  assert.throws(() => restore(wrong));
+  assert.deepEqual(receipt(), currentReceipt);
+}
 """
     program = tmp_path/"review.cjs"
     program.write_text(harness + script + checks)

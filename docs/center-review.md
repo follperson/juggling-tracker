@@ -419,6 +419,25 @@ juggletrack catch-review-page "$VIDEO" review/uncounted-flights.json \
   --primary-analysis review/640/analysis.json --out review/uncounted-page
 ```
 
+If you also ran `live --catch-events` on the same video, add
+`--live-session review/live/live_session.json` to `balls review-fitted-receptions`.
+The review page brings forward uncounted flights with the same fitted path and
+observed time span as a live confirmation. It lists the confirmation number
+and the source frame where the counter issued it. Entries added when the
+session closed appear separately. A refit can describe the same physical
+throw and still have different coefficients.
+
+Step the video through contact before accepting a suggestion. A live
+confirmation can follow a ball that slipped past the hand. Repeated
+confirmations for a single fit appear together for review. Expand the replay
+details to inspect the recording and detector provenance, the processed time
+span, and confirmations that could not be linked to a candidate.
+
+Choose **Open saved review** to import decisions from the exact original
+report. The page checks the recording, analysis, report digest, candidate
+identities and marked source frames before restoring decisions in the new
+order. Downloading again saves the decisions against the replay-linked report.
+
 This requires the original source-bound detector stream and at least three
 distinct observations on each side of a witnessed apex, with 2% of the shorter
 image dimension of vertical excursion per side. It preserves fitted coefficients

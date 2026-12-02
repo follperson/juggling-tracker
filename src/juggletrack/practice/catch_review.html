@@ -169,6 +169,10 @@ button + span {
 </style>
 <header><div><h1>Review catches</h1><small id="identity"></small></div><div><div class="score" id="score"></div><small id="progress"></small></div></header>
 <p id="empty" hidden>No additional catches were proposed for this recording.</p>
+<p id="live-summary" hidden></p>
+<details id="live-details" hidden><summary>Replay provenance and omitted confirmations</summary>
+<p id="live-provenance" style="overflow-wrap:anywhere"></p>
+<pre id="live-config" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details>
 <main id="work">
 <section aria-label="Source frames">
 <div class="viewer"><div class="picture"><img id="image" alt="Recorded source frame"><span id="marker" class="marker" hidden></span></div></div>
@@ -177,6 +181,7 @@ button + span {
 <label><input id="guide" type="checkbox" checked> Show fitted ball position</label>
 </section>
 <section aria-label="Catch decision">
+<p id="live-evidence" hidden></p>
 <label for="candidate"><b id="candidateLabel">Suggested catch</b></label><select id="candidate"></select>
 <p id="model"></p><p class="muted" id="neighbors"></p>
 <div class="block"><h2>Contact interval</h2><p>Follow the incoming ball. Mark the last frame where it is free and the first where the hand visibly retains it.</p>
@@ -257,6 +262,22 @@ function draw() {
     `${m.primary_count} automatic + ${count()} accepted · ${rows.filter((r) => r.outcome === 'pending').length} pending · ${rows.filter((r) => r.outcome === 'uncertain').length} uncertain`;
   el('empty').hidden = rows.length !== 0;
   el('work').hidden = rows.length === 0;
+  el('live-summary').hidden = !m.live_session;
+  el('live-details').hidden = !m.live_session;
+  if (m.live_session) {
+    const l = m.live_session;
+    el('live-config').textContent = JSON.stringify({config: l.config,
+      replay_provenance: l.replay_provenance, session_provenance: l.session_provenance}, null, 2);
+    el('live-summary').textContent = `Replay: ${l.confirmation_count} confirmations · ` +
+      `${l.omitted_confirmations.length} omitted · ${l.unbound_confirmations.length} unbound · ` +
+      `processed ${l.close_out_t.toFixed(3)} / ${l.source_duration_s.toFixed(3)} s. Counts unchanged.`;
+    el('live-provenance').textContent = `Replay ledger ${l.path} · SHA256 ${l.sha256} · ` +
+      `${l.processed_horizon}: ${l.close_out_t.toFixed(6)} / ${l.source_duration_s.toFixed(6)} s · ` +
+      `${l.confirmation_count} confirmations; ${l.omitted_confirmations.length} omitted (no eligible exact fit), ` +
+      `${l.unbound_confirmations.length} unbound. ` +
+      [...l.omitted_confirmations, ...l.unbound_confirmations]
+        .map(v => `#${v.confirmation_index}: ${v.reason}`).join('; ') + ` ${l.limitation}`;
+  }
   if (!rows.length) return;
   const c = candidate(),
     r = row();
@@ -270,6 +291,16 @@ function draw() {
     ),
   );
   el('candidate').value = current;
+  el('live-evidence').hidden = !c.live_confirmations;
+  if (c.live_confirmations) {
+    el('live-evidence').textContent = c.live_confirmations.length
+      ? (c.live_confirmation_ambiguity ? 'Ambiguous repeated exact fit. ' : 'Exact replay fit. ') +
+        c.live_confirmations.map(v => `Confirmation #${v.confirmation_index} (1-based) · ` +
+          `${v.phase === 'finalize' ? 'finalize, never live HUD' : 'feed'} · source frame ${v.frame_idx} · ` +
+          `session ${v.state_t.toFixed(6)} s / native PTS ${v.source_pts_s.toFixed(6)} s · ` +
+          `replay fit ID ${v.fit_id} · ${v.evidence_source}`).join('; ')
+      : 'No exact fitted-geometry confirmation in this replay ledger.';
+  }
   el('model').textContent = c.event_reference === 'observed_flight_end'
     ? `Observed flight end ${c.event.t.toFixed(3)} s · Flight ${c.arc.id} · contact unverified`
     : `Estimated arrival ${c.event.t.toFixed(3)} s · Flight ${c.arc.id}`;
@@ -392,11 +423,14 @@ el('save').onclick = () => {
   el('notice').textContent = 'Review prepared for download.';
 };
 function restore(d) {
+  const parent = m.unaugmented_report;
+  const importingParent = d.report_sha256 !== m.report_sha256 && parent &&
+    d.report_sha256 === parent.sha256;
   if (
     d.kind !== 'catch_review_decisions' ||
     d.schema_version !== 1 ||
     d.source_sha256 !== m.source_sha256 ||
-    d.report_sha256 !== m.report_sha256 ||
+    (!importingParent && d.report_sha256 !== m.report_sha256) ||
     d.analysis_sha256 !== m.analysis_sha256 ||
     d.primary_count !== m.primary_count ||
     !['human', 'model_assisted', 'synthetic'].includes(d.review_method) ||
@@ -404,7 +438,28 @@ function restore(d) {
     d.decisions.length !== rows.length
   )
     throw Error('Review belongs to different inputs or has an invalid format.');
-  const next = d.decisions.map((v, i) => {
+  let decisions = d.decisions;
+  if (importingParent) {
+    if (!Array.isArray(parent.candidates) || parent.candidates.length !== decisions.length)
+      throw Error('Invalid original report lineage.');
+    const byId = new Map();
+    decisions.forEach((v, i) => {
+      const original = parent.candidates[i];
+      if (!original || v.arc_id !== original.arc_id ||
+          (v.search_stream ?? null) !== original.search_stream ||
+          v.proposed_t !== original.proposed_t || byId.has(v.arc_id))
+        throw Error('Original candidate identity differs.');
+      byId.set(v.arc_id, v);
+    });
+    decisions = m.candidates.map(c => {
+      const v = byId.get(c.arc.id);
+      if (!v) throw Error('Missing original candidate identity.');
+      byId.delete(c.arc.id);
+      return v;
+    });
+    if (byId.size) throw Error('Unexpected original candidate identity.');
+  }
+  const next = decisions.map((v, i) => {
     const c = m.candidates[i];
     if (
       v.arc_id !== c.arc.id ||
