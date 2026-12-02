@@ -639,7 +639,8 @@ def _color_conflict_overlay(value, width, height):
     return dict(prediction_pixel_px=pixel, rejected_box_px=box, reasons=reasons)
 
 
-def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path, *, payload: bytes | None = None) -> dict:
+def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path, *,
+                            payload: bytes | None = None, rgb_cache: dict | None = None) -> dict:
     """Validate a tracker report against source frames before exposing its marks."""
     import hashlib
     allowed_status = {'seed', 'observed', 'abstained_no_pixel_component',
@@ -647,7 +648,7 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path, *, pay
     payload = path.read_bytes() if payload is None else payload
     report = json.loads(payload)
     if (not isinstance(report, dict)
-            or report.get('schema_version') != 1
+            or type(report.get('schema_version')) is not int or report['schema_version'] != 1
             or report.get('purpose') != 'experimental_pixel_track_not_catch_events'
             or report.get('source_sha256') != manifest['source_sha256']
             or report.get('width') != manifest['width']
@@ -684,12 +685,19 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path, *, pay
         # Out-of-window rows are not part of this source review.
         if source is None:
             continue
-        if not isinstance(row.get('t'), (int, float)) or abs(row['t'] - source['t']) > 1e-6:
+        if (type(row.get('t')) not in (int, float) or not math.isfinite(row['t'])
+                or abs(row['t'] - source['t']) > 1e-6):
             raise ValueError(f'seed track timestamp differs at frame {idx}')
         rgb_hash = row.get('frame_rgb_sha256')
         if rgb_hash is not None:
-            frame = cv2.imread(str(review_dir / source['image']), cv2.IMREAD_COLOR)
-            actual = hashlib.sha256(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).tobytes()).hexdigest()
+            actual = rgb_cache.get(idx) if rgb_cache is not None else None
+            if actual is None:
+                frame = cv2.imread(str(review_dir / source['image']), cv2.IMREAD_COLOR)
+                if frame is None or frame.shape[:2] != (manifest['height'], manifest['width']):
+                    raise ValueError(f'seed track source image missing or wrong dimensions at frame {idx}')
+                actual = hashlib.sha256(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).tobytes()).hexdigest()
+                if rgb_cache is not None:
+                    rgb_cache[idx] = actual
             if rgb_hash != actual:
                 raise ValueError(f'seed track RGB digest differs at frame {idx}')
         elif row['status'] != 'abstained_clock_gap':
@@ -697,7 +705,7 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path, *, pay
         center = row.get('center_px')
         if row['status'] in {'seed', 'observed'}:
             if (not isinstance(center, list) or len(center) != 2
-                    or any(not isinstance(v, (int, float)) or not np.isfinite(v) for v in center)
+                    or any(type(v) not in (int, float) or not np.isfinite(v) for v in center)
                     or not 0 <= center[0] < manifest['width']
                     or not 0 <= center[1] < manifest['height']):
                 raise ValueError(f'invalid seed track center at frame {idx}')

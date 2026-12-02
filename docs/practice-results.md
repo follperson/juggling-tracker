@@ -16,6 +16,52 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 2 correcting the detector's starting box
+
+Two agents marked nine ball boxes across four normal-speed phone recordings
+and followed the same ball over the next five or six frames. They recorded
+its visible center or its uncertain or occluded state before replaying
+either track. Three other detector seeds landed on shirt folds or a ceiling
+lamp. All three stopped before reporting a subsequent position.
+
+On the 47 visible positions, using the reviewed box raised the number of
+centers within 15 native pixels from **9 to 27**. All nine original matches
+survived. The tracker also emitted five new out-of-radius positions where
+it had previously stopped. Four were on the intended prop but away from
+the marked center. The fifth landed on foliage about 40 pixels from a dark
+airborne ball. The references are model-assisted visual marks. Some
+November reference centers have 8–10 pixels of estimated uncertainty.
+
+| Recording | Visible positions | Within 15 px, detector → drawn | Outside 15 px, detector → drawn | Missing, detector → drawn |
+| --- | ---: | ---: | ---: | ---: |
+| First July phone recording | 5 | 0 → 5 | 0 → 0 | 5 → 0 |
+| Second July phone recording | 15 | 0 → 5 | 2 → 1 | 13 → 9 |
+| First November phone recording | 9 | 1 → 5 | 0 → 2 | 8 → 2 |
+| Second November phone recording | 18 | 8 → 12 | 4 → 6 | 6 → 0 |
+| **Total** | **47** | **9 → 27** | **6 → 9** | **32 → 11** |
+
+The source gallery now lets a reviewer confirm an observed center on one
+frame or replace it on the image. In the first July window all five
+confirmed positions survived export and import with their tracker origin.
+The new comparison command excluded all five when they were supplied back
+as reference marks. In scripted browser verification, placing a new center
+on the ball replaced the foliage position and cleared the copied-center tag.
+The export retained the overlay evidence and the Synthetic review method.
+Each of the nine corrected boxes took an additional annotation. Elapsed
+reviewer time was not measured.
+[Review workflow and scoring command](center-review.md#confirm-a-tracked-center-and-compare-starting-boxes)
+
+A separate trial measured the offset between the initial color region and
+the center of the drawn box, then applied that same offset to later
+positions. It gained two November matches and lost two others. The July
+total also stayed unchanged.
+
+The catch counter kept all 533 confirmations and their issue frames across
+20 saved-input live replays. The long cascade matched 177/177 complete
+flights. The indoor window matched 5/5 at both resolutions, with zero extras
+in each scored interval. On the outdoor recording, the earlier fragment
+recovery and the separate known false confirmation remained in the ledger.
+
 ## December 2 stopping a switch from a ball to a branch
 
 On the outdoor phone a detector box covered the middle of a dark bag. In the
