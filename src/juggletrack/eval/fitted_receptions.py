@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections import Counter
+import hashlib
+import json
 from pathlib import Path
 
 from juggletrack.data.review import _source_frame_pts
@@ -12,7 +14,7 @@ from juggletrack.types import Arc, CatchEvent, SessionResult
 from juggletrack.video.reader import VideoReader
 
 
-def review_fitted_receptions(video: Path, analysis: Path) -> dict:
+def review_fitted_receptions(video: Path, analysis: Path, live_session: Path | None = None) -> dict:
     """Preserve the baseline and shortlist fits without borrowing a hand height.
 
     The event-shaped window anchor is the last observed flight time. It asserts
@@ -68,12 +70,23 @@ def review_fitted_receptions(video: Path, analysis: Path) -> dict:
             rejected["ambiguous_uncounted_pair"] += 1
             continue
         candidates.append(candidate)
-    if sha256_file(video) != digest:
-        raise ValueError("source changed during fitted flight review")
-    return dict(kind="fitted_flight_review", schema_version=1, source_sha256=digest,
+    report = dict(kind="fitted_flight_review", schema_version=1, source_sha256=digest,
                 width=width, height=height, frames_decoded=len(timestamps),
                 source_pts_offset_s=timestamps[0], clock="session_seconds_zero_at_first_source_pts",
                 primary=receipt, tolerance_px=tolerance, candidates=candidates,
                 candidate_count=len(candidates), rejected=dict(rejected),
                 limitation="Observed flight ends are review anchors, not catch estimates. "
                 "Incoming identity and visible hand retention require explicit source review.")
+
+    if live_session is not None:
+        from juggletrack.eval.live_fit_witness import annotate_live_fits
+
+        original = (json.dumps(report, indent=2, allow_nan=False) + "\n").encode()
+        parent = dict(sha256=hashlib.sha256(original).hexdigest(), candidates=[
+            dict(arc_id=c["arc"]["id"], search_stream=None, proposed_t=c["event"]["t"])
+            for c in candidates])
+        report["live_session"] = annotate_live_fits(candidates, live_session, digest, timestamps)
+        report["unaugmented_report"] = parent
+    if sha256_file(video) != digest:
+        raise ValueError("source changed during fitted flight review")
+    return report

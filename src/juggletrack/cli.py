@@ -1661,14 +1661,17 @@ def review_fitted_events(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     analysis: Path = typer.Option(..., exists=True, file_okay=False,
                                   help="Saved source-bound analyze output directory"),
+    live_session: Path | None = typer.Option(None, exists=True, dir_okay=False,
+        help="Annotate exact fitted geometry issued in a native replay ledger"),
     out: Path = typer.Option(..., help="Write uncounted observed flights for explicit source review"),
 ) -> None:
     """Queue uncounted fits for catch-review-page; automatic counts stay unchanged."""
     from juggletrack.eval.fitted_receptions import review_fitted_receptions
 
     try:
-        _check_report_output(out, [video, analysis / "analysis.json", analysis / "detections.jsonl"])
-        report = review_fitted_receptions(video, analysis)
+        _check_report_output(out, [video, analysis / "analysis.json", analysis / "detections.jsonl",
+                                   *([live_session] if live_session is not None else [])])
+        report = review_fitted_receptions(video, analysis, live_session)
         with _atomic_report(out) as path:
             path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     except (OSError, ValueError) as exc:

@@ -1,4 +1,4 @@
-# Practice counter results through December 1, 2026
+# Practice counter results through December 2, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,38 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## December 2 reception review
+
+Matching live confirmations to uncounted offline flights identified **five
+additional source-reviewed catches** across two phone recordings. On each
+recording one of the matching live confirmations followed a ball that fell
+past the hand. Treating every match as a catch would have added both misses.
+
+| Recording at 640 pixels | Automatic offline | Uncounted fits also confirmed live | Saved outcome after source review |
+| --- | ---: | ---: | --- |
+| Outdoor | 4 | 4 of 5 candidates | 7 total. One earlier acceptance carried over. Two more balls were visibly retained, one escaped, and one candidate remains pending. |
+| Separate July phone | 11 | 4 of 11 candidates | 14 total. Three additional balls were visibly retained, one fell in front of the performer, and seven candidates remain pending. The automatic baseline includes a previously documented false catch. |
+
+Across ten replay configurations, 23 of 39 uncounted candidate fits matched a
+live confirmation exactly. The comparison used the observed flight interval
+and fitted trajectory, so a window-local ID change could not swap in another
+ball. These configurations include two detector resolutions and two half-rate
+replays of the same December performance. The eight matched flights in the
+table received model-assisted visual review on original frames; the other 15
+matches were outside that review. [Review procedure](center-review.md#review-a-suggested-catch-and-save-its-contact-interval)
+
+Measuring the receiving hand explained why the offline counter missed the
+earlier outdoor catch. At the earlier successful reception, the receiving palm was about
+405 pixels below the whole-recording hand line in the 1,920-pixel image. An
+automatic pose estimate put the palm within about 10 vertical pixels of the
+visual mark on the last free frame. On a separate December slip, the prop came
+within about 11 pixels of the marked palm center and then fell. A ball reaching
+the hand is compatible with either outcome.
+
+The long cascade still matched 177/177 complete flights. The original-speed
+indoor phone still matched 5/5 at each resolution. Neither scored interval
+gained an extra catch.
 
 ## December 1 evaluation
 
