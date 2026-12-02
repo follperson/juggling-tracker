@@ -42,6 +42,13 @@ const seedOverlay={...manifest,tracker_report_sha256:'b'.repeat(64),frames:[
  {frame_idx:714,status:'abstained_no_pixel_component',center:null,foreground_preview:preview},
  {frame_idx:715,status:'abstained_no_pixel_component',center:null,foreground_preview:preview}]};
 '''+geometry+controls+r'''
+showRejections(null,null,715,{rejected_box_px:[432,720,540,912]});
+assert.equal($('rejectedBox').hidden,false);
+assert.deepEqual($('rejectedBox').style,{left:'128px',top:'200px',width:'27px',height:'48px'});
+positionRejections();
+assert.equal($('rejectedBox').hidden,false);
+showRejections(null,null,null);
+assert.equal($('rejectedBox').hidden,true);
 showRejections(rejected,preview,714);
 assert.equal($('rejectionChoice').selectedIndex,0);
 assert.equal($('searchBox').hidden,true);assert.equal($('rejectedBox').hidden,true);
@@ -89,3 +96,37 @@ assert.throws(()=>buildForegroundReview({...seedOverlay,source_sha256:'c'.repeat
 '''
     result = subprocess.run([node, '-e', script], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_color_conflict_import_and_explanation_keep_existing_model_format():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('frontend regression requires node')
+    page = PAGE.read_text()
+    validate = page[page.index('function validateModelEvidence('):page.index('function incomplete(')]
+    render = page[page.index('  if (seedShown && seed) {'):page.index("  $('center').textContent")]
+    script = r'''
+const assert=require('node:assert/strict');
+const manifest={source_sha256:'a'.repeat(64),width:300,height:200,
+ clock:'session_seconds_zero_at_first_source_pts',timestamp_mode:'ffprobe_frame_pts_no_fallback',
+ source_pts_offset_s:0,frames:[{frame_idx:1,t:.04,source_pts_s:.04}]};
+const seedOverlay=null;
+const conflict={prediction_pixel_px:[100,100],rejected_box_px:[71,71,130,130],reasons:['area_above_maximum']};
+const original={...manifest,kind:'experimental_pixel_track_overlay',tracker_report_sha256:'b'.repeat(64),
+ frames:[{frame_idx:1,status:'abstained_ambiguous_components',center:null,color_conflict:conflict}]};
+'''+validate+r'''
+assert.deepEqual(validateModelEvidence(original).frames[0].color_conflict,conflict);
+const legacy=structuredClone(original);delete legacy.frames[0].color_conflict;
+assert.equal(validateModelEvidence(legacy).frames[0].center,null);
+for (const change of [{prediction_pixel_px:[-1,100]}, {reasons:['prediction_distance_above_maximum']}]) {
+ const bad=structuredClone(original);Object.assign(bad.frames[0].color_conflict,change);
+ assert.throws(()=>validateModelEvidence(bad),/Invalid stopped color conflict/);
+}
+const nodes={};const $=id=>nodes[id]||=( {style:{},textContent:''});
+const seedShown=true,seed=original.frames[0],f={frame_idx:1},rejection=null;
+'''+render+r'''
+assert.match($('seedStatus').textContent,/predicted pixel \(100, 100\)/);
+assert.match($('seedStatus').textContent,/area above maximum/);
+assert.match($('seedStatus').textContent,/orange outline/);
+'''
+    subprocess.run([node, '-e', script], check=True, capture_output=True, text=True)

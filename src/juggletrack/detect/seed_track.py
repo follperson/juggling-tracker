@@ -18,7 +18,8 @@ from pathlib import Path
 import numpy as np
 
 
-def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_background=False):
+def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_background=False,
+                stop_on_color_conflict=False):
     """Return source evidence; optional foreground proposals never extend observations."""
     import cv2
 
@@ -96,7 +97,7 @@ def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_backg
                 roi = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2LAB).astype(float)
                 mask = (np.mean(((roi-color)/spread)**2, axis=2) < 3).astype('uint8')
                 mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-                _, _, stats, centers = cv2.connectedComponentsWithStats(mask)
+                _, labels, stats, centers = cv2.connectedComponentsWithStats(mask)
                 stats = stats[1:]
                 centers, distances, edges, failed = _component_gates(
                     stats, centers[1:], predicted, (x0, y0), (x1-x0, y1-y0),
@@ -149,6 +150,12 @@ def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_backg
                                        candidates[0]['prediction_distance_px'] < diameter*.25):
                 row['status'] = 'abstained_ambiguous_components'
                 break
+            if stop_on_color_conflict:
+                conflict = _color_conflict(labels, stats, failed, predicted,
+                                           (x0, y0))
+                if conflict is not None:
+                    row.update(status='abstained_ambiguous_components', color_conflict=conflict)
+                    break
             new = np.array(candidates[0]['center_px'])
             velocity = (new-xy)/dt
             xy = new
@@ -164,6 +171,29 @@ def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_backg
     if not rows:
         raise ValueError('seed frame unavailable')
     return rows
+
+
+def _color_conflict(labels, stats, failed, predicted, origin):
+    """Refuse a disconnected winner when the predicted mask label failed only extent gates."""
+    pixel = np.floor(predicted).astype(int)
+    x, y = pixel-np.asarray(origin)
+    if not (0 <= x < labels.shape[1] and 0 <= y < labels.shape[0]):
+        return None
+    label = int(labels[y, x])
+    if not label:
+        return None
+    index = label-1
+    # Every surviving candidate passes these gates, so a rejected label is
+    # necessarily disconnected from the winner (including history candidates).
+    if not failed[index, :4].any() or failed[index, 4]:
+        return None
+    left, top, width, height = map(int, stats[index, :4])
+    left, top = int(left+origin[0]), int(top+origin[1])
+    reasons = ('touches_search_edge', 'area_below_minimum',
+               'area_above_maximum', 'side_above_maximum')
+    return dict(prediction_pixel_px=pixel.tolist(),
+                rejected_box_px=[left, top, left+width, top+height],
+                reasons=[reason for reason, hit in zip(reasons, failed[index, :4]) if hit])
 
 
 # Above this cap, deterministic grid samples bound seed-model memory. Native
@@ -327,12 +357,15 @@ def _select_seed_row(raw, width, height, at_pixel):
 def inspect_seed_track(video: Path, detections: Path | None = None, *,
                        region: Path | None = None, seed_row: int | None = None,
                        at_pixel: tuple[int, int, int] | None = None, max_frames: int = 30,
-                       adapt_area: bool = False, separate_background: bool = False):
+                       adapt_area: bool = False, separate_background: bool = False,
+                       stop_on_color_conflict: bool = False):
     """Inspect source pixels after a bound detector seed or human native source region."""
     if region is not None:
         if detections is not None or seed_row is not None or at_pixel is not None:
             raise ValueError('source region is mutually exclusive with detector input and seeds')
-        return _inspect_source_region(video, region, max_frames=max_frames, adapt_area=adapt_area, separate_background=separate_background)
+        return _inspect_source_region(video, region, max_frames=max_frames, adapt_area=adapt_area,
+                                      separate_background=separate_background,
+                                      stop_on_color_conflict=stop_on_color_conflict)
     if detections is None:
         raise ValueError('choose a source region or source-bound detector input')
 
@@ -362,11 +395,13 @@ def inspect_seed_track(video: Path, detections: Path | None = None, *,
             seed_row = _select_seed_row(raw, reader.info.width, reader.info.height, at_pixel)
         seed = raw[seed_row]
         rows = follow_seed(_source_frames(reader, pts), seed, max_frames=max_frames,
-                           adapt_area=adapt_area, separate_background=separate_background)
+                           adapt_area=adapt_area, separate_background=separate_background,
+                           stop_on_color_conflict=stop_on_color_conflict)
         width, height = reader.info.width, reader.info.height
     if sha256_file(video) != source_hash:
         raise ValueError('source changed during inspection')
-    report = _inspection_metadata(source_hash, width, height, pts, max_frames, rows, adapt_area, separate_background)
+    report = _inspection_metadata(source_hash, width, height, pts, max_frames, rows, adapt_area,
+                                  separate_background, stop_on_color_conflict)
     report.update(detections_sha256=digest, seed_row=seed_row,
                   seed=seed.model_dump(mode='json'))
     if at_pixel is not None:
@@ -385,7 +420,7 @@ def _source_frames(reader, pts, *, check_dimensions=False):
 
 
 def _inspection_metadata(source_hash, width, height, pts, max_frames, rows, adapt_area,
-                         separate_background=False):
+                         separate_background=False, stop_on_color_conflict=False):
     return dict(schema_version=1, purpose='experimental_pixel_track_not_catch_events',
                 source_sha256=source_hash, width=width, height=height,
                 clock='session_seconds_zero_at_first_source_pts',
@@ -394,6 +429,7 @@ def _inspection_metadata(source_hash, width, height, pts, max_frames, rows, adap
                 implementation_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 method=(('fixed_seed_lab_components_causal_velocity_v3_bounded_area_history' if adapt_area
                          else 'fixed_seed_lab_components_causal_velocity_v2_edge_abstention') +
+                        ('_stop_on_color_conflict' if stop_on_color_conflict else '') +
                         ('_foreground_preview' if separate_background else '')),
                 limitations='inspection only; appearance can match held balls or clothing; no event inference',
                 frames=rows)
@@ -450,7 +486,8 @@ def _read_source_region(payload: bytes) -> dict:
 
 
 def _inspect_source_region(video: Path, region: Path, *, max_frames: int, adapt_area: bool,
-                           separate_background: bool = False) -> dict:
+                           separate_background: bool = False,
+                           stop_on_color_conflict: bool = False) -> dict:
     from types import SimpleNamespace
     from juggletrack.data.review import _source_frame_pts
     from juggletrack.pipeline.source_binding import sha256_file
@@ -480,7 +517,8 @@ def _inspect_source_region(video: Path, region: Path, *, max_frames: int, adapt_
             raise ValueError(f'{region}: source region dimensions disagree with native display {video}')
 
         rows = follow_seed(_source_frames(reader, pts, check_dimensions=True), seed,
-                           max_frames=max_frames, adapt_area=adapt_area, separate_background=separate_background)
+                           max_frames=max_frames, adapt_area=adapt_area, separate_background=separate_background,
+                           stop_on_color_conflict=stop_on_color_conflict)
     if (not rows or rows[0].get('frame_idx') != index or rows[0].get('status') != 'seed' or
             not isinstance(rows[0].get('frame_rgb_sha256'), str) or
             len(rows[0]['frame_rgb_sha256']) != 64 or
@@ -490,7 +528,8 @@ def _inspect_source_region(video: Path, region: Path, *, max_frames: int, adapt_
         raise ValueError('source changed during inspection')
     if region.read_bytes() != payload:
         raise ValueError(f'{region}: source region changed during inspection')
-    report = _inspection_metadata(source_hash, width, height, pts, max_frames, rows, adapt_area, separate_background)
+    report = _inspection_metadata(source_hash, width, height, pts, max_frames, rows, adapt_area,
+                                  separate_background, stop_on_color_conflict)
     report.update(seed_origin='source_region', seed_region_sha256=region_digest,
                   seed_box_px=data['box_px'], seed=seed_data)
     return report

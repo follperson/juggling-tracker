@@ -249,6 +249,27 @@ the first frame that used the smaller size, including when you open a window
 farther along the track. Check the ball across that frame. A similar-colored
 prop can occupy the search area after the original ball disappears.
 
+### Stop when the predicted pixel and the selected color region disagree
+
+A small detector box can cover just the middle of a larger ball. If the ball
+then exceeds the tracker's size limit, a separate, smaller patch of similar
+color can become its only candidate. To stop for review in this situation,
+add `--stop-on-color-conflict` to `inspect-seed-track`.
+
+```bash
+juggletrack inspect-seed-track "$VIDEO" --detections "$DETECTIONS" --seed-row "$ROW" \
+  --stop-on-color-conflict --out review/ball-track-conservative.json
+```
+
+Use the row number from your detection file, or pass a drawn `--seed-region`.
+The inspector checks the actual color region under the predicted native
+pixel. If that region passes the distance check but fails a size or search-edge
+check, the tracker stops before taking a disconnected candidate. The
+gallery outlines that region in orange and identifies the pixel and the
+failed checks. Leave the option off when you want to inspect the original
+association too. A real ball can move to that separate region while a hand
+or similar-colored object occupies the predicted position.
+
 ### Review foreground proposals at a stopped frame
 
 When the color tracker stops, you can inspect up to three regions selected by

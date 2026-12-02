@@ -619,6 +619,26 @@ def _write_seed_context(out, frame, request):
                 crop_rgb_sha256=hashlib.sha256(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB).tobytes()).hexdigest())
 
 
+def _color_conflict_overlay(value, width, height):
+    """Keep a stopped identity conflict source-bounded; never supply a center."""
+    try:
+        pixel = value['prediction_pixel_px']
+        box = _native_box(value['rejected_box_px'], [0, 0, width, height])
+        reasons = value['reasons']
+        allowed = {'touches_search_edge', 'area_below_minimum',
+                   'area_above_maximum', 'side_above_maximum'}
+        if (not isinstance(pixel, list) or len(pixel) != 2
+                or any(type(v) is not int for v in pixel)
+                or not box[0] <= pixel[0] < box[2] or not box[1] <= pixel[1] < box[3]
+                or not isinstance(reasons, list) or not reasons
+                or any(not isinstance(r, str) or r not in allowed for r in reasons)
+                or len(set(reasons)) != len(reasons)):
+            raise ValueError('invalid color conflict')
+    except (KeyError, TypeError) as exc:
+        raise ValueError('invalid color conflict') from exc
+    return dict(prediction_pixel_px=pixel, rejected_box_px=box, reasons=reasons)
+
+
 def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path, *, payload: bytes | None = None) -> dict:
     """Validate a tracker report against source frames before exposing its marks."""
     import hashlib
@@ -647,6 +667,9 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path, *, pay
         idx = row.get('frame_idx')
         if type(idx) is not int or idx < 0 or idx in seen:
             raise ValueError('seed track frame indices must be unique nonnegative integers')
+        if 'color_conflict' in row and (row['status'] != 'abstained_ambiguous_components'
+                                        or row.get('center_px') is not None):
+            raise ValueError('color conflict requires a stopped ambiguous track without a center')
         if 'rejected_components' in row and row['status'] != 'abstained_no_pixel_component':
             raise ValueError('rejected component display requires a stopped track')
         if 'foreground_preview' in row and 'rejected_components' not in row:
@@ -683,6 +706,9 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path, *, pay
                                      'y': center[1] / manifest['height']}})
         else:
             mark = {'frame_idx': idx, 'status': row['status'], 'center': None}
+            if 'color_conflict' in row:
+                mark['color_conflict'] = _color_conflict_overlay(
+                    row['color_conflict'], manifest['width'], manifest['height'])
             if 'rejected_components' in row:
                 mark['rejected_components'] = _rejection_overlay(
                     row['rejected_components'], manifest['width'], manifest['height'])

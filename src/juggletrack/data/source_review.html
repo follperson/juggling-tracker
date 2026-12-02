@@ -166,7 +166,7 @@ function placeSourceBox(element, box) {
     width:`${(box[2]-box[0])*rect.width/manifest.width}px`,height:`${(box[3]-box[1])*rect.height/manifest.height}px`});
 }
 function renderRegionBox(box) { placeSourceBox($('regionBox'), box); }
-let rejection = null, foregroundPreview = null, modelRegionFrame = null;
+let rejection = null, foregroundPreview = null, modelRegionFrame = null, colorConflict = null;
 let modelRegionChoices = [], foregroundJudgement = null;
 const foregroundVerdicts = ['ball_isolated','ball_mixed_with_background','different_object_or_no_target','uncertain'];
 function resetForegroundJudgement() {
@@ -178,12 +178,13 @@ $('seedContextImage').onerror=()=>{$('seedContext').hidden=true;};
 function positionRejections() {
   const selected=selectedModelRegion(),proposal=selected?.kind === 'preview' ? selected.item : null;
   placeSourceBox($('searchBox'), selected?.kind === 'preview' ? null : rejection?.search_box_px);
-  placeSourceBox($('rejectedBox'), selected?.kind === 'rejected' ? selected.item.box_px : null);
+  placeSourceBox($('rejectedBox'), selected?.kind === 'rejected' ? selected.item.box_px : colorConflict?.rejected_box_px);
   placeSourceBox($('foregroundBox'), proposal?.box_px);
   $('rejectionReason').textContent=selected?.kind === 'rejected' ? selected.item.explanation : '';
   $('foregroundReviewPanel').hidden=!proposal;
 }
-function showRejections(next, preview=null, frameIndex=null) {
+function showRejections(next, preview=null, frameIndex=null, conflict=null) {
+  colorConflict=conflict;
   const candidate=manifest.seed_context;
   const context=preview && candidate?.source_sha256 === manifest.source_sha256 &&
     candidate.tracker_report_sha256 === seedOverlay?.tracker_report_sha256 ? candidate : null;
@@ -316,7 +317,7 @@ $('saveRegion').onclick = () => {
 };
 function resizeBoxes() {
   if (regionBox) renderRegionBox(regionBox);
-  if (rejection || foregroundPreview) positionRejections();
+  if (rejection || foregroundPreview || colorConflict) positionRejections();
 }
 new ResizeObserver(resizeBoxes).observe($('source'));
 window.addEventListener('resize', resizeBoxes);
@@ -429,6 +430,19 @@ function validateModelEvidence(evidence) {
         center.x < 0 || center.x >= 1 || center.y < 0 || center.y >= 1 ||
         !['seed','observed'].includes(row.status))) throw Error('Invalid model evidence center.');
     if (['seed','observed'].includes(row.status) !== (center !== null)) throw Error('Model evidence status and center differ.');
+    if (row.color_conflict !== undefined) {
+      const conflict=row.color_conflict, pixel=conflict?.prediction_pixel_px, box=conflict?.rejected_box_px;
+      const allowed=['touches_search_edge','area_below_minimum','area_above_maximum','side_above_maximum'];
+      if (row.status !== 'abstained_ambiguous_components' || center !== null ||
+          !Array.isArray(pixel) || pixel.length !== 2 || !pixel.every(Number.isInteger) ||
+          !Array.isArray(box) || box.length !== 4 || !box.every(Number.isInteger) ||
+          !(0 <= box[0] && box[0] <= pixel[0] && pixel[0] < box[2] && box[2] <= manifest.width &&
+            0 <= box[1] && box[1] <= pixel[1] && pixel[1] < box[3] && box[3] <= manifest.height) ||
+          !Array.isArray(conflict.reasons) || !conflict.reasons.length ||
+          conflict.reasons.some(r => !allowed.includes(r)) ||
+          new Set(conflict.reasons).size !== conflict.reasons.length)
+        throw Error('Invalid stopped color conflict in model evidence.');
+    }
     if (row.size_history_from_frame !== undefined &&
         (row.status !== 'observed' || !Number.isInteger(row.size_history_from_frame) ||
          row.size_history_from_frame < 0 || row.size_history_from_frame > row.frame_idx))
@@ -498,7 +512,8 @@ function render() {
   const seed = seedOverlay && seedOverlay.frames.find(row => row.frame_idx === f.frame_idx);
   const stopped=seed && !seed.center && seed.status.startsWith('abstained_');
   showRejections(seedShown && seed ? seed.rejected_components || null : null,
-    seedShown && stopped ? seed.foreground_preview || null : null, seedShown && seed ? f.frame_idx : null);
+    seedShown && stopped ? seed.foreground_preview || null : null, seedShown && seed ? f.frame_idx : null,
+    seedShown && stopped ? seed.color_conflict || null : null);
   $('seedMarker').hidden = !seedShown || !seed || !seed.center;
   if (seedShown && seed) {
     if (rejection) {
@@ -507,6 +522,10 @@ function render() {
         ? `${count} color region${count === 1 ? ' was' : 's were'} rejected. Choose a rejected region to inspect its boundary and rejection reasons.`
         : (rejection.search_box_px ? 'No matching color regions remained in the outlined search area.' : 'The predicted search area fell outside the image.');
       $('seedStatus').textContent = `Tracker stopped on frame ${f.frame_idx}. ${details}`;
+    } else if (seed.color_conflict) {
+      const conflict=seed.color_conflict;
+      const reasons=conflict.reasons.map(r => r.replaceAll('_',' ')).join(', ');
+      $('seedStatus').textContent = `Tracker stopped on frame ${f.frame_idx}. The orange outline shows the region at predicted pixel (${conflict.prediction_pixel_px.join(', ')}). It failed the following checks (${reasons}).`;
     } else if (!seed.center) $('seedStatus').textContent = `Tracker ${seed.status.replaceAll('_',' ')} on frame ${f.frame_idx}; no center shown.`;
     else {
       $('seedMarker').style.left = `${seed.center.x*100}%`; $('seedMarker').style.top = `${seed.center.y*100}%`;

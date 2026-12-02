@@ -2188,6 +2188,8 @@ def inspect_seed_track_command(
         help='Tracking rectangle exported by source-review.'),
     adapt_area: bool = typer.Option(False, '--adapt-area',
         help='Use recent observations to follow a smaller color component when the fixed-size track stops.'),
+    stop_on_color_conflict: bool = typer.Option(False, '--stop-on-color-conflict',
+        help='Stop when the predicted color region was rejected and a disconnected region would be selected.'),
     preview_foreground: bool = typer.Option(False, '--preview-foreground',
         help='At a stopped frame, preview color regions separated from the seed background for source review.'),
     seed_row: int | None = typer.Option(None, min=0, help='Zero-based nonempty raw detector row'),
@@ -2204,7 +2206,8 @@ def inspect_seed_track_command(
     try:
         report = inspect_seed_track(video, detections, region=seed_region, seed_row=seed_row,
                                     at_pixel=at_pixel, max_frames=max_frames, adapt_area=adapt_area,
-                                    separate_background=preview_foreground)
+                                    separate_background=preview_foreground,
+                                    stop_on_color_conflict=stop_on_color_conflict)
         write_inspection(out, report)
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
