@@ -441,3 +441,43 @@ cascade flights and five indoor catches at each detector size retained zero
 extras in their scored windows. The 22-recording flight-reference results
 and the offline outputs on all 113 saved detector streams matched the
 previous release.
+
+## Auditing losses that produced no drop report
+
+Frame-by-frame review of the outdoor recording showed the same prop arriving
+at an open hand and then falling clear of it at 3.33–3.41 seconds. A later
+attempt showed another escape at 6.36–6.41 seconds. Both were saved as
+source-reviewed losses. A third prop also fell during the first interruption,
+but the performer may have let it go after the initial miss. That descent was
+left unscored. Ground contact was outside the picture.
+
+At 640, live replay kept its nine automatic catches and reported zero drops.
+Its diagnostic trace contained **118 analysis snapshots and zero provisional
+drop candidates**. The first incoming flight had evidence of descent below
+the hands. A subsequent throw from a different prop kept the pattern active,
+and the drop classifier lacked a second signal. On the later escape, too few
+detector observations formed a flight. Shortening the confirmation delay
+would not recover a candidate in either case.
+
+An interval audit can now start from any pair of native frame numbers. It
+shows the original frames, detector boxes and recorded drop estimates in the
+interval. With a bound live trace it also shows which frames the engine
+sampled and when a candidate or confirmation appeared. On a separate phone,
+the recorded drop estimate was 22.460 seconds and its live confirmation was
+issued at 25.042 seconds. The report preserves both times.
+[Interval audit instructions](drop-audit.md)
+
+| Fresh outdoor detector replay | Raw boxes on the video | Visible marks matched out of 19 | Automatic offline catches | Live drop confirmations |
+| --- | ---: | ---: | ---: | ---: |
+| 640 pixels, confidence 0.05 | 335 | 3 | 4 | 0 |
+| 640 pixels, confidence 0.01 | 7,699 | 6 | 1 | 1 |
+| 1,280 pixels, confidence 0.05 | 368 | 3 | 8 | 0 |
+| 1,280 pixels, confidence 0.01 | 10,688 | 9 | 1 | 0 |
+
+The 19 model-assisted marks follow the three visible descents. A match means
+a proposed center fell within 40 native display pixels of the marked prop.
+The lone low-confidence live confirmation was issued at 10.814 seconds with
+an estimated event time of 4.259 seconds, outside both reviewed brackets.
+The detector settings and automatic counter were retained. Replays verified
+the 177 complete cascade flights and five indoor catches at each detector
+size, with zero extras in those scored windows.
