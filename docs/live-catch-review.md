@@ -56,3 +56,37 @@ relative to the actual issue frame. This is retrospective evidence availability,
 not measured automatic detection latency. The original confirmation block and
 report counts are copied intact into the new outcome; the input ledger and live
 counter remain unchanged. Reused rolling-window arc IDs do not identify a prop.
+
+## Correct a saved live session total
+
+Supply one gallery manifest and focal review for each ball seen falling past the
+hand. The command compares the marked descent with every confirmation's fitted
+trajectory to identify the ball. Confirmation indices refer to the original
+recording order, starting at one.
+
+```sh
+juggletrack review-live-failed-receptions VIDEO LIVE_SESSION_JSON \
+  GALLERY_1/manifest.json FOCAL_REVIEW_1.json \
+  GALLERY_2/manifest.json FOCAL_REVIEW_2.json \
+  --out reviewed-session.json
+```
+
+Use `--radius-px` to set the matching distance in native image pixels (default
+20). Supply a new path with `--out`, or omit it to print JSON to stdout and a
+short total to stderr. The command checks the source video hash, gallery
+dimensions, native timestamps, and all confirmation rows.
+
+Each uniquely matched escape reduces the saved total once. A repeated review,
+an ambiguous match, or a descent with no matching confirmation leaves the
+total intact. A confirmation with missing geometry also blocks a subtraction
+if its issue frame could include three of the marked incoming positions.
+For a session that ended early, later source frames may establish that the
+ball fell. Only positions within the recorded fit can establish which ball
+was counted.
+
+The report includes the original ledger, the kept and removed indices, and the
+source frames and input hashes for each decision. `reviewed_confirmed_count`
+includes the entire saved session. `reviewed_hud_feed_count` includes only
+confirmations issued during playback. A ball first counted at close-out can
+affect the former, and its review gives the close-out frame and time. Other
+confirmations carry through pending further review.
