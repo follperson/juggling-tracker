@@ -673,6 +673,60 @@ ball–palm pair observed 40–250 ms before it. This can preserve the point of
 contact long enough to measure a subsequent slip. The JSON identifies the
 anchor frame and measurement time for each result.
 
+### Compare falling balls with balls carried downward
+
+Use `reception-benchmark` to check how often a motion rule flags a ball seen
+falling and how often it flags one still in the hand. A target is one reviewed
+ball in one original video frame. A single dropped ball can contribute several
+falling frames. Read the case rows to see which motion produced the flags.
+
+Create a study file with one case per version 2 focal review. Use the same
+session name for recordings from the same practice session and put the whole
+session in one split. File paths are relative to the study file. The example
+bounds are estimates of the radial position error in native display pixels.
+Choose bounds for your marks or omit an unknown bound.
+
+```json
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "video": "practice.mp4",
+      "manifest": "terminal/manifest.json",
+      "review": "terminal/falling-ball.json",
+      "session": "Saturday practice",
+      "split": "holdout",
+      "ball_error_px": 30,
+      "palm_error_px": 40
+    }
+  ]
+}
+```
+
+```sh
+juggletrack reception-benchmark study.json --out reviewed-motion.json
+```
+
+The command checks the source video digest, native frame times and display
+dimensions against each review. Overlapping context is allowed. Two targets
+in one source frame must have distinct focal IDs, opposite identified hands
+and disjoint ball-position error bounds. An alias of the same review cannot
+add observations.
+
+Each split and recording has three sets of totals. `downward_separating`
+requires the ball to move farther from the palm and farther down relative to
+it. `baseline_ball_down` measures the ball's descent on the same observed
+ball-and-palm history. `ball_only_down` can also use frames where the palm is
+hidden. Each rule compares to the oldest eligible position 40–120 ms earlier
+and requires displacement beyond the stated errors and 2% of the frame height.
+Missing positions interrupt the corresponding history. Only definite reviewed
+centers contribute positions.
+
+For each rule read `flagged`, `assessed` and `targets` together. A missing
+palm can leave a falling frame unassessed by the paired rules even when the
+ball is visible. The JSON includes the source times, anchor frames, coordinates,
+bounds and input hashes needed to check an individual result.
+
 ### Record live drop confirmation times
 
 Use the real live loop to measure when its existing confirmation ledger changes:
