@@ -589,6 +589,15 @@ live replays, each matcher preserved its complete baseline confirmation
 ledger. The whole-recording analysis continues to use its separate receiving
 height and supports the fifth outdoor catch through explicit source review.
 
+A synthetic 25 fps regression now exercises the stationary-fragment failure
+through the live analyzer, including its normal fragment linker. The scene
+has six genuine flights and a stationary group of detections near the second
+flight. The pre-fix analyzer issued five catches and lost the first flight.
+The current analyzer confirmed each of the six once and reported zero drops.
+The test checks the fitted trajectory for each confirmation, including the
+neighbor that a count-only check could miss. The separate outdoor replay
+covers the later merge of two flights with distinct apexes.
+
 ### Measuring the wait for a live catch
 
 The recorded-source catch ledger now gives the delay between each fitted
