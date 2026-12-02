@@ -2158,6 +2158,27 @@ def summarize_foreground_cohort_command(
                f"{summary['unique_inspections']} inspections on {summary['source_count']} sources -> {out}")
 
 
+@app.command('export-foreground-crops')
+def export_foreground_crops_command(
+    manifest: Path = typer.Argument(..., exists=True, dir_okay=False,
+        help='Cohort manifest of exact inspection reports and downloaded region reviews.'),
+    videos: list[Path] = typer.Option([], '--video', exists=True, dir_okay=False,
+        help='Original source video; repeat for every eligible recording.'),
+    review_method: str = typer.Option(..., help='model_assisted or synthetic; keep provenance separate.'),
+    out: Path = typer.Option(..., help='New directory for native PNG crops and their bound manifest.'),
+) -> None:
+    """Export reviewed source regions with their actual seeds; these are not complete detector labels."""
+    from juggletrack.data.foreground_crops import export_foreground_crops
+
+    try:
+        result = export_foreground_crops(manifest, videos, review_method=review_method, out=out)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Exported {result['exported_regions']} reviewed regions on {result['source_count']} sources; "
+               f"skipped {result['skipped_conflicting']} conflicting and {result['skipped_unreviewed']} "
+               f"unreviewed -> {out}")
+
+
 @app.command('inspect-seed-track')
 def inspect_seed_track_command(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),

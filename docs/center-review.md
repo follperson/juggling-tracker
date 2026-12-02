@@ -326,6 +326,31 @@ judgements apply to one region. Different seeds can identify different balls
 in the same frame. A stop without a proposal and an inspection that ended
 while still following the ball both remain visible in the source's outcomes.
 
+### Export native crops with their reviewed judgements
+
+To inspect reviewed examples together or use them in an appearance experiment,
+supply the original videos for the recordings that have a reviewed region.
+
+```bash
+juggletrack export-foreground-crops review/manifest.json \
+  --video "$INDOOR_VIDEO" --video "$OUTDOOR_VIDEO" \
+  --review-method model_assisted --out review/model-assisted-crops
+```
+
+Each entry in the output `manifest.json` links two lossless PNGs. One shows
+the seed that identifies the intended ball. The other shows the entire reviewed
+rectangle on the stopped frame, including any hand or background inside it.
+The entry records the judgement, source, native frame indices, timestamps,
+rectangles and pixel hashes. Coordinates are in the original display image.
+The right and bottom box edges are exclusive.
+
+Choose `synthetic` for a separate export of scripted judgements. The chosen
+review method determines eligibility. An agreed **Uncertain** judgement stays
+labelled uncertain. The manifest gives separate counts for unreviewed regions
+and disagreements. These selected rectangles support region and appearance
+experiments. Training a full-frame detector also requires annotations for
+other visible props and the full extent of each ball.
+
 ### Optional three-anchor trace guide
 
 For a clearly visible airborne interval, mark the same ball at its first,

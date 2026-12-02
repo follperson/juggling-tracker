@@ -97,7 +97,8 @@ def summarize_foreground_reviews(report: Path, reviews: list[Path]) -> dict:
     return _summarize_inspection(*_read(report), reviews)
 
 
-def _summarize_inspection(payload: bytes, inspection: dict, reviews: list[Path]) -> dict:
+def _summarize_inspection(payload: bytes, inspection: dict, reviews: list[Path], *, read=None) -> dict:
+    read = _read if read is None else read
     digest = hashlib.sha256(payload).hexdigest()
     if (type(inspection.get('schema_version')) is not int
             or inspection['schema_version'] != 1
@@ -145,7 +146,7 @@ def _summarize_inspection(payload: bytes, inspection: dict, reviews: list[Path])
 
     grouped = defaultdict(lambda: {'verdicts': set(), 'review_files': []})
     for path in reviews:
-        _, review = _read(path)
+        _, review = read(path)
         if (type(review.get('schema_version')) is not int or review['schema_version'] != 1
                 or review.get('kind') != 'foreground_proposal_review'):
             raise ValueError(f'{path}: not a foreground proposal review')

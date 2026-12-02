@@ -112,9 +112,13 @@ def _collect_proposals(unique, report, summary, inspection, seed, final, preview
                 ref['review_files'][provenance] = sorted(set(files).union(review['review_files']))
 
 
-def summarize_foreground_cohort(manifest: Path) -> dict:
-    """Resolve manifest-relative paths and verify each judgement against its original report."""
-    raw, config = _read(manifest)
+def summarize_foreground_cohort(manifest: Path, *, read=None) -> dict:
+    """Verify each judgement against its original report, resolving manifest-relative paths.
+
+    The optional reader lets an exporter hold one parsed snapshot of every declared input.
+    """
+    read = _read if read is None else read
+    raw, config = read(manifest)
     entries = config.get('inspections')
     if (type(config.get('schema_version')) is not int or config['schema_version'] != 1
             or not isinstance(entries, list) or not entries):
@@ -126,8 +130,8 @@ def summarize_foreground_cohort(manifest: Path) -> dict:
             raise ValueError('each inspection needs a report filename and a reviews list')
         path = _input_path(manifest.parent, entry.get('report'))
         review_names = {_input_path(manifest.parent, name): name for name in entry['reviews']}
-        data, inspection = _read(path)
-        summary = _summarize_inspection(data, inspection, list(review_names))
+        data, inspection = read(path)
+        summary = _summarize_inspection(data, inspection, list(review_names), read=read)
         for review in summary['reviews']:
             review['review_files'] = [review_names[Path(file)] for file in review['review_files']]
         method = inspection.get('method')
