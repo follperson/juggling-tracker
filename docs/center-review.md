@@ -222,6 +222,15 @@ has no detector seed. Viewing the overlay records model assistance in the
 export, including after it is hidden again. Enter your own ball states and
 centers to create reviewed marks.
 
+When a new track report stops because no color region passed the checks,
+turn on the model overlay and go to the stopping frame. White dots outline the
+searched area. Orange dashes outline a rejected region. The selector opens on
+the largest example and shows its area in native pixels. Choose another example
+to see why it failed. The report retains up to three examples from the nearest
+and largest regions, plus the total number rejected. If no regions survived
+color filtering, the gallery shows the searched area alone. An off-image
+search has no box. The review keeps the ball center empty until you mark it.
+
 If a blurred starting rectangle makes the tracker stop as the ball gets
 smaller, rerun `inspect-seed-track` with **`--adapt-area`** and save a second
 report. You can use this option with either kind of seed.

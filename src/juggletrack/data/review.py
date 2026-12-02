@@ -426,6 +426,61 @@ def _write_source_review_page(out: Path, manifest: dict, overlay: dict | None = 
     (out / 'index.html').write_text(page)
 
 
+def _rejection_overlay(diagnostic: dict, width: int, height: int) -> dict:
+    """Keep bounded drawing geometry and human-readable checks in the gallery."""
+    from math import isfinite
+
+    def box(bounds, within):
+        if (not isinstance(bounds, list) or len(bounds) != 4 or
+                not all(type(n) is int for n in bounds) or
+                not (within[0] <= bounds[0] < bounds[2] <= within[2] and
+                     within[1] <= bounds[1] < bounds[3] <= within[3])):
+            raise ValueError('invalid rejected component bounds')
+        return bounds
+
+    def number(value):
+        if type(value) not in (int, float) or not isfinite(value) or value < 0:
+            raise ValueError('invalid rejected component measurement')
+        return value
+
+    try:
+        search = diagnostic['search_box_px']
+        if search is not None:
+            box(search, [0, 0, width, height])
+        total, examples = diagnostic['total'], diagnostic['examples']
+        if (type(total) is not int or total < 0 or not isinstance(examples, list) or
+                len(examples) > min(total, 3) or bool(total) != bool(examples) or
+                (search is None and total)):
+            raise ValueError('invalid rejected component count')
+        limits = diagnostic['thresholds']
+        regions = []
+        for item in examples:
+            bounds = box(item['box_px'], search)
+            area = item['area_px']
+            if type(area) is not int or not 0 < area <= (bounds[2]-bounds[0])*(bounds[3]-bounds[1]):
+                raise ValueError('invalid rejected component area')
+            edges = item['touches_search_edges']
+            if not isinstance(edges, list) or any(k not in ('top', 'right', 'bottom', 'left') for k in edges):
+                raise ValueError('invalid search edge')
+            descriptions = {
+                'touches_search_edge': 'Touches the search boundary (' + ', '.join(edges) + ').',
+                'area_below_minimum': f"Area below {number(limits['minimum_area_px']):,.1f} px² minimum.",
+                'area_above_maximum': f"Area above {number(limits['maximum_area_px']):,.1f} px² maximum.",
+                'side_above_maximum': f"Longest side exceeds {number(limits['maximum_side_px']):,.1f} px.",
+                'prediction_distance_above_maximum':
+                    f"Center is {number(item['prediction_distance_px']):,.1f} px from the prediction "
+                    f"(limit {number(limits['maximum_prediction_distance_px']):,.1f} px).",
+            }
+            reasons = item['reasons']
+            if not isinstance(reasons, list) or not reasons or len(reasons) > len(descriptions):
+                raise ValueError('invalid rejection reasons')
+            regions.append(dict(box_px=bounds, area_px=area,
+                                explanation=' '.join(descriptions[key] for key in reasons)))
+    except (KeyError, TypeError, OverflowError) as exc:
+        raise ValueError('invalid rejected component diagnostic') from exc
+    return dict(search_box_px=search, total=total, examples=regions)
+
+
 def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path) -> dict:
     """Validate a tracker report against source frames before exposing its marks."""
     import hashlib
@@ -454,6 +509,8 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path) -> dic
         idx = row.get('frame_idx')
         if type(idx) is not int or idx < 0 or idx in seen:
             raise ValueError('seed track frame indices must be unique nonnegative integers')
+        if 'rejected_components' in row and row['status'] != 'abstained_no_pixel_component':
+            raise ValueError('rejected component display requires a stopped track')
         seen.add(idx)
         if row.get('area_gate') == 'causal_history_fallback':
             if row['status'] != 'observed':
@@ -485,7 +542,11 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path) -> dic
                           'center': {'x': center[0] / manifest['width'],
                                      'y': center[1] / manifest['height']}})
         else:
-            marks.append({'frame_idx': idx, 'status': row['status'], 'center': None})
+            mark = {'frame_idx': idx, 'status': row['status'], 'center': None}
+            if 'rejected_components' in row:
+                mark['rejected_components'] = _rejection_overlay(
+                    row['rejected_components'], manifest['width'], manifest['height'])
+            marks.append(mark)
     # A gallery may start after the tracker first accepted a smaller component.
     if first_smaller_frame is not None:
         for mark in marks:

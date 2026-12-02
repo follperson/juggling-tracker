@@ -16,6 +16,22 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 2 inspecting rejected color regions
+
+Two indoor phone tracks stopped with the ball still visible. On red frame
+714, the color mask connected the ball to skin. The resulting 15,117-pixel
+region touched the bottom of the search area and exceeded both the area and
+side-length limits. On orange frame 226 the 6,019-pixel region passed the size
+checks but touched the bottom edge. Its center was only 24 pixels from the
+marked ball, close enough to pass the 58-pixel scoring tolerance while still
+including the face.
+
+The source gallery now shows the actual search area, up to three rejected
+color regions and the checks each failed. In 34 replays across 17 source
+sequences it explained all 26 stops where no region passed. Each of the
+260 tracker rows retained its original decision, position and time.
+[Source review instructions](center-review.md#inspect-the-tracker-from-a-selected-ball)
+
 ## December 2 following a ball as its visible area shrinks
 
 On one November phone recording a ball was still visible when its track
