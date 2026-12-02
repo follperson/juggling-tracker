@@ -12,11 +12,12 @@ figure{margin:0}main img{width:100%;height:auto}figcaption{padding:8px 0}
 #ghost{position:absolute;width:24px;height:24px;border:2px dashed #b8a5ff;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 2px 1px #000}
 #seedMarker{position:absolute;width:20px;height:20px;border:2px solid #ff735c;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 2px 1px #000}
 #regionBox{position:absolute;box-sizing:border-box;border:2px solid #fff;outline:1px solid #111;pointer-events:none;background:#ffffff18}
-#searchBox,#rejectedBox{position:absolute;box-sizing:border-box;pointer-events:none}
+#searchBox,#rejectedBox,#foregroundBox{position:absolute;box-sizing:border-box;pointer-events:none}
 #searchBox{border:2px dotted white;outline:1px solid #333}
 #rejectedBox{border:2px dashed #ffbb49;outline:1px solid #402800}
 #stage.region-select #source{touch-action:none;user-select:none}
-#stage.region-select :is(#marker,#palmMarker,#ghost,#seedMarker,#searchBox,#rejectedBox){visibility:hidden}
+#foregroundBox{border:3px solid #42d9ff;outline:1px solid #082b34}
+#stage.region-select :is(#marker,#palmMarker,#ghost,#seedMarker,#searchBox,#rejectedBox,#foregroundBox){visibility:hidden}
 #palmMarker{border-color:#42d9ff;border-radius:0}
 #guideStatus{position:sticky;top:0;z-index:2;background:#181818;padding:6px 0}
 #comparison{display:grid;grid-template-columns:minmax(0,1fr);gap:20px}
@@ -45,8 +46,17 @@ Marks describe observations, not a confirmed catch or drop. Other balls are not 
 <label>Place on image <select id="target"><option value="ball">Ball center</option><option value="palm">Receiving palm center</option></select></label>
 <p id="guideStatus" role="status">Guide off.</p>
 <p id="seed-control" hidden><label><input id="showSeed" type="checkbox"> Show optional model track overlay</label> <span id="seedStatus" role="status">Overlay off.</span></p>
-<div id="rejectionPanel" hidden><label>Rejected color region <select id="rejectionChoice"></select></label>
+<div id="rejectionPanel" hidden><label><span id="modelRegionLabel">Rejected color region</span> <select id="rejectionChoice"></select></label>
 <span id="rejectionReason" role="status"></span></div>
+<p id="foregroundStatus" role="status" hidden></p>
+<div id="foregroundReviewPanel" hidden>
+<p>The cyan box is a foreground proposal for review. Check the original image, then save your judgement of this region.</p>
+<label>Region judgement <select id="foregroundVerdict"><option value="">Choose a judgement</option>
+<option value="ball_isolated">Ball isolated</option><option value="ball_mixed_with_background">Ball mixed with background</option>
+<option value="different_object_or_no_target">Different object or no target</option><option value="uncertain">Uncertain</option></select></label>
+<button id="exportForegroundReview" type="button" disabled>Save region judgement JSON</button>
+<p><small>This saves one review for data collection. Ball marks and the stopped track stay unchanged.</small></p>
+<p id="foregroundReviewStatus" role="status"></p></div>
 <details id="regionPanel"><summary>Track a selected region</summary>
 <p>Draw a rectangle around the ball on this source frame, then save it for tracking. Use at least 8 × 8 source pixels.</p>
 <button id="drawRegion" type="button" aria-pressed="false">Draw region</button>
@@ -56,7 +66,7 @@ Marks describe observations, not a confirmed catch or drop. Other balls are not 
 <div id="comparison">
 <section aria-label="Selected frame for marking"><h3>Selected frame · editable</h3>
 <p id="position" aria-live="polite"></p>
-<div id="viewport"><div id="stage"><img id="source" alt="Selected source frame"><span id="searchBox" hidden></span><span id="rejectedBox" hidden></span><span id="regionBox" hidden></span><span id="marker" hidden></span><span id="palmMarker" hidden></span><span id="ghost" hidden aria-label="Interpolated trace guide"></span><span id="seedMarker" hidden aria-label="Model track center"></span></div></div></section>
+<div id="viewport"><div id="stage"><img id="source" alt="Selected source frame"><span id="searchBox" hidden></span><span id="rejectedBox" hidden></span><span id="foregroundBox" hidden></span><span id="regionBox" hidden></span><span id="marker" hidden></span><span id="palmMarker" hidden></span><span id="ghost" hidden aria-label="Interpolated trace guide"></span><span id="seedMarker" hidden aria-label="Model track center"></span></div></div></section>
 <section id="reference" aria-label="Pinned source reference" hidden>
 <h3>Pinned source · read only</h3><p id="referencePosition" aria-live="polite"></p>
 <div id="referenceViewport"><img id="referenceImage" alt=""></div>
@@ -152,31 +162,88 @@ function placeSourceBox(element, box) {
     width:`${(box[2]-box[0])*rect.width/manifest.width}px`,height:`${(box[3]-box[1])*rect.height/manifest.height}px`});
 }
 function renderRegionBox(box) { placeSourceBox($('regionBox'), box); }
-let rejection = null;
-function positionRejections() {
-  const example = rejection?.examples[$('rejectionChoice').selectedIndex];
-  placeSourceBox($('searchBox'), rejection?.search_box_px);
-  placeSourceBox($('rejectedBox'), example?.box_px);
-  $('rejectionReason').textContent = example?.explanation || '';
+let rejection = null, foregroundPreview = null, modelRegionFrame = null;
+let modelRegionChoices = [], foregroundJudgement = null;
+const foregroundVerdicts = ['ball_isolated','ball_mixed_with_background','different_object_or_no_target','uncertain'];
+function resetForegroundJudgement() {
+  foregroundJudgement=null;$('foregroundVerdict').value='';$('exportForegroundReview').disabled=true;
+  $('foregroundReviewStatus').textContent='';
 }
-function showRejections(next) {
-  if (next === rejection) { positionRejections(); return; }
-  rejection = next;
-  const choices = $('rejectionChoice');
-  choices.replaceChildren();
-  for (const [i, example] of (next?.examples || []).entries()) {
-    const option = document.createElement('option');
-    option.textContent = `${i+1} · ${example.area_px.toLocaleString()} px²`;
-    choices.append(option);
+function selectedModelRegion() { return modelRegionChoices[$('rejectionChoice').selectedIndex] || null; }
+function positionRejections() {
+  const selected=selectedModelRegion(),proposal=selected?.kind === 'preview' ? selected.item : null;
+  placeSourceBox($('searchBox'), selected?.kind === 'preview' ? null : rejection?.search_box_px);
+  placeSourceBox($('rejectedBox'), selected?.kind === 'rejected' ? selected.item.box_px : null);
+  placeSourceBox($('foregroundBox'), proposal?.box_px);
+  $('rejectionReason').textContent=selected?.kind === 'rejected' ? selected.item.explanation : '';
+  $('foregroundReviewPanel').hidden=!proposal;
+}
+function showRejections(next, preview=null, frameIndex=null) {
+  if (next === rejection && preview === foregroundPreview && frameIndex === modelRegionFrame) {
+    positionRejections();return;
   }
-  $('rejectionPanel').hidden = !choices.length;
+  rejection=next;foregroundPreview=preview;modelRegionFrame=frameIndex;resetForegroundJudgement();
+  const choices=$('rejectionChoice');choices.replaceChildren();modelRegionChoices=[];
+  $('modelRegionLabel').textContent=preview ? 'Model region' : 'Rejected color region';
+  for (const [i,item] of (preview?.proposals || []).entries()) {
+    modelRegionChoices.push({kind:'preview',index:i,item});
+    const option=document.createElement('option');option.textContent=`Foreground proposal ${i+1} · ${item.area_px.toLocaleString()} px²`;choices.append(option);
+  }
+  for (const [i,item] of (next?.examples || []).entries()) {
+    modelRegionChoices.push({kind:'rejected',index:i,item});
+    const option=document.createElement('option');option.textContent=`${preview ? 'Rejected ' : ''}${i+1} · ${item.area_px.toLocaleString()} px²`;choices.append(option);
+  }
+  $('rejectionPanel').hidden=!choices.length;
   if (choices.length) {
-    const largest = Math.max(...next.examples.map(example => example.area_px));
-    choices.selectedIndex = next.examples.findIndex(example => example.area_px === largest);
+    const preferred=modelRegionChoices.filter(x=>x.kind === (preview?.proposals?.length ? 'preview' : 'rejected'));
+    const largest=Math.max(...preferred.map(x=>x.item.area_px));
+    choices.selectedIndex=modelRegionChoices.findIndex(x=>preferred.includes(x) && x.item.area_px === largest);
   }
+  $('foregroundStatus').hidden=!preview;
+  const statuses={proposals:'Foreground proposals are available for individual review.',no_viable_proposal:'No foreground proposal passed the preview checks.',
+    insufficient_background:'Foreground preview unavailable: too little surrounding background.',empty_search:'Foreground preview unavailable: the search area is outside the image.'};
+  $('foregroundStatus').textContent=preview ? statuses[preview.status] || 'Foreground preview unavailable.' : '';
+  if (preview?.status === 'proposals' && !preview.proposals.length)
+    $('foregroundStatus').textContent='No foreground proposals are available for this frame.';
   positionRejections();
 }
-$('rejectionChoice').onchange = positionRejections;
+$('rejectionChoice').onchange=()=>{resetForegroundJudgement();positionRejections();};
+$('foregroundVerdict').onchange=()=>{
+  const selected=selectedModelRegion(),verdict=$('foregroundVerdict').value;
+  foregroundJudgement=selected?.kind === 'preview' && foregroundVerdicts.includes(verdict)
+    ? {frame_idx:modelRegionFrame,proposal_index:selected.index,verdict} : null;
+  $('exportForegroundReview').disabled=!foregroundJudgement;
+};
+function buildForegroundReview(overlay, frame, index, verdict, method) {
+  const row=overlay?.frames.find(item=>item.frame_idx === frame.frame_idx);
+  const proposal=row?.foreground_preview?.proposals[index];
+  if (!overlay || overlay.source_sha256 !== manifest.source_sha256 || overlay.width !== manifest.width || overlay.height !== manifest.height ||
+      !manifest.frames.includes(frame) || !row?.status.startsWith('abstained_') || row.center !== null || !proposal ||
+      !/^[0-9a-f]{64}$/.test(overlay.tracker_report_sha256 || '') ||
+      !Number.isInteger(index) || index < 0 || !foregroundVerdicts.includes(verdict) ||
+      !['model_assisted','synthetic'].includes(method)) throw Error('Choose a judgement for this source proposal.');
+  return {schema_version:1,kind:'foreground_proposal_review',source_sha256:manifest.source_sha256,
+    width:manifest.width,height:manifest.height,frame_idx:frame.frame_idx,source_pts_s:frame.source_pts_s,
+    source_pts_offset_s:manifest.source_pts_offset_s,clock:manifest.clock,timestamp_mode:manifest.timestamp_mode,
+    tracker_report_sha256:overlay.tracker_report_sha256,proposal_index:index,
+    proposal:{box_px:[...proposal.box_px],area_px:proposal.area_px,center_px:[...proposal.center_px],
+      prediction_distance_px:proposal.prediction_distance_px,segmentation:proposal.segmentation},verdict,review_method:method};
+}
+$('exportForegroundReview').onclick=()=>{
+  const selected=selectedModelRegion(),frame=manifest.frames[current],judgement=foregroundJudgement;
+  if (!seedShown || selected?.kind !== 'preview' || !judgement || judgement.frame_idx !== frame.frame_idx ||
+      judgement.proposal_index !== selected.index) {resetForegroundJudgement();return;}
+  if (!$('source').complete || $('source').naturalWidth !== manifest.width || $('source').naturalHeight !== manifest.height) {
+    $('foregroundReviewStatus').textContent='Wait for the original source image to load.';return;
+  }
+  try {
+    const method=$('method').value === 'synthetic' ? 'synthetic' : 'model_assisted';
+    const review=buildForegroundReview(seedOverlay,frame,selected.index,judgement.verdict,method);
+    const url=URL.createObjectURL(new Blob([JSON.stringify(review,null,2)+'\n'],{type:'application/json'}));
+    const link=document.createElement('a');link.href=url;link.download=`foreground-proposal-review-${frame.frame_idx}-${selected.index}.json`;link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);$('foregroundReviewStatus').textContent='Region judgement saved. Ball marks and track are unchanged.';
+  } catch(error) {$('foregroundReviewStatus').textContent=error.message;}
+};
 function resetRegion() {
   const pointer=regionPointer;
   ignoreRegionClick = ignoreRegionClick || pointer !== null;
@@ -235,7 +302,7 @@ $('saveRegion').onclick = () => {
 };
 function resizeBoxes() {
   if (regionBox) renderRegionBox(regionBox);
-  if (rejection) positionRejections();
+  if (rejection || foregroundPreview) positionRejections();
 }
 new ResizeObserver(resizeBoxes).observe($('source'));
 window.addEventListener('resize', resizeBoxes);
@@ -415,13 +482,15 @@ function render() {
     $('marker').style.left = `${mark.center.x*100}%`; $('marker').style.top = `${mark.center.y*100}%`;
   }
   const seed = seedOverlay && seedOverlay.frames.find(row => row.frame_idx === f.frame_idx);
-  showRejections(seedShown && seed ? seed.rejected_components || null : null);
+  const stopped=seed && !seed.center && seed.status.startsWith('abstained_');
+  showRejections(seedShown && seed ? seed.rejected_components || null : null,
+    seedShown && stopped ? seed.foreground_preview || null : null, seedShown && seed ? f.frame_idx : null);
   $('seedMarker').hidden = !seedShown || !seed || !seed.center;
   if (seedShown && seed) {
     if (rejection) {
       const count = rejection.total;
       const details = count
-        ? `${count} color region${count === 1 ? ' was' : 's were'} rejected. White dots outline the search area. Orange dashes outline the selected example.`
+        ? `${count} color region${count === 1 ? ' was' : 's were'} rejected. Choose a rejected region to inspect its boundary and rejection reasons.`
         : (rejection.search_box_px ? 'No matching color regions remained in the outlined search area.' : 'The predicted search area fell outside the image.');
       $('seedStatus').textContent = `Tracker stopped on frame ${f.frame_idx}. ${details}`;
     } else if (!seed.center) $('seedStatus').textContent = `Tracker ${seed.status.replaceAll('_',' ')} on frame ${f.frame_idx}; no center shown.`;
@@ -437,7 +506,7 @@ function render() {
   $('progress').textContent = `${done}/${marks.length} reviewed · ${marks.filter(m=>!m.state && m.center === null).length} unreviewed · ${marks.filter(incomplete).length} incomplete`;
   renderGuide();
 }
-function select(index) { resetRegion(); current = Math.max(0, Math.min(marks.length-1,index)); announce(''); render(); }
+function select(index) { resetForegroundJudgement();resetRegion(); current = Math.max(0, Math.min(marks.length-1,index)); announce(''); render(); }
 function changeState(state) {
   if (guide && anchorIndices.includes(current)) { guide=null;$('sameFlight').checked=false; }
   $('target').value = 'ball';

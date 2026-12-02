@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 from dataclasses import dataclass, field
@@ -426,27 +427,27 @@ def _write_source_review_page(out: Path, manifest: dict, overlay: dict | None = 
     (out / 'index.html').write_text(page)
 
 
+def _native_box(bounds, within):
+    if (not isinstance(bounds, list) or len(bounds) != 4 or
+            not all(type(n) is int for n in bounds) or
+            not (within[0] <= bounds[0] < bounds[2] <= within[2] and
+                 within[1] <= bounds[1] < bounds[3] <= within[3])):
+        raise ValueError('invalid component bounds')
+    return bounds
+
+
+def _nonnegative_measurement(value):
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError('invalid component measurement')
+    return value
+
+
 def _rejection_overlay(diagnostic: dict, width: int, height: int) -> dict:
     """Keep bounded drawing geometry and human-readable checks in the gallery."""
-    from math import isfinite
-
-    def box(bounds, within):
-        if (not isinstance(bounds, list) or len(bounds) != 4 or
-                not all(type(n) is int for n in bounds) or
-                not (within[0] <= bounds[0] < bounds[2] <= within[2] and
-                     within[1] <= bounds[1] < bounds[3] <= within[3])):
-            raise ValueError('invalid rejected component bounds')
-        return bounds
-
-    def number(value):
-        if type(value) not in (int, float) or not isfinite(value) or value < 0:
-            raise ValueError('invalid rejected component measurement')
-        return value
-
     try:
         search = diagnostic['search_box_px']
         if search is not None:
-            box(search, [0, 0, width, height])
+            _native_box(search, [0, 0, width, height])
         total, examples = diagnostic['total'], diagnostic['examples']
         if (type(total) is not int or total < 0 or not isinstance(examples, list) or
                 len(examples) > min(total, 3) or bool(total) != bool(examples) or
@@ -455,7 +456,7 @@ def _rejection_overlay(diagnostic: dict, width: int, height: int) -> dict:
         limits = diagnostic['thresholds']
         regions = []
         for item in examples:
-            bounds = box(item['box_px'], search)
+            bounds = _native_box(item['box_px'], search)
             area = item['area_px']
             if type(area) is not int or not 0 < area <= (bounds[2]-bounds[0])*(bounds[3]-bounds[1]):
                 raise ValueError('invalid rejected component area')
@@ -464,12 +465,12 @@ def _rejection_overlay(diagnostic: dict, width: int, height: int) -> dict:
                 raise ValueError('invalid search edge')
             descriptions = {
                 'touches_search_edge': 'Touches the search boundary (' + ', '.join(edges) + ').',
-                'area_below_minimum': f"Area below {number(limits['minimum_area_px']):,.1f} px² minimum.",
-                'area_above_maximum': f"Area above {number(limits['maximum_area_px']):,.1f} px² maximum.",
-                'side_above_maximum': f"Longest side exceeds {number(limits['maximum_side_px']):,.1f} px.",
+                'area_below_minimum': f"Area below {_nonnegative_measurement(limits['minimum_area_px']):,.1f} px² minimum.",
+                'area_above_maximum': f"Area above {_nonnegative_measurement(limits['maximum_area_px']):,.1f} px² maximum.",
+                'side_above_maximum': f"Longest side exceeds {_nonnegative_measurement(limits['maximum_side_px']):,.1f} px.",
                 'prediction_distance_above_maximum':
-                    f"Center is {number(item['prediction_distance_px']):,.1f} px from the prediction "
-                    f"(limit {number(limits['maximum_prediction_distance_px']):,.1f} px).",
+                    f"Center is {_nonnegative_measurement(item['prediction_distance_px']):,.1f} px from the prediction "
+                    f"(limit {_nonnegative_measurement(limits['maximum_prediction_distance_px']):,.1f} px).",
             }
             reasons = item['reasons']
             if not isinstance(reasons, list) or not reasons or len(reasons) > len(descriptions):
@@ -479,6 +480,33 @@ def _rejection_overlay(diagnostic: dict, width: int, height: int) -> dict:
     except (KeyError, TypeError, OverflowError) as exc:
         raise ValueError('invalid rejected component diagnostic') from exc
     return dict(search_box_px=search, total=total, examples=regions)
+
+
+def _foreground_overlay(preview, search):
+    """Validate the preview before displaying or exporting its source-pixel geometry."""
+    try:
+        status, total, proposals = preview['status'], preview['total'], preview['proposals']
+        if (status not in ('proposals', 'no_viable_proposal', 'insufficient_background', 'empty_search')
+                or type(total) is not int or total < 0 or not isinstance(proposals, list)
+                or len(proposals) != min(3, total) or (status == 'proposals') != bool(total)
+                or (status == 'empty_search') != (search is None)):
+            raise ValueError('invalid foreground preview status or count')
+        checked = []
+        for item in proposals:
+            bounds = _native_box(item['box_px'], search)
+            center, area = item['center_px'], item['area_px']
+            if (not isinstance(center, list) or len(center) != 2
+                    or not bounds[0] <= _nonnegative_measurement(center[0]) < bounds[2]
+                    or not bounds[1] <= _nonnegative_measurement(center[1]) < bounds[3]
+                    or type(area) is not int or not 0 < area <= (bounds[2]-bounds[0])*(bounds[3]-bounds[1])
+                    or item['segmentation'] != 'fixed_seed_foreground_annulus'):
+                raise ValueError('invalid foreground preview geometry')
+            checked.append(dict(box_px=bounds, center_px=center, area_px=area,
+                                prediction_distance_px=_nonnegative_measurement(item['prediction_distance_px']),
+                                segmentation=item['segmentation']))
+    except (KeyError, TypeError, OverflowError) as exc:
+        raise ValueError('invalid foreground preview') from exc
+    return dict(status=status, total=total, proposals=checked)
 
 
 def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path) -> dict:
@@ -511,6 +539,8 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path) -> dic
             raise ValueError('seed track frame indices must be unique nonnegative integers')
         if 'rejected_components' in row and row['status'] != 'abstained_no_pixel_component':
             raise ValueError('rejected component display requires a stopped track')
+        if 'foreground_preview' in row and 'rejected_components' not in row:
+            raise ValueError('foreground preview requires a stopped search with diagnostic context')
         seen.add(idx)
         if row.get('area_gate') == 'causal_history_fallback':
             if row['status'] != 'observed':
@@ -546,6 +576,9 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path) -> dic
             if 'rejected_components' in row:
                 mark['rejected_components'] = _rejection_overlay(
                     row['rejected_components'], manifest['width'], manifest['height'])
+            if 'foreground_preview' in row:
+                mark['foreground_preview'] = _foreground_overlay(
+                    row['foreground_preview'], mark['rejected_components']['search_box_px'])
             marks.append(mark)
     # A gallery may start after the tracker first accepted a smaller component.
     if first_smaller_frame is not None:

@@ -16,6 +16,41 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 2 collecting foreground proposal judgements
+
+The source gallery now lets a reviewer record what a proposed region contains
+on the frame where color tracking stops. On the indoor recording, the red
+proposal enclosed the visible ball core. The blurred orange proposal above
+the forehead was too hard to distinguish from skin. On a July phone, a third
+proposal isolated the dark ball core but missed some motion blur. These were
+model-assisted judgements on selected frames. [Collection and summary commands](center-review.md#review-foreground-proposals-at-a-stopped-frame)
+
+Across 23 test cases with fixed and adaptive area tracking, the preview
+preserved all 296 existing tracking rows. Fourteen of the 38 stopping rows
+offered a region for review, with 16 boxes in total. On a synthetic clip,
+one box contained the ball and a second contained a similarly colored patch.
+An experimental tracker that automatically accepted a box followed the patch
+after the ball disappeared. Restarting the tracker from four reviewed boxes
+also recovered zero of 15 subsequent marked positions. The released preview
+records the reviewer's judgement and ends the track at the original stop.
+
+## December 2 outdoor fragment recovery recheck
+
+Fresh 640-pixel detector inference on the original outdoor video reproduced
+all nine live confirmations. Eight fitted trajectories matched those from
+before the fragment fix. The sole addition followed the ball through all 11
+marked positions with a median error of 2.55 native pixels. It was free on
+frame 59 and held on frame 60. A different ball fell past the hand and still
+received confirmation 3, leaving eight catches after the supplied reviews.
+
+Across 20 live replay configurations, all 533 confirmations matched the
+previous release in fitted trajectory and issue frame. All 57 whole-recording
+results and event ledgers also matched. The long cascade scored 177/177 complete
+flights, and the normal-speed indoor window scored 5/5 at both 640 and 1,280.
+Each scored interval had zero extra catches. On the separate July recording,
+all four additional automatic catches introduced by the fragment fix still
+matched their source-reviewed flights. [Original fragment diagnosis and recovery](#recovering-a-flight-lost-in-a-fragment-merge)
+
 ## December 2 inspecting rejected color regions
 
 Two indoor phone tracks stopped with the ball still visible. On red frame

@@ -249,6 +249,43 @@ the first frame that used the smaller size, including when you open a window
 farther along the track. Check the ball across that frame. A similar-colored
 prop can occupy the search area after the original ball disappears.
 
+### Review foreground proposals at a stopped frame
+
+When the color tracker stops, you can inspect up to three regions selected by
+comparing the seed color with the surrounding background. Add
+`--preview-foreground` to either the fixed-size or `--adapt-area` inspection.
+
+```bash
+juggletrack inspect-seed-track "$VIDEO" --seed-region "$HOME/Downloads/track-seed-region-90.json" \
+  --preview-foreground --max-frames 20 --out review/foreground-preview.json
+juggletrack source-review "$VIDEO" --frames 90 109 \
+  --seed-track review/foreground-preview.json --out review/foreground-frames
+```
+
+Open the gallery on the stopping frame and show the model overlay. The
+**Model region** selector shows foreground proposals in cyan and rejected
+regions in orange. Compare a proposal with the original pixels, choose
+**Ball isolated**, **Ball mixed with background**, **Different object or no
+target**, or **Uncertain**, then select **Save region judgement JSON**. Moving
+to another frame or region clears the selection. Each download describes one
+proposal. The tracker stops even when the reviewer can see the ball.
+
+Keep the exact inspection JSON used to build the gallery. To summarize the
+downloads, substitute the filenames for the proposals you reviewed.
+
+```bash
+juggletrack summarize-foreground-reviews review/foreground-preview.json \
+  "$HOME/Downloads/foreground-proposal-review-98-0.json" \
+  "$HOME/Downloads/foreground-proposal-review-98-1.json" \
+  --out review/foreground-summary.json
+```
+
+The command checks the inspection and source hashes, frame time and proposal
+geometry. It counts each displayed proposal once per review method, reports
+disagreements and shows how many proposals still need review. Viewing the
+overlay makes a source judgement model-assisted. Use **Synthetic** for scripted
+checks so their verdicts can be counted separately.
+
 ### Optional three-anchor trace guide
 
 For a clearly visible airborne interval, mark the same ball at its first,
