@@ -64,3 +64,53 @@ The integration tests cover irregular PTS with nonzero source offset, native
 pixel equality, low-confidence proposals, no-box frames, fit-span boundaries,
 CLI export, collisions, provisional issue frame inclusion outside the selected
 slice, and hash/clock/dimension mismatches.
+
+## Review an interval with no emitted drop
+
+Use `--interval` when you can locate a missed reception or a retained ball
+in the original recording. Supply the files from `analyze --save-intermediates`
+and the inclusive native frame numbers you inspected.
+
+```sh
+juggletrack drop-audit source.mp4 analysis.json detections.jsonl \
+  --interval --frames 520 550 --out /new/private/interval-review
+```
+
+The gallery shows the original frames, every saved detector box, and how many
+frames had no proposals. Turn off the overlay to follow the same ball through
+contact. The offline event list selects recorded drops whose estimated time
+falls between the first and last selected frame timestamps. Each event keeps
+its original analysis index. Empty event, arc and detection lists are supported.
+Physical loss and retention judgments come from reviewing the original video.
+
+## Add recorded live evidence to the interval
+
+For the same video and detector stream, save a live timeline. Include the
+experimental provisional trace to see what the engine considered at each
+analysis step.
+
+```sh
+juggletrack live source.mp4 --detections detections.jsonl --no-display \
+  --drop-timeline live-drop-timeline.json --provisional-drops
+juggletrack drop-audit source.mp4 analysis.json detections.jsonl \
+  --interval --frames 520 550 --live-timeline live-drop-timeline.json \
+  --out /new/private/interval-with-timeline
+```
+
+Read the sample count first. For example, six saved samples with zero
+candidates means the engine evaluated the scene six times and proposed no
+drop at those times. An interval with no saved samples has unknown candidate
+coverage. The gallery also shows whether replay reached the last selected
+frame and whether provisional tracing was recorded.
+
+The live event table includes an entry when either its **estimated event time**
+or its **issue frame** falls in the selected interval. This lets you locate a
+late confirmation from the physical event and see the frame at which the
+counter changed. Provisional candidate starts belong to the diagnostic trace.
+The live HUD uses confirmed drops. End-of-replay confirmations appear separately.
+
+The source and detector hashes in the timeline must match the analysis and
+raw stream. Interval timing requires native file presentation timestamps
+throughout the replay. The manifest records the supplied hashes, checked
+positions, sampled frames, lifecycle transitions and the reason each live
+event was selected. The exported images cover the requested frame range.

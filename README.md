@@ -59,6 +59,10 @@ estimated crossing time from the frame and source time when the counter changes,
 and marks confirmations added only at finalization. See
 [drop confirmation timing](docs/center-review.md#record-live-drop-confirmation-times).
 
+When a visible loss produces no report, use `drop-audit --interval` to
+inspect the original frames, detector proposals and any recorded live evidence.
+[Review a drop by frame range](docs/drop-audit.md)
+
 To measure catch confirmation delay on a recorded source, run
 `uv run juggletrack live path/to/video.mp4 --detections path/to/detections.jsonl --no-display --catch-events --out /tmp/catch-timing`.
 In `live_session.json`, `catch_events.confirmation_timing` lists each catch's

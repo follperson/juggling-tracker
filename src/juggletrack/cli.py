@@ -783,24 +783,29 @@ def drop_audit(
     detections: Path = typer.Argument(..., exists=True, dir_okay=False),
     drop_index: int | None = typer.Option(None, min=0, help="Zero-based recorded drop index"),
     provisional_episode: int | None = typer.Option(None, min=1, help="Live timeline episode ID"),
+    interval: bool = typer.Option(False, help="Review a bound analysis interval without selecting an event"),
+    live_timeline: Path | None = typer.Option(None, exists=True, dir_okay=False,
+                                            help="Optional bound live evidence for --interval"),
     frames: tuple[int, int] = typer.Option(..., help="Inclusive native frame range: FIRST LAST"),
     out: Path = typer.Option(..., help="New directory for original PNGs, overlays and hashes"),
     max_frames: int = typer.Option(120, min=1, help="Maximum exported native frames"),
 ) -> None:
-    """Audit a recorded drop or live provisional episode against native source frames."""
+    """Audit a drop, provisional episode, or event-independent source interval."""
     from juggletrack.data.drop_audit import export_drop_audit
 
     analysis = analysis_or_timeline if provisional_episode is None else None
     try:
         result = export_drop_audit(video, analysis, detections, out,
-                                   drop_index=drop_index, frames=frames,
+                                   drop_index=drop_index, frames=frames, interval=interval,
+                                   live_timeline=live_timeline,
                                    provisional_timeline=(analysis_or_timeline
                                                          if provisional_episode is not None else None),
                                    provisional_episode=provisional_episode,
                                    max_frames=max_frames)
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
-    target = (f"provisional episode {provisional_episode}" if provisional_episode is not None
+    target = ("source interval" if interval else
+              f"provisional episode {provisional_episode}" if provisional_episode is not None
               else f"recorded drop {drop_index}")
     typer.echo(f"{len(result['frames'])} native frames for {target} -> "
                f"{out / 'index.html'}")
