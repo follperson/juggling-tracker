@@ -149,3 +149,96 @@ def test_duplicate_json_keys_rejected(feedback):
                                                '"proposal_index": 1, "proposal_index": 0'))
     with pytest.raises(ValueError, match='duplicate JSON key'):
         summarize_foreground_reviews(path, [review])
+
+
+@pytest.fixture
+def cohort(feedback):
+    from juggletrack.eval.foreground_cohort import summarize_foreground_cohort
+
+    path, report, review, _ = feedback
+    report.update(method='fixed_seed_lab_components_causal_velocity_v2_edge_abstention_foreground_preview',
+                  seed=dict(frame_idx=3, t=.085, x=.5, y=.5, w=.1, h=.1))
+    stop = report['frames'][0]
+    stop['frame_rgb_sha256'] = 'b'*64
+    stop['foreground_preview']['total'] = 1
+    stop['foreground_preview']['proposals'].pop()
+    report['frames'].insert(0, dict(frame_idx=3, status='seed', t=.085,
+                                    center_px=[100., 50.], frame_rgb_sha256='c'*64))
+    def entry(name, data, verdict=None, method='model_assisted'):
+        rep = path.with_name(name+'.json')
+        rep.write_text(json.dumps(data, indent=2))
+        reviews = []
+        if verdict:
+            value = dict(review, source_sha256=data['source_sha256'], verdict=verdict,
+                         review_method=method, tracker_report_sha256=hashlib.sha256(rep.read_bytes()).hexdigest())
+            label = path.with_name(name+'-review.json')
+            label.write_text(json.dumps(value))
+            reviews.append(label.name)
+        return dict(report=rep.name, reviews=reviews)
+
+    def run(entries):
+        manifest = path.with_name('manifest.json')
+        manifest.write_text(json.dumps(dict(schema_version=1, inspections=entries)))
+        return summarize_foreground_cohort(manifest)
+    return report, entry, run
+
+
+def test_cohort_deduplicates_source_regions_and_surfaces_disagreements(cohort):
+    report, entry, run = cohort
+    first = entry('one', report, 'ball_isolated')
+    second = entry('two', dict(report, max_frames=50), 'ball_mixed_with_background')
+    scripted = entry('script', dict(report, max_frames=60), 'uncertain', 'synthetic')
+    other_seed = entry('wide', dict(report, seed=dict(report['seed'], w=.2)))
+    other_source = entry('other', dict(report, source_sha256='d'*64))
+    result = run([first, first, second, scripted, other_seed, other_source])
+    assert (result['manifest_entries'], result['unique_inspections'],
+            result['displayed_proposal_instances'], result['unique_proposals']) == (6, 5, 5, 3)
+    assert result['source_count'] == result['sources_with_proposals'] == 2
+    assert result['methods']['model_assisted']['conflicting'] == 1
+    assert result['methods']['model_assisted']['unreviewed'] == 2
+    assert sum(result['methods']['model_assisted']['verdict_counts'].values()) == 0
+    assert result['methods']['synthetic']['verdict_counts']['uncertain'] == 1
+    proposal = result['sources'][0]['proposals'][0]
+    assert proposal['judgements']['model_assisted']['verdicts'] == ['ball_isolated', 'ball_mixed_with_background']
+    assert len(proposal['references']) == 3
+    assert proposal['references'][0]['review_files']['model_assisted'] == first['reviews']
+
+
+def test_cohort_counts_empty_windows_and_stops_separately(cohort):
+    report, entry, run = cohort
+    stop = report['frames'][-1]
+    stop['foreground_preview'].update(status='no_viable_proposal', total=0, proposals=[])
+    missed = entry('empty', report)
+    ended = entry('ended', dict(report, frames=report['frames'][:1]))
+    gap = entry('gap', dict(report, frames=[report['frames'][0],
+                         dict(frame_idx=4, t=.125, status='abstained_clock_gap')]))
+    result = run([missed, ended, gap])
+    assert result['sources'][0]['outcomes'] == dict(no_viable_proposal=1, seed=1, abstained_clock_gap=1)
+    assert result['source_count'] == 1 and result['sources_with_proposals'] == 0
+    assert result['methods']['model_assisted']['unreviewed'] == 0
+
+
+@pytest.mark.parametrize('change', ['disabled', 'no_preview', 'no_digest', 'mismatched_digest',
+                                    'source_offset', 'seed_center', 'reordered', 'unknown_status'])
+def test_cohort_rejects_unusable_source_evidence(cohort, change):
+    report, entry, run = cohort
+    good = entry('original', report)
+    if change == 'disabled':
+        report['method'] = 'ordinary_fixed_seed'
+    elif change == 'no_preview':
+        del report['frames'][-1]['foreground_preview']
+    elif change == 'no_digest':
+        del report['frames'][0]['frame_rgb_sha256']
+    elif change == 'mismatched_digest':
+        report['frames'][-1]['frame_rgb_sha256'] = 'a'*64
+    elif change == 'source_offset':
+        report['source_pts_offset_s'] += .1
+    elif change == 'seed_center':
+        report['seed']['x'] += .1
+    elif change == 'reordered':
+        report['frames'][-1]['frame_idx'] = 2
+    else:
+        report['frames'][-1].update(status='mystery')
+        del report['frames'][-1]['foreground_preview']
+    with pytest.raises(ValueError):
+        run([good, entry('bad', report)])

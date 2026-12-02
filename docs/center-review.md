@@ -286,6 +286,46 @@ disagreements and shows how many proposals still need review. Viewing the
 overlay makes a source judgement model-assisted. Use **Synthetic** for scripted
 checks so their verdicts can be counted separately.
 
+### Review a collection of foreground proposals
+
+When the model overlay is visible on a stopped frame, the gallery can also
+show the seed crop beside it. Use the crop to identify the original ball
+when several props or a hand share its color. The comparison works even if
+you exported only the stopping frame. The caption identifies the source
+frame and whether the seed came from a drawn region or a detector box. Older
+reports with incomplete seed evidence still open without the comparison.
+
+To combine results across recordings, list your inspection JSONs and their
+downloaded judgements in a manifest. Paths are relative to the manifest.
+Include inspections where the tracker found no proposal, and use an empty
+reviews list for any inspection with no judgements.
+
+```json
+{
+  "schema_version": 1,
+  "inspections": [
+    {"report": "run-1/track.json", "reviews": ["run-1/foreground-proposal-review-98-0.json"]},
+    {"report": "run-2/track.json", "reviews": []}
+  ]
+}
+```
+
+```bash
+juggletrack summarize-foreground-cohort review/manifest.json --out review/cohort.json
+```
+
+Each source entry lists inspections, their final outcomes and the regions
+available for review. A region's references identify the report, proposal
+index and any review files. Check `unreviewed` regions to collect a first
+judgement, and `conflicting` regions to resolve disagreement. Model-assisted
+and synthetic judgements have separate counts.
+
+The summary counts each distinct inspection report once. When two inspections
+show the same source frame, seed and complete proposal geometry, their
+judgements apply to one region. Different seeds can identify different balls
+in the same frame. A stop without a proposal and an inspection that ended
+while still following the ball both remain visible in the source's outcomes.
+
 ### Optional three-anchor trace guide
 
 For a clearly visible airborne interval, mark the same ball at its first,

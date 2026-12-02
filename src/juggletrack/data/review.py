@@ -323,9 +323,21 @@ def export_source_review(video: Path, out: Path, *, at: float | None = None,
     try:
         source_hash = _sha256(video)
         pts = _source_frame_pts(video)
+        track_payload = Path(seed_track).read_bytes() if seed_track is not None else None
+        track_report = json.loads(track_payload) if track_payload is not None else None
+        seed_context = None
         rows = []
         first_pts = last_pts = None
         with VideoReader(video) as reader:
+            def selected(index):
+                if not 0 <= index < len(pts):
+                    return False
+                if frames is not None:
+                    return first_frame <= index <= last_frame or index in extras
+                return at - before - 1e-9 <= pts[index] - pts[0] <= at + after + 1e-9
+
+            seed_request = _seed_context_request(
+                track_report, source_hash, pts, reader.info.width, reader.info.height, selected)
             for idx, reader_t, frame in reader.frames():
                 if idx >= len(pts):
                     raise ValueError("decoded frame count differs from source PTS metadata")
@@ -334,6 +346,8 @@ def export_source_review(video: Path, out: Path, *, at: float | None = None,
                     first_pts = t
                 last_pts = t
                 session_t = t - first_pts
+                if seed_request is not None and idx == seed_request['frame_idx']:
+                    seed_context = _write_seed_context(out, frame, seed_request)
                 if frames is None and abs(reader_t - session_t) > .002:
                     raise ValueError(f"source/session decoder clocks disagree at frame {idx}")
                 if frames is not None:
@@ -392,7 +406,12 @@ def export_source_review(video: Path, out: Path, *, at: float | None = None,
             manifest['selection_mode'] = 'session_time_window'
         overlay = None
         if seed_track is not None:
-            overlay = _validated_seed_overlay(Path(seed_track), manifest, out)
+            overlay = _validated_seed_overlay(Path(seed_track), manifest, out, payload=track_payload)
+            if seed_context is not None and any('foreground_preview' in row for row in overlay['frames']):
+                # Presentation context is not model evidence: old saved annotations must
+                # retain identical canonical overlay provenance when imported here.
+                manifest['seed_context'] = dict(seed_context, source_sha256=source_hash,
+                                               tracker_report_sha256=overlay['tracker_report_sha256'])
         (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
         _write_source_review_page(out, manifest, overlay)
         return manifest
@@ -509,12 +528,103 @@ def _foreground_overlay(preview, search):
     return dict(status=status, total=total, proposals=checked)
 
 
-def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path) -> dict:
+def _seed_context_request(report, source_hash, pts, width, height, selected):
+    """Request an explicit source or detector seed; incomplete legacy evidence stays absent."""
+    try:
+        if (not isinstance(report, dict)
+                or report.get('source_sha256') != source_hash
+                or report.get('width') != width or report.get('height') != height
+                or report.get('source_pts_offset_s') != pts[0]
+                or report.get('clock') != 'session_seconds_zero_at_first_source_pts'
+                or report.get('timestamp_mode') != 'ffprobe_frame_pts_no_fallback'):
+            return None
+        seed = report['seed']
+        index = seed['frame_idx']
+        if type(index) is not int or not 0 <= index < len(pts):
+            return None
+        for key in ('x', 'y', 'w', 'h', 't'):
+            if type(seed.get(key)) not in (int, float) or not math.isfinite(seed[key]):
+                return None
+        if not (0 <= seed['x'] <= 1 and 0 <= seed['y'] <= 1
+                and 0 < seed['w'] <= 1 and 0 < seed['h'] <= 1):
+            return None
+        if report.get('seed_origin') == 'source_region':
+            box = _native_box(report['seed_box_px'], [0, 0, width, height])
+            origin = 'source_region'
+        elif report.get('seed_origin') is None and type(report.get('seed_row')) is int and report['seed_row'] >= 0:
+            digest = report.get('detections_sha256')
+            if (not isinstance(digest, str) or len(digest) != 64
+                    or any(c not in '0123456789abcdef' for c in digest)):
+                return None
+            # Normalized center/size -> enclosing half-open native box, clipped to the image.
+            box = [max(0, math.floor((seed['x']-seed['w']/2)*width)),
+                   max(0, math.floor((seed['y']-seed['h']/2)*height)),
+                   min(width, math.ceil((seed['x']+seed['w']/2)*width)),
+                   min(height, math.ceil((seed['y']+seed['h']/2)*height))]
+            _native_box(box, [0, 0, width, height])
+            origin = 'detector_box_enclosing_clipped'
+        else:
+            return None
+        left, top, right, bottom = box
+        if right-left < 8 or bottom-top < 8:
+            return None
+        expected = dict(t=pts[index]-pts[0])
+        if origin == 'source_region':
+            expected.update(x=(left+right)/(2*width), y=(top+bottom)/(2*height),
+                            w=(right-left)/width, h=(bottom-top)/height)
+        if any(type(seed.get(key)) not in (int, float) or not math.isfinite(seed[key])
+               or abs(seed[key]-value) > 1e-6 for key, value in expected.items()):
+            return None
+        row = report['frames'][0]
+        if not isinstance(row, dict) or any(not isinstance(r, dict) for r in report['frames']):
+            return None
+        digest = row['frame_rgb_sha256']
+        center = row.get('center_px')
+        if (row.get('status') != 'seed' or row.get('frame_idx') != index
+                or not isinstance(center, list) or len(center) != 2
+                or any(type(value) not in (int, float) or not math.isfinite(value)
+                       or abs(value-claimed) > 1e-6
+                       for value, claimed in zip(center, (seed['x']*width, seed['y']*height)))
+                or type(row.get('t')) not in (int, float) or not math.isfinite(row['t'])
+                or abs(row['t']-expected['t']) > 1e-6
+                or not isinstance(digest, str) or len(digest) != 64
+                or any(c not in '0123456789abcdef' for c in digest)
+                or not any(type(r.get('frame_idx')) is int and r['frame_idx'] >= index
+                           and selected(r['frame_idx']) and 'foreground_preview' in r
+                           and r.get('status') == 'abstained_no_pixel_component'
+                           for r in report['frames'])):
+            return None
+        return dict(frame_idx=index, source_pts_s=pts[index], t=expected['t'],
+                    box_px=box, frame_rgb_sha256=digest, origin=origin)
+    except (KeyError, TypeError, IndexError, ValueError, OverflowError):
+        return None
+
+
+def _write_seed_context(out, frame, request):
+    """Retain only the native crop during the existing sequential source decode."""
+    import hashlib
+
+    actual = hashlib.sha256(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).tobytes()).hexdigest()
+    if actual != request['frame_rgb_sha256']:
+        return None
+    left, top, right, bottom = request['box_px']
+    crop = frame[top:bottom, left:right]
+    filename = f'seed_{request["frame_idx"]:08d}_crop.png'
+    try:
+        if not cv2.imwrite(str(out / filename), crop):
+            return None
+    except (cv2.error, OSError):
+        return None
+    return dict(request, image=filename,
+                crop_rgb_sha256=hashlib.sha256(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB).tobytes()).hexdigest())
+
+
+def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path, *, payload: bytes | None = None) -> dict:
     """Validate a tracker report against source frames before exposing its marks."""
     import hashlib
     allowed_status = {'seed', 'observed', 'abstained_no_pixel_component',
                       'abstained_ambiguous_components', 'abstained_clock_gap'}
-    payload = path.read_bytes()
+    payload = path.read_bytes() if payload is None else payload
     report = json.loads(payload)
     if (not isinstance(report, dict)
             or report.get('schema_version') != 1
