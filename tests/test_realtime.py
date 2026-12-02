@@ -962,3 +962,67 @@ def test_opening_a_run_at_finalize_uses_the_clock_tolerance():
     analyzer.feed(result.detections, boundary - 0.001)
     assert analyzer.finalize().runs_completed == 1
 
+
+def test_normal_linker_live_recovers_flight_without_replacing_its_neighbor():
+    """A parked fragment must not erase an earlier flight in the real live path.
+
+    This covers normal linking and stationary-merge recovery, without mocked
+    seeds. The separate two-apex recovery tests cover the later merge stage.
+    """
+    from juggletrack.arcs.fit import fit_arc, points_array
+    from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN
+
+    fps = 25
+
+    def flight(start, count, x, vx, y, vy):
+        return [Detection(frame_idx=round((start+i/fps)*fps), t=start+i/fps,
+                          x=x+vx*i/fps, y=y+vy*i/fps+1.5*(i/fps)**2,
+                          confidence=1.0)
+                for i in range(count)]
+
+    first = flight(0, 11, .44, .079, .55, -.66)
+    neighbor = flight(.44, 8, .37, .119, .48, -.55)
+    parked = [Detection(frame_idx=d.frame_idx, t=d.t, x=.381, y=.504, confidence=1.0)
+              for d in neighbor]
+    # Independent flights establish the gravity cohort needed to recognize
+    # the poisoned merge. Each is also an identity that must stay confirmed.
+    cohort = [flight(start, 11, .44, .079, .55, -.66) for start in (2, 3, 4, 5)]
+    by_frame = defaultdict(list)
+    for source in [first, neighbor, parked, *cohort]:
+        for detection in source:
+            by_frame[detection.frame_idx].append(detection)
+
+    analyzer = RealtimeAnalyzer()
+    issued = []
+    analyzer.on_catch_confirmed = lambda event, arc, line: issued.append((event, arc, line))
+    # Empty frames exercise the normal cadence and confirmation horizon too.
+    for frame in range(max(by_frame)+2*fps+1):
+        analyzer.feed(by_frame[frame], frame/fps)
+    final = analyzer.finalize()
+
+    expected_flights = [first, neighbor, *cohort]
+    for detections in expected_flights:
+        expected = fit_arc(points_array(detections))
+        matches = [(event, arc, line) for event, arc, line in issued
+                   if abs(arc.t_start-expected.t_start) < 1e-9
+                   and abs(arc.t_end-expected.t_end) < 1e-9]
+        # A count-only assertion could conceal a duplicate or a replaced fit.
+        assert len(matches) == 1
+        event, actual, line = matches[0]
+        if detections is not neighbor:
+            # A and the clean cohort retain their full original fitted identity.
+            assert actual.n_points == expected.n_points
+            for field in ('ay', 'by', 'cy', 'bx', 'cx', 'rmse'):
+                assert getattr(actual, field) == pytest.approx(getattr(expected, field), abs=1e-10)
+        else:
+            # The neighbor may include nearby parked evidence, but must still
+            # describe its distinct observed support and source trajectory.
+            assert actual.n_points >= len(neighbor)
+            assert max(math.hypot(actual.x_at(d.t)-d.x, actual.y_at(d.t)-d.y)
+                       for d in neighbor) < .02
+        assert event.arc_id == actual.id
+        assert event.x == pytest.approx(actual.x_at(event.t))
+        assert actual.y_at(event.t) == pytest.approx(line)
+        assert actual.apex_t() < event.t <= actual.t_end+CATCH_EXTRAPOLATION_MARGIN
+    assert final.catches_total == len(issued) == len(expected_flights)
+    assert final.drops_total == 0
