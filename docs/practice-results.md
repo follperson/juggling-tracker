@@ -46,7 +46,10 @@ optional check stopped at the patch.
 
 Fresh 640-pixel inference on the original outdoor video retained all eight
 pre-fix flights and the recovered arrival. It also retained the separate
-known false confirmation. Across 20 live replays, all 533 confirmations
+known false confirmation. Fresh detector runs on the July and December
+phones reproduced every raw detection and all 17 and 14 live confirmations,
+respectively. The July total still includes two previously reviewed escapes.
+Across 20 saved-detection live replays, all 533 confirmations
 kept the same trajectory and issue frame. The long cascade again scored
 177/177, and the indoor window scored 5/5 at both detector sizes, with
 zero extra catches in those scored intervals.
