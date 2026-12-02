@@ -56,7 +56,9 @@ def test_vfr_offset_span_no_boxes_and_native_images(tmp_path, monkeypatch):
     assert report['detections_sha256'] == hashlib.sha256(raw.read_bytes()).hexdigest()
 
 
-def test_provisional_episode_uses_first_issue_and_adds_issue_outside_slice(tmp_path, monkeypatch):
+@pytest.mark.parametrize('later_fallback', [False, True])
+def test_provisional_episode_uses_first_issue_and_adds_issue_outside_slice(
+        tmp_path, monkeypatch, later_fallback):
     video, analysis, raw = inputs(tmp_path, monkeypatch)
     timeline = tmp_path/'timeline.json'
     source_sha = hashlib.sha256(video.read_bytes()).hexdigest()
@@ -66,7 +68,9 @@ def test_provisional_episode_uses_first_issue_and_adds_issue_outside_slice(tmp_p
         'event_clock': 'source_seconds_zero_at_first_frame',
         'source_sha256': source_sha, 'detections_sha256': detections_sha,
         'detections_path': str(raw), 'detector_source_binding': 'verified_detector_source',
-        'clock_segments': [dict(clock_mode='file_pts', frame_idx=0, source_pts_s=0)],
+        'clock_segments': [dict(clock_mode='file_pts', frame_idx=0, source_pts_s=0)]
+                          + ([dict(clock_mode='file_fps_fallback_rebased', frame_idx=5)]
+                             if later_fallback else []),
         'provisional': {'episodes': [dict(id=9, status='retract', started_t=.17,
             observations=2, first={'estimated_event_t': .1}, latest={'estimated_event_t': .1})],
             'transitions': [
@@ -270,7 +274,7 @@ def test_interval_zero_drop_analysis_and_proposal_coverage(tmp_path, monkeypatch
     for row in report['frames']:
         assert np.array_equal(cv2.imread(str(out/row['image'])), originals[row['frame_idx']])
     assert 'does not establish zero physical losses' in report['limitation']
-    assert 'No live warning or confirmation trace was supplied' in (out/'index.html').read_text()
+    assert 'No live timeline was supplied' in (out/'index.html').read_text()
     assert 'NO RAW BOXES' in (out/'index.html').read_text()
     assert (out/'source-review.html').exists()
 
@@ -333,4 +337,232 @@ def test_interval_mismatches_leave_no_output(tmp_path, monkeypatch, change):
     out = tmp_path/'bad-interval'
     with pytest.raises(ValueError):
         export_drop_audit(video, analysis, raw, out, interval=True, frames=(1, 4))
+    assert not out.exists()
+
+
+def interval_timeline(tmp_path, video, raw, **updates):
+    timeline = dict(schema_version=1, source=str(video),
+        event_clock='source_seconds_zero_at_first_frame',
+        source_sha256=hashlib.sha256(video.read_bytes()).hexdigest(),
+        detections_sha256=hashlib.sha256(raw.read_bytes()).hexdigest(),
+        detector_source_binding='verified_detector_source',
+        clock_segments=[dict(clock_mode='file_pts')],
+        frames_processed=6, final_state_t=.32, stop_reason='source_end',
+        confirmations=[], provisional=dict(snapshots=[dict(
+            sequence=1, frame_idx=2, state_t=.09, source_pts_s=2.09,
+            clock_mode='file_pts', phase='feed', candidates=[])], transitions=[], episodes=[]))
+    timeline.update(updates)
+    path = tmp_path/'live-timeline.json'
+    path.write_text(json.dumps(timeline))
+    return path
+
+
+def test_interval_live_zero_candidates_is_sampled_evidence_not_missing_trace(tmp_path, monkeypatch):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    timeline = interval_timeline(tmp_path, video, raw)
+    out = tmp_path/'live-interval'
+    args = ['drop-audit', str(video), str(analysis), str(raw), '--interval',
+            '--live-timeline', str(timeline), '--frames', '1', '4', '--out', str(out)]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    report = json.loads((out/'manifest.json').read_text())
+    evidence = report['interval_live_evidence']
+    assert evidence['provisional_trace'] == 'recorded'
+    assert evidence['interval_feed_snapshot_count'] == 1
+    assert evidence['interval_nonempty_feed_snapshot_count'] == 0
+    assert evidence['sampled_frame_count'] == 1
+    assert evidence['requested_native_frame_count'] == 4
+    assert evidence['sample_coverage'] == 'cadence_samples_only'
+    assert evidence['replay_extent'] == 'reaches_interval_end'
+    assert report['live_timeline_sha256'] == hashlib.sha256(timeline.read_bytes()).hexdigest()
+    assert report['provisional_timeline_sha256'] is None
+    assert report['interval_summary']['evidence_scope'] == 'offline_analysis_and_bound_live_trace'
+    page = (out/'index.html').read_text()
+    assert '1 saved feed samples: 0 with candidates' in page
+    assert 'Samples cover 1 of 4 native frames' in page
+    assert 'Cadence samples do not check every frame' in page
+    assert 'the app does not show them as drop warnings' in page
+    assert 'Live counter confirmations' in page
+
+
+@pytest.mark.parametrize('trace', ['absent', 'legacy', 'empty', 'out_of_range', 'early_stop'])
+def test_interval_live_missing_or_sparse_coverage_stays_unknown(tmp_path, monkeypatch, trace):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    timeline = interval_timeline(tmp_path, video, raw)
+    data = json.loads(timeline.read_text())
+    if trace == 'absent':
+        del data['provisional']
+    elif trace == 'legacy':
+        del data['provisional']['snapshots']
+    elif trace == 'empty':
+        data['provisional']['snapshots'] = []
+    elif trace == 'early_stop':
+        data.update(frames_processed=3, final_state_t=.09, stop_reason='user_quit')
+    timeline.write_text(json.dumps(data))
+    out = tmp_path/trace
+    report = export_drop_audit(video, analysis, raw, out, interval=True, frames=(4, 5),
+                               live_timeline=timeline)
+    evidence = report['interval_live_evidence']
+    assert evidence['interval_feed_snapshot_count'] == 0
+    assert evidence['sample_coverage'] == 'no_feed_samples'
+    assert evidence['provisional_trace'] == ({'absent': 'not_recorded',
+        'legacy': 'snapshots_not_recorded'}.get(trace, 'recorded'))
+    if trace == 'early_stop':
+        assert evidence['replay_extent'] == 'ends_before_interval'
+        assert 'Replay stopped before this interval' in (out/'index.html').read_text()
+    if trace in ('empty', 'out_of_range', 'early_stop'):
+        assert 'candidate presence is unknown' in (out/'index.html').read_text()
+
+
+def test_interval_live_issue_and_estimate_clocks_and_finalize_remain_separate(tmp_path, monkeypatch):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    timeline = interval_timeline(tmp_path, video, raw)
+    data = json.loads(timeline.read_text())
+    candidate = dict(estimated_event_t=.17, x=.5, local_arc_id=11)
+    data['provisional']['snapshots'][0]['candidates'] = [candidate, dict(candidate, estimated_event_t=.3)]
+    issue = dict(frame_idx=4, state_t=.21, source_pts_s=2.21, clock_mode='file_pts', phase='feed')
+    final = dict(frame_idx=5, state_t=.32, source_pts_s=2.32, clock_mode='file_pts', phase='finalize')
+    data['provisional']['transitions'] = [dict(issue, action='start', episode_id=1, candidate=candidate),
+        dict(data['provisional']['snapshots'][0], action='start', episode_id=2,
+             candidate=dict(candidate, estimated_event_t=.3)),
+        dict(final, action='confirm', episode_id=1, estimated_event_t=.17, finalized_only=True)]
+    data['confirmations'] = [dict(issue, estimated_event_t=.17, finalized_only=False),
+                             dict(final, estimated_event_t=.17, finalized_only=True)]
+    timeline.write_text(json.dumps(data))
+    out = tmp_path/'clocks'
+    report = export_drop_audit(video, analysis, raw, out, interval=True, frames=(1, 3),
+                               live_timeline=timeline)
+    evidence = report['interval_live_evidence']
+    assert evidence['interval_feed_snapshot_count'] == 1
+    assert evidence['interval_nonempty_feed_snapshot_count'] == 1
+    assert evidence['interval_feed_candidate_count'] == 2
+    assert evidence['interval_candidates_estimated_in_bracket'] == 1
+    start = evidence['feed_transitions'][0]
+    assert start['frame_idx'] == 4 and start['state_t'] == .21
+    assert start['estimated_event_t'] == .17
+    assert start['issue_in_interval'] is False and start['estimate_in_interval'] is True
+    second_start = evidence['feed_transitions'][1]
+    assert second_start['issue_in_interval'] is True
+    assert second_start['estimate_in_interval'] is False
+    assert len(evidence['feed_confirmations']) == 1
+    assert len(evidence['finalize_confirmations']) == 1
+    assert evidence['finalize_confirmations'][0]['frame_idx'] == 5
+    assert len(evidence['finalize_transitions']) == 1
+    assert [r['frame_idx'] for r in report['frames']] == [1, 2, 3]  # No silent bracket widening.
+    page = (out/'index.html').read_text()
+    assert 'Issue session time' in page and 'Estimated event time' in page
+    assert 'End-of-replay confirmations — never in HUD' in page
+    assert 'estimate only' in page
+
+
+@pytest.mark.parametrize('change', ['source_hash', 'raw_hash', 'clock', 'pts', 'frame',
+                                     'relative_time', 'missing_candidates', 'bad_estimate',
+                                     'duplicate_sequence', 'extent', 'final_clock'])
+def test_interval_live_bad_provenance_and_clocks_reject_and_clean_output(tmp_path, monkeypatch, change):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    timeline = interval_timeline(tmp_path, video, raw)
+    data = json.loads(timeline.read_text())
+    row = data['provisional']['snapshots'][0]
+    if change == 'source_hash':
+        data['source_sha256'] = 'a'*64
+    elif change == 'raw_hash':
+        data['detections_sha256'] = 'a'*64
+    elif change == 'clock':
+        row['clock_mode'] = 'file_fps_fallback_rebased'
+    elif change == 'pts':
+        row['source_pts_s'] = 2.1
+    elif change == 'relative_time':
+        row['state_t'] = .1
+    elif change == 'frame':
+        row['frame_idx'] = 9
+    elif change == 'missing_candidates':
+        del row['candidates']
+    elif change == 'bad_estimate':
+        row['candidates'] = [dict(estimated_event_t=float('nan'))]
+    elif change == 'duplicate_sequence':
+        data['provisional']['snapshots'].append(dict(row))
+    elif change == 'extent':
+        data['frames_processed'] = 2
+        data['final_state_t'] = .04
+    else:
+        data['final_state_t'] = .3
+    timeline.write_text(json.dumps(data))
+    out = tmp_path/'bad-live'
+    with pytest.raises(ValueError):
+        export_drop_audit(video, analysis, raw, out, interval=True, frames=(1, 4),
+                          live_timeline=timeline)
+    assert not out.exists()
+
+
+def test_interval_live_timeline_requires_interval_and_protects_existing_output(tmp_path, monkeypatch):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    timeline = interval_timeline(tmp_path, video, raw)
+    out = tmp_path/'existing'
+    out.mkdir()
+    (out/'keep').write_text('existing')
+    with pytest.raises(FileExistsError):
+        export_drop_audit(video, analysis, raw, out, interval=True, frames=(1, 4), live_timeline=timeline)
+    assert (out/'keep').read_text() == 'existing'
+    with pytest.raises(ValueError, match='requires --interval'):
+        export_drop_audit(video, analysis, raw, tmp_path/'invalid', drop_index=0, frames=(1, 4),
+                          live_timeline=timeline)
+
+
+@pytest.mark.parametrize('missing', ['confirmations', 'transitions'])
+def test_interval_live_missing_event_arrays_are_not_reported_as_empty(tmp_path, monkeypatch, missing):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    timeline = interval_timeline(tmp_path, video, raw)
+    data = json.loads(timeline.read_text())
+    if missing == 'confirmations':
+        del data['confirmations']
+    else:
+        del data['provisional']['transitions']
+    timeline.write_text(json.dumps(data))
+    out = tmp_path/'missing-events'
+    if missing == 'confirmations':
+        with pytest.raises(ValueError, match='explicit confirmations array'):
+            export_drop_audit(video, analysis, raw, out, interval=True, frames=(1, 4),
+                              live_timeline=timeline)
+        assert not out.exists()
+    else:
+        report = export_drop_audit(video, analysis, raw, out, interval=True, frames=(1, 4),
+                                   live_timeline=timeline)
+        assert report['interval_live_evidence']['provisional_transitions_trace'] == 'not_recorded'
+        assert 'Provisional candidate starts: diagnostic transitions not recorded.' in (out/'index.html').read_text()
+
+
+def test_interval_live_zero_feed_early_stop_is_supported(tmp_path, monkeypatch):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    timeline = interval_timeline(tmp_path, video, raw, frames_processed=0, final_state_t=0,
+        stop_reason='user_quit', provisional=dict(snapshots=[], transitions=[], episodes=[]))
+    report = export_drop_audit(video, analysis, raw, tmp_path/'zero-feed', interval=True,
+                               frames=(0, 2), live_timeline=timeline)
+    evidence = report['interval_live_evidence']
+    assert evidence['replay_extent'] == 'ends_before_interval'
+    assert evidence['processed_last_frame_idx'] is None
+    assert evidence['sample_coverage'] == 'no_feed_samples'
+
+
+@pytest.mark.parametrize('change', ['bad_action', 'no_start_estimate', 'no_confirm_estimate',
+                                     'later_fallback'])
+def test_interval_live_bad_lifecycle_rows_and_fallback_are_rejected(tmp_path, monkeypatch, change):
+    video, analysis, raw = inputs(tmp_path, monkeypatch)
+    timeline = interval_timeline(tmp_path, video, raw)
+    data = json.loads(timeline.read_text())
+    row = dict(data['provisional']['snapshots'][0], action='start', episode_id=1,
+               candidate=dict(estimated_event_t=.17))
+    if change == 'bad_action':
+        row['action'] = ['start']
+    elif change == 'no_start_estimate':
+        row['candidate'] = {}
+    elif change == 'no_confirm_estimate':
+        row.update(action='confirm', candidate={})
+    else:
+        data['clock_segments'].append(dict(clock_mode='file_fps_fallback_rebased'))
+    data['provisional']['transitions'] = [row]
+    timeline.write_text(json.dumps(data))
+    out = tmp_path/'bad-lifecycle'
+    with pytest.raises(ValueError):
+        export_drop_audit(video, analysis, raw, out, interval=True, frames=(1, 4),
+                          live_timeline=timeline)
     assert not out.exists()
