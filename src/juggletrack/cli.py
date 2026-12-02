@@ -2118,6 +2118,27 @@ def inspect_catch_followthrough_command(
                    f"Inspect source frames {first}–{last}.")
 
 
+@app.command('summarize-foreground-reviews')
+def summarize_foreground_reviews_command(
+    report: Path = typer.Argument(..., exists=True, dir_okay=False,
+        help='Exact inspection report used to build the source gallery.'),
+    reviews: list[Path] = typer.Argument(..., exists=True, dir_okay=False,
+        help='Foreground proposal judgments downloaded from that gallery.'),
+    out: Path = typer.Option(..., help='New summary JSON file'),
+) -> None:
+    """Summarize verified proposal judgments by review method, recording disagreements."""
+    from juggletrack.detect.seed_track import write_inspection
+    from juggletrack.eval.foreground_reviews import summarize_foreground_reviews
+
+    try:
+        summary = summarize_foreground_reviews(report, reviews)
+        write_inspection(out, summary)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Checked {summary['review_file_count']} review files against "
+               f"{summary['total_proposals_in_report']} proposals -> {out}")
+
+
 @app.command('inspect-seed-track')
 def inspect_seed_track_command(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
@@ -2127,6 +2148,8 @@ def inspect_seed_track_command(
         help='Tracking rectangle exported by source-review.'),
     adapt_area: bool = typer.Option(False, '--adapt-area',
         help='Use recent observations to follow a smaller color component when the fixed-size track stops.'),
+    preview_foreground: bool = typer.Option(False, '--preview-foreground',
+        help='At a stopped frame, preview color regions separated from the seed background for source review.'),
     seed_row: int | None = typer.Option(None, min=0, help='Zero-based nonempty raw detector row'),
     at_pixel: tuple[int, int, int] | None = typer.Option(
         None, help='Select the detector box containing this native source pixel.', metavar='FRAME X Y'),
@@ -2140,7 +2163,8 @@ def inspect_seed_track_command(
         raise typer.BadParameter('output must be a new file', param_hint='--out')
     try:
         report = inspect_seed_track(video, detections, region=seed_region, seed_row=seed_row,
-                                    at_pixel=at_pixel, max_frames=max_frames, adapt_area=adapt_area)
+                                    at_pixel=at_pixel, max_frames=max_frames, adapt_area=adapt_area,
+                                    separate_background=preview_foreground)
         write_inspection(out, report)
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
