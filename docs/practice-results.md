@@ -16,6 +16,45 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 2 stopping a switch from a ball to a branch
+
+On the outdoor phone a detector box covered the middle of a dark bag. In the
+next frame the color region at its predicted center covered 3,824 pixels and
+exceeded the size limits. The ordinary tracker then followed a smaller patch
+on a branch. The optional color-conflict check stopped on that frame before
+recording the branch as the ball. Two other known switches, to skin and
+foliage, still occurred because their predicted pixels fell on background.
+[How to inspect a color conflict](center-review.md#stop-when-the-predicted-pixel-and-the-selected-color-region-disagree)
+
+Redrawing the seed around the visible ball on the starting frame corrected
+two of the three first wrong positions. The outdoor branch case and a
+December held-ball case came within four native pixels of the marked ball
+center. The third outdoor case still switched to a different region. This
+comparison used a reviewer-selected box and the existing tracker.
+
+Across 24 detector seeds, that branch was the only observation the option
+removed, with fixed or adaptive area. The labelled panels retained 55/119
+correct positions with fixed area, 57/119 with adaptive area and 35/63 in
+both modes on the second panel. Another 60 detector seeds across two
+November recordings and a three-ball cascade preserved all 200 subsequent
+observations per size mode. Seventeen of the 20 cascade seeds stopped before
+another observation, which limits what that recording tests.
+
+In a paired synthetic check, a small ball moved while a matching patch
+occupied its old position. The ordinary tracker found the ball, and the
+optional check stopped at the patch.
+
+Fresh 640-pixel inference on the original outdoor video retained all eight
+pre-fix flights and the recovered arrival. It also retained the separate
+known false confirmation. Fresh detector runs on the July and December
+phones reproduced every raw detection and all 17 and 14 live confirmations,
+respectively. The July total still includes two previously reviewed escapes.
+Across 20 saved-detection live replays, all 533 confirmations
+kept the same trajectory and issue frame. The long cascade again scored
+177/177, and the indoor window scored 5/5 at both detector sizes, with
+zero extra catches in those scored intervals.
+[Outdoor flight and source review](#december-2-outdoor-fragment-recovery-recheck)
+
 ## December 2 native crops from reviewed regions
 
 A second panel followed 24 detector-selected seeds spread across three of the

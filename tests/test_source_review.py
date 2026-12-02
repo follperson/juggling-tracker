@@ -539,3 +539,31 @@ if (!released || !hidden || regionBox!==null || regionPointer!==null || regionMo
 resetRegion(); // Repeated close/cancel remains harmless without a captured pointer.
 '''], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_color_conflict_gallery_preserves_stop_without_source_label_center(video, tmp_path, monkeypatch):
+    import hashlib
+    known_pts(monkeypatch, [5, 5.04, 5.08, 5.16, 5.20, 5.24])
+    with VideoReader(video) as reader:
+        decoded = list(reader.frames())
+    diagnostic = dict(prediction_pixel_px=[20, 30], rejected_box_px=[10, 20, 40, 50],
+                      reasons=['area_above_maximum'])
+    report = dict(schema_version=1, purpose='experimental_pixel_track_not_catch_events',
+                  source_sha256=hashlib.sha256(video.read_bytes()).hexdigest(), width=80, height=60,
+                  clock='session_seconds_zero_at_first_source_pts',
+                  timestamp_mode='ffprobe_frame_pts_no_fallback', source_pts_offset_s=5,
+                  frames=[dict(frame_idx=3, t=.16, status='abstained_ambiguous_components',
+                      color_conflict=diagnostic,
+                      frame_rgb_sha256=hashlib.sha256(decoded[3][2][:,:,::-1].tobytes()).hexdigest())])
+    path = tmp_path / 'conflict.json'
+    path.write_text(json.dumps(report))
+    out = tmp_path / 'gallery'
+    export_source_review(video, out, at=.16, before=0, after=0, seed_track=path)
+    page = (out/'index.html').read_text()
+    embedded = json.loads(page.split('<script id="seedOverlay" type="application/json">')[1].split('</script>')[0])
+    assert embedded['frames'] == [dict(frame_idx=3, status='abstained_ambiguous_components',
+                                      center=None, color_conflict=diagnostic)]
+    report['frames'][0]['center_px'] = [20, 30]
+    path.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match='without a center'):
+        export_source_review(video, tmp_path/'bad-gallery', at=.16, before=0, after=0, seed_track=path)
