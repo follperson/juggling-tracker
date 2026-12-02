@@ -126,14 +126,22 @@ class _Tracks(_Fields):
     meta: _Metadata = Field(default_factory=_Metadata)
 
 
-def _read_hashed(path, model):
-    data = path.read_bytes()
-    return model.model_validate_json(data), hashlib.sha256(data).hexdigest()
+def _read_hashed(path, model, *, snapshots=None):
+    if snapshots is None:
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+    else:
+        if path not in snapshots:
+            data = path.read_bytes()
+            snapshots[path] = data, hashlib.sha256(data).hexdigest()
+        data, digest = snapshots[path]
+    return model.model_validate_json(data), digest
 
 
-def _checked_review(manifest: Path, labels: Path):
-    gallery, manifest_digest = _read_hashed(manifest, _Gallery)
-    review, review_digest = _read_hashed(labels, _Review)
+def _checked_review(manifest: Path, labels: Path, *, snapshots=None):
+    """Validate matching source-clock frames, optionally reusing single-read snapshots."""
+    gallery, manifest_digest = _read_hashed(manifest, _Gallery, snapshots=snapshots)
+    review, review_digest = _read_hashed(labels, _Review, snapshots=snapshots)
     # The gallery format remains v1 for both kinds of portable review.
     if gallery != _Gallery.model_validate({**review.model_dump(), "schema_version": 1}):
         raise ValueError(

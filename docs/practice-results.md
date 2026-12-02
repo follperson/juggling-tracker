@@ -16,6 +16,53 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 2 carry and escape benchmark
+
+A ball moving down in the image can still be in the juggler's hand. We compared
+two ways to flag a fall on **45 source reviews from 15 recordings**. The first
+measured the ball's downward movement. The second required the ball to move
+down relative to the receiving palm and farther away from it. The new
+`reception-benchmark` command scores both on the same marked positions and
+reports every frame it could not assess. [Benchmark instructions](center-review.md#compare-falling-balls-with-balls-carried-downward)
+
+The November phone recordings were grouped together for evaluation. In the
+table, each observation is one marked ball in one source frame. A single fall
+or carry can contribute several observations.
+
+| Motion rule on the November recordings | Held frames flagged / assessed | Falling frames flagged / assessed |
+| --- | ---: | ---: |
+| Ball moves down, with a visible ball and palm | 5 / 15 | 15 / 15 |
+| Ball moves down and away relative to the palm | 0 / 15 | 1 / 15 |
+| Ball moves down, with ball positions alone | 7 / 17 | 15 / 15 |
+
+There were 25 held and 19 falling target observations. Missing positions or
+insufficient continuous history account for the remaining observations. The
+palm rule removed five flags on retained balls but missed 14 of 15 assessable
+falling positions. Using half or double the assumed position errors moved its
+falling result to 2/15 and 0/15 respectively. For the primary comparison older
+reviews used an assumed radial error of 1% of display height for each object.
+New reviews used the estimated center errors recorded by their reviewer.
+
+Six new model-assisted reviews cover four original phone recordings. On one
+November recording absent from the earlier paired-review set, two independent
+model-assisted reads identified the same falling ball and a later retained
+ball. Their shared center marks agreed within the first reader's stated bounds
+on five frames. The readers differed on when the fall first became clear.
+These recordings share a practice day with other November cases.
+
+We also tested how much of the motion an image tracker could observe from one
+marked starting ball. Across six recordings the detector returned a proposal
+near the marked center on 24 of 74 subsequent reviewed positions. The tracker
+followed the intended position within the scoring radius on eight. Suppressing
+overlapping detector boxes increased that to eleven on the same development
+data. It recovered none of the ten positions on the newly reviewed November
+recording. These results support keeping source review for escape decisions.
+
+The automatic counter reproduced all 533 confirmations and issue clocks across
+20 saved live configurations. The cascade matched 177/177 complete flights
+and the indoor window matched 5/5 at both detector sizes, with zero extras in
+all three scored intervals.
+
 ## December 2 outdoor replay and false catch corrections
 
 Replaying the outdoor phone at 640 pixels reproduced eight live catches before

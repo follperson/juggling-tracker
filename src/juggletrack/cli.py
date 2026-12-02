@@ -1870,6 +1870,23 @@ def reception_motion(
 
 
 @app.command()
+def reception_benchmark(
+    study_json: Path = typer.Argument(..., exists=True, dir_okay=False),
+    out: Path = typer.Option(..., help="Write comparison to a NEW report file"),
+) -> None:
+    """Compare paired separation/down cues and an independent ball-only down cue."""
+    from juggletrack.eval.reception_benchmark import reception_benchmark as measure
+
+    try:
+        report = measure(study_json, out=out)
+        with _atomic_report(out, overwrite=False) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{len(report['cases'])} reviewed cases compared -> {out}")
+
+
+@app.command()
 def reception_separation(
     coordinates: Path = typer.Argument(..., exists=True, dir_okay=False,
         help="Coordinate JSON, or a paired source review when using --manifest"),
