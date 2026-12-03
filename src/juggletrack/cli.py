@@ -2082,6 +2082,8 @@ def prop_mask_eval(
     review: Path = typer.Argument(..., exists=True, dir_okay=False, help="Saved pixel-region review"),
     prediction: Path = typer.Argument(..., exists=True, dir_okay=False, help="Bound prediction JSON"),
     compare: Path | None = typer.Option(None, exists=True, dir_okay=False, help="Second bound prediction"),
+    video: Path | None = typer.Option(None, exists=True, dir_okay=False,
+        help="Verify the reviewed frame pixels and PTS by decoding the original video from the start"),
     out: Path = typer.Option(..., help="New JSON with per-label pixel counts"),
 ) -> None:
     """Measure target coverage and hand or background contamination on one reviewed frame."""
@@ -2089,11 +2091,39 @@ def prop_mask_eval(
     from juggletrack.eval.prop_masks import score_prop_masks
 
     try:
-        report = score_prop_masks(manifest, review, prediction, compare=compare)
+        report = score_prop_masks(manifest, review, prediction, compare=compare, video=video)
         write_inspection(out, report)
     except (ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo(f"Scored {len(report['predictions'])} masks on frame {report['frame_idx']} -> {out}")
+
+
+@app.command()
+def prop_flow_eval(
+    manifest: Path = typer.Argument(..., exists=True, dir_okay=False),
+    first_review: Path = typer.Argument(..., exists=True, dir_okay=False, help="Pixel review on the starting frame"),
+    next_review: Path = typer.Argument(..., exists=True, dir_okay=False, help="Independent pixel review on the next frame"),
+    video: Path | None = typer.Option(None, exists=True, dir_okay=False,
+        help="Verify the reviewed frame pixels and PTS by decoding the original video from the start"),
+    out: Path = typer.Option(..., help="New JSON report or standalone .html view with both native frames"),
+) -> None:
+    """Compare optical flow with stationary positions on the reviewed ball and hand."""
+    from juggletrack.detect.seed_track import write_inspection
+    from juggletrack.eval.prop_flow import score_prop_flow
+
+    try:
+        report = score_prop_flow(manifest, first_review, next_review, video=video)
+        if out.suffix.lower() in {".htm", ".html"}:
+            from juggletrack.data.prop_flow_view import write_prop_flow_view
+
+            write_prop_flow_view(out, manifest, report)
+        else:
+            write_inspection(out, report)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    for name, score in report["classes"].items():
+        typer.echo(f"{name}: {score['sampled']} features, {score['accepted']} accepted, "
+                   f"{score['same_label_endpoints']} on marked {name} pixels")
 
 
 @app.command('seed-chain-eval')

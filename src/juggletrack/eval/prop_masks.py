@@ -61,7 +61,19 @@ class _Prediction(_FrameBinding):
     mask_png_base64: str
 
 
-def _native_binding(manifest: Path, frame_idx: int, focal_id: str):
+def _native_png(manifest: Path, row: _SourceFrame) -> tuple[bytes, str]:
+    # source-review writes direct PNGs; prefix galleries share their parent's frames/.
+    filename = f"frame_{row.frame_idx:08d}.png"
+    if row.image not in (filename, f"../frames/{filename}"):
+        raise ValueError("expected a native source-review PNG for the selected index")
+    raw = (manifest.parent / row.image).read_bytes()
+    png_digest = hashlib.sha256(raw).hexdigest()
+    if row.image_sha256 is not None and row.image_sha256 != png_digest:
+        raise ValueError("source PNG differs from the exported gallery digest")
+    return raw, png_digest
+
+
+def _native_frame(manifest: Path, frame_idx: int, focal_id: str):
     gallery, digest = _read_hashed(manifest, _SourceGallery)
     rows = [row for row in gallery.frames if row.frame_idx == frame_idx]
     if len(rows) != 1:
@@ -72,27 +84,24 @@ def _native_binding(manifest: Path, frame_idx: int, focal_id: str):
         or abs(row.offset_s - (row.t - gallery.target_t)) > 1e-7
     ):
         raise ValueError("gallery timestamp disagrees with native frame PTS")
-    # source-review writes direct PNGs; prefix galleries share their parent's frames/.
-    filename = f"frame_{frame_idx:08d}.png"
-    if row.image not in (filename, f"../frames/{filename}"):
-        raise ValueError("expected a native source-review PNG for the selected index")
-    raw = (manifest.parent / row.image).read_bytes()
-    png_digest = hashlib.sha256(raw).hexdigest()
-    if row.image_sha256 is not None and row.image_sha256 != png_digest:
-        raise ValueError("source PNG differs from the exported gallery digest")
+    raw, png_digest = _native_png(manifest, row)
     image = _decode_png(raw, gallery.width, gallery.height)
     if image.ndim != 3 or image.shape[2] != 3:
         raise ValueError("expected the original native color PNG")
-    return _FrameBinding(
-        schema_version=1,
-        source_sha256=gallery.source_sha256,
-        width=gallery.width,
-        height=gallery.height,
-        frame_idx=frame_idx,
-        source_pts_s=row.source_pts_s,
-        frame_png_sha256=png_digest,
-        focal_id=focal_id,
-    ), digest
+    return (
+        _FrameBinding(
+            schema_version=1,
+            source_sha256=gallery.source_sha256,
+            width=gallery.width,
+            height=gallery.height,
+            frame_idx=frame_idx,
+            source_pts_s=row.source_pts_s,
+            frame_png_sha256=png_digest,
+            focal_id=focal_id,
+        ),
+        digest,
+        image,
+    )
 
 
 def _decode_png(raw: bytes, width: int, height: int):
@@ -117,7 +126,7 @@ def bind_prop_mask(
     manifest: Path, mask: Path, *, frame_idx: int, focal_id: str, method: str, inputs: str
 ) -> dict:
     """Package the producer's declared frame, focal identity and exact binary image."""
-    binding, _ = _native_binding(manifest, frame_idx, focal_id)
+    binding, _, _ = _native_frame(manifest, frame_idx, focal_id)
     raw = mask.read_bytes()
     _binary_mask(raw, binding)
     return _Prediction(
@@ -153,16 +162,27 @@ def _reviewed_pixels(review):
     return labels
 
 
+def _read_pixel_review(manifest, review_path):
+    review, review_digest = _read_hashed(review_path, _Review)
+    binding, manifest_digest, image = _native_frame(manifest, review.frame_idx, review.focal_id)
+    if review.model_dump(include=set(_FrameBinding.model_fields)) != binding.model_dump():
+        raise ValueError("review source, frame, geometry or PNG digest differs from gallery")
+    return review, review_digest, binding, manifest_digest, image, _reviewed_pixels(review)
+
+
 def score_prop_masks(
-    manifest: Path, review_path: Path, prediction: Path, *, compare: Path | None = None
+    manifest: Path,
+    review_path: Path,
+    prediction: Path,
+    *,
+    compare: Path | None = None,
+    video: Path | None = None,
 ):
     """Score only explicitly marked pixels, with a whole-frame negative for reviewed absence."""
-    review, review_digest = _read_hashed(review_path, _Review)
-    binding, manifest_digest = _native_binding(manifest, review.frame_idx, review.focal_id)
+    review, review_digest, binding, manifest_digest, image, labels = _read_pixel_review(
+        manifest, review_path
+    )
     keys = set(_FrameBinding.model_fields)
-    if review.model_dump(include=keys) != binding.model_dump():
-        raise ValueError("review source, frame, geometry or PNG digest differs from gallery")
-    labels = _reviewed_pixels(review)
     sizes = np.bincount(labels.ravel(), minlength=5)
     report = dict(
         **binding.model_dump(),
@@ -174,6 +194,15 @@ def score_prop_masks(
         marked_px={name: int(sizes[i]) for i, name in enumerate(_LABELS, 1)},
         predictions={},
     )
+    if video is not None:
+        from juggletrack.data.verify_pixel_frames import verify_pixel_frames
+
+        verify_pixel_frames(
+            video,
+            source_sha256=binding.source_sha256,
+            frames=[(binding.frame_idx, binding.source_pts_s, image)],
+        )
+        report["original_video_verified"] = True
     paths = {"primary": prediction}
     if compare is not None:
         paths["comparison"] = compare

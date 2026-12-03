@@ -16,6 +16,56 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 3 verifying movement against original phone frames
+
+An imported July review assigned eleven images to source indices **11 frames
+too late**, about **0.446 seconds** on that recording. Seeking by frame number
+on the variable-rate video returned a different part of the clip. The review,
+its timestamps and its PNG checksums agreed internally. Decoding from frame
+zero recovered every reviewed image byte-for-byte at its correct index.
+The other two recordings kept their original indices. The pixel evaluators
+now offer this original-video check, and the comparison below uses corrected
+source indices. The discrepancy was in the imported evaluation data.
+
+Across 20 phone frame pairs from three recordings and one synthetic
+disappearance, a new review tool followed individual features drawn from the
+marked ball and wrist. The comparison leaves the same features stationary.
+On a July approach to the hand, optical flow landed **14 of 88** starting
+ball features on marked ball pixels, compared with **11 of 88** if left
+stationary. Five accepted endpoints landed on unmarked pixels. The other
+69 failed the tracking checks.
+
+| July source frames | Ball features sampled | On marked ball, stationary | On marked ball, optical flow | Ball movement relative to forearm |
+| --- | ---: | ---: | ---: | --- |
+| 155–156 | 27 | 8 | 6 | Insufficient hand support |
+| 156–157 | 20 | 2 | 4 | 23.1 native pixels |
+| 157–158 | 18 | 1 | 4 | 38.3 native pixels |
+| 158–159 | 23 | 0 | 0 | Insufficient ball support |
+
+Those were the only two pairs with at least three same-class endpoints for
+both ball and hand. Occlusion prevented a firm judgment about sustained
+retention on this reception. The recording was new to the pixel-mask study
+but came from the same July outing as the earlier outdoor example. The
+labels are model-assisted marks on visible interiors.
+
+We also tested a tracker that required reliable optical flow before
+continuing a segmented ball. On a November slip the previous appearance
+tracker returned **36,684 pixels** after the focal ball had left the camera
+view. The stricter tracker suppressed that false continuation but had already
+stopped on the first of two still-visible frames. It also lost all three
+visible falling positions before a July exit. On a synthetic disappearance
+it eliminated 836 false wrist pixels. We kept the new comparison and
+original-video verification in the review tools. The candidate did not
+qualify for automatic counting or drop warnings.
+[Inspect features on two original frames](center-review.md#check-where-ball-and-hand-features-move)
+
+Fresh outdoor inference at 640 preserved the eight pre-fix trajectories and
+the recovered ninth reception. The known false confirmation also recurred.
+The long cascade retained 177/177 complete flights with zero duplicate or
+unmatched catches, and both indoor resolutions retained 5/5 with zero extras
+in the reviewed window. Four other phone replays retained all 66 individual
+confirmations and their issue times.
+
 ## December 3 separating the bag from the wrist
 
 We reran the outdoor phone video at 640 on the parent of the fragment fix and
