@@ -2364,6 +2364,24 @@ def review_seed_motion(
                f"{report['frames'][-1]['frame_idx']} -> {out / 'index.html'}")
 
 
+@app.command('review-seed-branches')
+def review_seed_branches(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    seed_region: Path = typer.Argument(..., exists=True, dir_okay=False,
+                                      help="Starting box drawn on the native seed frame"),
+    out: Path = typer.Option(..., help="New directory for the original frames and comparison"),
+) -> None:
+    """Compare where each eligible first-step region leads on the following source frame."""
+    from juggletrack.data.seed_motion import export_seed_branch_review
+
+    try:
+        report = export_seed_branch_review(video, seed_region, out)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{len(report['branches'])} first-step regions compared on original frames "
+               f"{report['frames'][1]['frame_idx']} and {report['frames'][2]['frame_idx']} -> {out / 'index.html'}")
+
+
 @app.command('inspect-seed-track')
 def inspect_seed_track_command(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),

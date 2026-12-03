@@ -16,6 +16,46 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 3 comparing first-step candidates on the following frame
+
+On a July phone recording, the ordinary tracker selected foliage. From the
+same single starting box, three color regions qualified on the next frame.
+The new review command showed what happened when each was followed for one
+more original frame. Both foliage paths stopped. The second-ranked region
+followed the ball to within **1.03 and 4.09 native pixels** of its two marked
+positions. The extra evidence became available **41.6 ms** after the first
+choice. It helped identify the ball with one starting mark.
+
+We froze six starting boxes on three previously studied videos and compared
+all twelve first-step candidates, seven of which belonged to other objects.
+In four of six starts, exactly one path continued. Three of those paths
+matched the marked ball on both frames, including the July foliage case.
+The fourth picked the ball ahead of a face and a hand on the first frame,
+but the next position overlapped the hand and remained uncertain. Two
+starts on a July ceiling approach yielded no continuing path despite a
+visible ball. Several of the six starting boxes cover overlapping frames
+on that recording.
+
+One further phone video was selected and marked before running the tool.
+The ball was visible on both frames but its color joined the face, leaving
+zero eligible first regions. All 709 marked interior pixels belonged to an
+11,799-pixel component that exceeded the size limits and touched the search
+boundary. The existing foreground preview suggested positions within
+2.6 pixels of both marks. That test supplied a starting box. Without the
+box, neither detector resolution proposed a region containing the ball's
+center on any of the three marked frames. The unseeded temporal search
+produced 7, 7 and 5 candidates, including pieces of the ball. The closest
+centers missed by 13, 15 and 17 native pixels against a 10-pixel tolerance.
+Each temporal measurement used about 166 ms of later footage.
+
+In generated clips, one path continued after a competing square left the
+frame. It also continued when a square *replaced* the target and when a
+pixel-identical ball replaced it. A shape check caught the square in the
+generated examples but could evaluate only one of the six field seeds.
+The gallery therefore displays conditional paths for source review. The
+automatic tracker and counter continue to use their ordinary decisions.
+[Open the three-frame comparison](center-review.md#compare-a-choice-against-the-following-source-frame)
+
 ## December 3 previewing a ball merged with the background
 
 The November clip that stopped before reaching the image edge failed because

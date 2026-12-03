@@ -21,7 +21,8 @@ import numpy as np
 
 
 def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_background=False,
-                stop_on_color_conflict=False, include_candidate_boxes=False, _try_split_seed=False):
+                stop_on_color_conflict=False, include_candidate_boxes=False, _try_split_seed=False,
+                _first_branch=None):
     """Return source evidence; optional foreground proposals never extend observations."""
     import cv2
 
@@ -163,8 +164,12 @@ def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_backg
                             minimum_area, maximum_area, maximum_side, radius)
                     row['foreground_preview'] = preview
                 break
-            if len(candidates) > 1 and (candidates[1]['prediction_distance_px']-
-                                       candidates[0]['prediction_distance_px'] < diameter*.25):
+            # Offline branch review conditions only this first step on a numbered
+            # eligible component. Subsequent steps use the ordinary ambiguity check.
+            conditional = len(rows) == 2 and _first_branch is not None
+            if not conditional and len(candidates) > 1 and (
+                    candidates[1]['prediction_distance_px'] -
+                    candidates[0]['prediction_distance_px'] < diameter*.25):
                 row['status'] = 'abstained_ambiguous_components'
                 break
             if stop_on_color_conflict:
@@ -173,7 +178,8 @@ def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_backg
                 if conflict is not None:
                     row.update(status='abstained_ambiguous_components', color_conflict=conflict)
                     break
-            new = np.array(candidates[0]['center_px'])
+            chosen = candidates[_first_branch - 1] if conditional else candidates[0]
+            new = np.array(chosen['center_px'])
             velocity = (new-xy)/dt
             xy = new
             row.update(status='observed', center_px=xy.tolist())
@@ -186,7 +192,7 @@ def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_backg
                 row['area_gate'] = 'causal_history_fallback'
                 row['minimum_area_px'] = history_minimum
             elif adapt_area:
-                area_history.append(candidates[0]['area_px'])
+                area_history.append(chosen['area_px'])
                 area_history = area_history[-3:]
         previous_t, previous_index = t, index
     if not rows:

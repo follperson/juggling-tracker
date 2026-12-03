@@ -282,6 +282,34 @@ download to audit the choice. A confirmed candidate is a model-assisted
 starting box. Place independent reference centers on the original footage
 before using them to measure tracking accuracy.
 
+### Compare a choice against the following source frame
+
+If the first tracked position lands on foliage, a face or another ball, draw
+one seed rectangle on the last frame where you can identify the ball. Export
+that rectangle from the source gallery and run
+
+```bash
+juggletrack review-seed-branches "$VIDEO" seed-region.json --out review/branches
+```
+
+Open `review/branches/index.html`. The three images show the seed and the two
+following native frames. Select a first-frame candidate and turn on **Show
+comparison overlays**. The last image shows which color regions the tracker
+could reach *if that first choice were correct*. Compare another candidate
+to see how the search changes. **Native pixel scale** is useful for a small
+ball. Turning the overlays off reveals the original pixels.
+
+The tracker keeps the seed's color and estimates velocity from the
+displacement to each first candidate using the recorded frame times. The
+gallery retains competing matches, stops and the ordinary tracker's original
+choice. `review.json` stores each branch, its eligible boxes and the delay
+before the last image became available. A branch can continue on another
+prop. Treat a judgement based on these boxes as model-assisted.
+
+If the first frame has no eligible region because the ball and background
+share a color, the [foreground preview](#inspect-an-unconfirmed-path-after-a-merged-first-step)
+can sometimes expose the ball. [Results on original recordings](practice-results.md#december-3-comparing-first-step-candidates-on-the-following-frame)
+
 ### Measure what a restarted track actually followed
 
 Keep the original gallery, a focal-ball review with independently placed
