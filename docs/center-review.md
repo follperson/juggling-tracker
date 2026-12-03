@@ -409,6 +409,45 @@ disagreements and shows how many proposals still need review. Viewing the
 overlay makes a source judgement model-assisted. Use **Synthetic** for scripted
 checks so their verdicts can be counted separately.
 
+### Inspect an unconfirmed path after a merged first step
+
+If the tracker stops on its first successor because the ball's color joins a
+larger background region, request a separate provisional path. Use the same
+starting rectangle and a new output file.
+
+```bash
+juggletrack inspect-seed-track "$VIDEO" --seed-region "$HOME/Downloads/track-seed-region-90.json" \
+  --preview-merged-seed --max-frames 20 --out review/merged-seed-preview.json
+juggletrack source-review "$VIDEO" --frames 90 109 \
+  --seed-track review/merged-seed-preview.json --out review/merged-seed-frames
+```
+
+Open the gallery and check **Show unconfirmed foreground positions**. This
+control starts off and is separate from the ordinary model-track overlay.
+Cyan dashed marks show proposed positions with the original source frame and
+PTS. A provisional stop has no position. Turn the control off to inspect the
+same unmodified source image. Viewing it keeps the exported review tagged as
+model-assisted, including after hiding it again.
+
+The primary tracker retains its original stop and empty center. **Confirm
+tracker center for this frame** cannot copy a provisional point. Inspect the
+original pixels and mark the selected ball yourself. The inspection JSON
+stores the proposals separately in `merged_seed_preview`, outside the primary
+`frames` array. Exported reviews retain that separate model evidence.
+
+The option applies only to a first-step no-component stop. It compares the
+fixed seed color with colors sampled around the seed, requires exactly one
+separated region to pass the ordinary gates, and checks that its center lies
+in an original region rejected for excessive area or side length. It keeps
+the usual border, size, distance and ambiguity checks. It cannot repair an
+already accepted ceiling match or restart after a later loss.
+
+A same-color replacement can fool this preview. The tested replacement
+produced three false provisional positions after the original prop was
+removed. Treat every proposed path as unconfirmed source-review assistance.
+It supplies no automatic catch, drop or physical-identity evidence.
+[Measured results and controls](practice-results.md#december-3-previewing-a-ball-merged-with-the-background)
+
 ### Review a collection of foreground proposals
 
 When the model overlay is visible on a stopped frame, the gallery can also

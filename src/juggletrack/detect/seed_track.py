@@ -13,13 +13,15 @@ import json
 import math
 import os
 import tempfile
+from itertools import chain, dropwhile, islice
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
 
 def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_background=False,
-                stop_on_color_conflict=False, include_candidate_boxes=False):
+                stop_on_color_conflict=False, include_candidate_boxes=False, _try_split_seed=False):
     """Return source evidence; optional foreground proposals never extend observations."""
     import cv2
 
@@ -37,6 +39,7 @@ def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_backg
     rows = []
     area_history = []
     history_fallbacks = 0
+    using_foreground = False
     for index, t, image in frames:
         if index < seed.frame_idx:
             continue
@@ -65,7 +68,7 @@ def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_backg
             spread = np.maximum(1.4826*np.median(abs(sample-color), axis=0), [40, 5, 5])
             seed_area = math.pi*bw*bh/4
             diameter = max(bw, bh)
-            if separate_background:
+            if separate_background or _try_split_seed:
                 background = _seed_background(image, xy, bw, bh)
             velocity = np.zeros(2)
             rows.append({'frame_idx': index, 't': t, 'status': 'seed',
@@ -93,15 +96,25 @@ def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_backg
             maximum_area = 2.5*seed_area
             maximum_side = 2*diameter
             has_search = x1 > x0 and y1 > y0
+            merged_parent = None
             if has_search:
                 roi = cv2.cvtColor(image[y0:y1, x0:x1], cv2.COLOR_BGR2LAB).astype(float)
                 mask = (np.mean(((roi-color)/spread)**2, axis=2) < 3).astype('uint8')
                 mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-                _, labels, stats, centers = cv2.connectedComponentsWithStats(mask)
-                stats = stats[1:]
-                centers, distances, edges, failed = _component_gates(
-                    stats, centers[1:], predicted, (x0, y0), (x1-x0, y1-y0),
-                    history_minimum, maximum_area, maximum_side, radius)
+                gates = (predicted, (x0, y0), (x1-x0, y1-y0), history_minimum,
+                         maximum_area, maximum_side, radius)
+                observation_mask = (
+                    _foreground_mask(roi, mask, color, background) if using_foreground else mask
+                )
+                components = _measure_components(observation_mask, *gates)
+                if (_try_split_seed and len(rows) == 1 and background is not None
+                        and components.failed.any(axis=1).all()):
+                    split = _measure_components(_foreground_mask(roi, mask, color, background), *gates)
+                    merged_parent = _merged_parent(components, split, (x0, y0))
+                    if merged_parent is not None:
+                        components = split
+                        using_foreground = True
+                labels, stats, centers, distances, edges, failed = components
                 for i in np.flatnonzero(~failed.any(axis=1)):
                     area = stats[i, 4]
                     component = {'center_px': centers[i].tolist(), 'area_px': int(area),
@@ -164,6 +177,10 @@ def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_backg
             velocity = (new-xy)/dt
             xy = new
             row.update(status='observed', center_px=xy.tolist())
+            if using_foreground:
+                row['segmentation'] = 'fixed_seed_foreground_annulus'
+            if merged_parent is not None:
+                row['merged_seed_parent'] = merged_parent
             if using_history:
                 history_fallbacks += 1
                 row['area_gate'] = 'causal_history_fallback'
@@ -273,13 +290,9 @@ def _foreground_mask(lab, original_mask, color, background):
 def _foreground_preview(lab, original_mask, color, background, predicted, origin,
                         minimum_area, maximum_area, maximum_side, radius):
     """Propose bounded source regions at a stop; never contribute observations."""
-    import cv2
-
     split = _foreground_mask(lab, original_mask, color, background)
-    _, _, stats, centers = cv2.connectedComponentsWithStats(split)
-    stats = stats[1:]
-    centers, distances, _, failed = _component_gates(
-        stats, centers[1:], predicted, origin, (lab.shape[1], lab.shape[0]),
+    _, stats, centers, distances, _, failed = _measure_components(
+        split, predicted, origin, (lab.shape[1], lab.shape[0]),
         minimum_area, maximum_area, maximum_side, radius)
     valid = np.flatnonzero(~failed.any(axis=1))
 
@@ -298,6 +311,42 @@ def _foreground_preview(lab, original_mask, color, background, predicted, origin
             segmentation='fixed_seed_foreground_annulus'))
     return dict(status='proposals' if proposals else 'no_viable_proposal',
                 total=len(valid), proposals=proposals)
+
+
+class _Components(NamedTuple):
+    labels: np.ndarray
+    stats: np.ndarray
+    centers: np.ndarray
+    distances: np.ndarray
+    edges: np.ndarray
+    failed: np.ndarray
+
+
+def _measure_components(mask, *gates) -> _Components:
+    import cv2
+
+    _, labels, stats, centers = cv2.connectedComponentsWithStats(mask)
+    stats = stats[1:]
+    centers, distances, edges, failed = _component_gates(stats, centers[1:], *gates)
+    return _Components(labels, stats, centers, distances, edges, failed)
+
+
+def _merged_parent(original, split, origin):
+    """Identify an oversized original component beneath the only eligible split center."""
+    eligible = np.flatnonzero(~split.failed.any(axis=1))
+    if len(eligible) != 1:
+        return None
+    component = eligible[0]
+    x, y = np.floor(split.centers[component] - origin).astype(int)
+    # A concave component can have its centroid on an unrelated object.
+    if split.labels[y, x] != component + 1:
+        return None
+    parent = int(original.labels[y, x]) - 1
+    if parent < 0 or not original.failed[parent, 2:4].any():  # maximum area or maximum side
+        return None
+    left, top, width, height, area = map(int, original.stats[parent])
+    left, top = int(left + origin[0]), int(top + origin[1])
+    return dict(box_px=[left, top, left + width, top + height], area_px=area)
 
 
 def _component_gates(stats, centers, predicted, origin, search_size,
@@ -358,18 +407,49 @@ def _select_seed_row(raw, width, height, at_pixel):
     return candidates[0]
 
 
+def _inspection_pixels(frames, seed, *, preview_merged_seed, **options):
+    """Keep the ordinary inspection intact. Reuse two decoded images if its first step stops."""
+    if not preview_merged_seed:
+        return follow_seed(frames, seed, **options), None
+
+    source = iter(dropwhile(lambda item: item[0] < seed.frame_idx, frames))
+    prefix = list(islice(source, min(2, options['max_frames'])))
+    rows = follow_seed(chain(prefix, source), seed, **options)
+    if len(rows) != 2 or rows[1]['status'] != 'abstained_no_pixel_component':
+        return rows, None
+
+    # A no-component stop breaks on its current frame, leaving the rest of the
+    # original decoder available for the hypothetical continuation.
+    trial = follow_seed(chain(prefix, source), seed, _try_split_seed=True, **options)
+    parent = trial[1].get('merged_seed_parent')
+    if parent is None:
+        return rows, None
+    proposals = []
+    for row in trial[1:]:
+        item = dict(frame_idx=row['frame_idx'], t=row['t'])
+        if 'frame_rgb_sha256' in row:
+            item['frame_rgb_sha256'] = row['frame_rgb_sha256']
+        if row['status'] == 'observed':
+            item.update(status='proposed', center_px=row['center_px'])
+        else:
+            item.update(status='stopped', stop_reason=row['status'])
+        proposals.append(item)
+    return rows, dict(kind='unconfirmed_foreground_track', parent=parent, frames=proposals)
+
+
 def inspect_seed_track(video: Path, detections: Path | None = None, *,
                        region: Path | None = None, seed_row: int | None = None,
                        at_pixel: tuple[int, int, int] | None = None, max_frames: int = 30,
                        adapt_area: bool = False, separate_background: bool = False,
-                       stop_on_color_conflict: bool = False):
+                       stop_on_color_conflict: bool = False, preview_merged_seed: bool = False):
     """Inspect source pixels after a bound detector seed or selected native source region."""
     if region is not None:
         if detections is not None or seed_row is not None or at_pixel is not None:
             raise ValueError('source region is mutually exclusive with detector input and seeds')
         return _inspect_source_region(video, region, max_frames=max_frames, adapt_area=adapt_area,
                                       separate_background=separate_background,
-                                      stop_on_color_conflict=stop_on_color_conflict)
+                                      stop_on_color_conflict=stop_on_color_conflict,
+                                      preview_merged_seed=preview_merged_seed)
     if detections is None:
         raise ValueError('choose a source region or source-bound detector input')
 
@@ -398,14 +478,17 @@ def inspect_seed_track(video: Path, detections: Path | None = None, *,
         if at_pixel is not None:
             seed_row = _select_seed_row(raw, reader.info.width, reader.info.height, at_pixel)
         seed = raw[seed_row]
-        rows = follow_seed(_source_frames(reader, pts), seed, max_frames=max_frames,
-                           adapt_area=adapt_area, separate_background=separate_background,
-                           stop_on_color_conflict=stop_on_color_conflict)
+        rows, preview = _inspection_pixels(
+            _source_frames(reader, pts), seed, max_frames=max_frames, adapt_area=adapt_area,
+            separate_background=separate_background, stop_on_color_conflict=stop_on_color_conflict,
+            preview_merged_seed=preview_merged_seed)
         width, height = reader.info.width, reader.info.height
     if sha256_file(video) != source_hash:
         raise ValueError('source changed during inspection')
     report = _inspection_metadata(source_hash, width, height, pts, max_frames, rows, adapt_area,
                                   separate_background, stop_on_color_conflict)
+    if preview is not None:
+        report['merged_seed_preview'] = preview
     report.update(detections_sha256=digest, seed_row=seed_row,
                   seed=seed.model_dump(mode='json'))
     if at_pixel is not None:
@@ -502,7 +585,7 @@ def _read_source_region(payload: bytes) -> dict:
 
 def _inspect_source_region(video: Path, region: Path, *, max_frames: int, adapt_area: bool,
                            separate_background: bool = False,
-                           stop_on_color_conflict: bool = False) -> dict:
+                           stop_on_color_conflict: bool = False, preview_merged_seed: bool = False) -> dict:
     from types import SimpleNamespace
     from juggletrack.data.review import _source_frame_pts
     from juggletrack.pipeline.source_binding import sha256_file
@@ -531,9 +614,10 @@ def _inspect_source_region(video: Path, region: Path, *, max_frames: int, adapt_
         if (reader.info.width, reader.info.height) != (width, height):
             raise ValueError(f'{region}: source region dimensions disagree with native display {video}')
 
-        rows = follow_seed(_source_frames(reader, pts, check_dimensions=True), seed,
-                           max_frames=max_frames, adapt_area=adapt_area, separate_background=separate_background,
-                           stop_on_color_conflict=stop_on_color_conflict)
+        rows, preview = _inspection_pixels(
+            _source_frames(reader, pts, check_dimensions=True), seed, max_frames=max_frames,
+            adapt_area=adapt_area, separate_background=separate_background,
+            stop_on_color_conflict=stop_on_color_conflict, preview_merged_seed=preview_merged_seed)
     if (not rows or rows[0].get('frame_idx') != index or rows[0].get('status') != 'seed' or
             not isinstance(rows[0].get('frame_rgb_sha256'), str) or
             len(rows[0]['frame_rgb_sha256']) != 64 or
@@ -545,6 +629,8 @@ def _inspect_source_region(video: Path, region: Path, *, max_frames: int, adapt_
         raise ValueError(f'{region}: source region changed during inspection')
     report = _inspection_metadata(source_hash, width, height, pts, max_frames, rows, adapt_area,
                                   separate_background, stop_on_color_conflict)
+    if preview is not None:
+        report['merged_seed_preview'] = preview
     report.update(seed_origin='source_region', seed_region_sha256=region_digest,
                   seed_box_px=data['box_px'], seed=seed_data)
     if data['schema_version'] == 2:

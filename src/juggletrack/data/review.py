@@ -662,6 +662,82 @@ def _gallery_frame_rgb(source, manifest, directory, cache):
     return digest
 
 
+def _merged_seed_overlay(preview, report, manifest, review_dir, rgb_cache):
+    """Keep unconfirmed positions separate from the primary, permanently stopped track."""
+    import re
+
+    if (not isinstance(preview, dict) or set(preview) != {'kind', 'parent', 'frames'}
+            or preview['kind'] != 'unconfirmed_foreground_track'):
+        raise ValueError('invalid merged seed preview')
+    parent = preview['parent']
+    if not isinstance(parent, dict) or set(parent) != {'box_px', 'area_px'}:
+        raise ValueError('invalid merged seed parent')
+    box = _native_box(parent['box_px'], [0, 0, manifest['width'], manifest['height']])
+    if (type(parent['area_px']) is not int or not 0 < parent['area_px'] <=
+            (box[2]-box[0])*(box[3]-box[1])):
+        raise ValueError('invalid merged seed parent area')
+    primary, rows, maximum = report['frames'], preview['frames'], report.get('max_frames')
+    if (len(primary) != 2 or primary[0].get('status') != 'seed'
+            or primary[1].get('status') != 'abstained_no_pixel_component'
+            or primary[1]['frame_idx'] != primary[0]['frame_idx']+1
+            or primary[1].get('center_px') is not None
+            or type(maximum) is not int or maximum < 2
+            or not isinstance(rows, list) or not rows or len(rows) >= maximum):
+        raise ValueError('merged seed preview requires a first-successor primary stop')
+    images = {r['frame_idx']: r for r in manifest['frames']}
+    previous_index, previous_t = primary[0]['frame_idx'], primary[0].get('t')
+    if type(previous_t) not in (int, float) or not math.isfinite(previous_t):
+        raise ValueError('invalid merged seed origin time')
+    marks = []
+    reasons = {'abstained_no_pixel_component', 'abstained_ambiguous_components',
+               'abstained_clock_gap'}
+    for position, row in enumerate(rows):
+        if (not isinstance(row, dict) or not isinstance(row.get('status'), str)
+                or row['status'] not in {'proposed', 'stopped'}):
+            raise ValueError('invalid merged seed row status')
+        stopped = row['status'] == 'stopped'
+        keys = {'frame_idx', 't', 'status', 'stop_reason' if stopped else 'center_px'}
+        if 'frame_rgb_sha256' in row:
+            keys.add('frame_rgb_sha256')
+        if set(row) != keys:
+            raise ValueError('invalid merged seed row fields')
+        idx, time = row['frame_idx'], row['t']
+        if (type(idx) is not int or idx != previous_index+1
+                or idx >= primary[0]['frame_idx']+maximum
+                or type(time) not in (int, float) or not math.isfinite(time)
+                or time <= previous_t or time < 0
+                or (stopped and (position != len(rows)-1
+                                 or not isinstance(row['stop_reason'], str)
+                                 or row['stop_reason'] not in reasons))
+                or (position == 0 and (stopped or time != primary[1].get('t')))):
+            raise ValueError('invalid merged seed sequence')
+        digest = row.get('frame_rgb_sha256')
+        if digest is None:
+            if not stopped or row['stop_reason'] != 'abstained_clock_gap':
+                raise ValueError('merged seed row lacks RGB digest')
+        elif not isinstance(digest, str) or re.fullmatch('[0-9a-f]{64}', digest) is None:
+            raise ValueError('invalid merged seed RGB digest')
+        if position == 0 and digest != primary[1].get('frame_rgb_sha256'):
+            raise ValueError('merged seed origin RGB differs from primary stop')
+        if not stopped:
+            center = row['center_px']
+            if (not isinstance(center, list) or len(center) != 2
+                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in center)
+                    or not 0 <= center[0] < manifest['width']
+                    or not 0 <= center[1] < manifest['height']):
+                raise ValueError('invalid merged seed center')
+        source = images.get(idx)
+        if source is not None:
+            if abs(time-source['t']) > 1e-6:
+                raise ValueError(f'merged seed timestamp differs at frame {idx}')
+            if digest is not None and digest != _gallery_frame_rgb(
+                    source, manifest, review_dir, rgb_cache):
+                raise ValueError(f'merged seed RGB digest differs at frame {idx}')
+            marks.append(dict(row))
+        previous_index, previous_t = idx, time
+    return dict(kind=preview['kind'], parent=dict(parent), frames=marks)
+
+
 def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path, *,
                             payload: bytes | None = None, rgb_cache: dict | None = None) -> dict:
     """Validate a tracker report against source frames before exposing its marks."""
@@ -745,7 +821,7 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path, *,
         for mark in marks:
             if mark['status'] == 'observed' and mark['frame_idx'] >= first_smaller_frame:
                 mark['size_history_from_frame'] = first_smaller_frame
-    return {'kind': 'experimental_pixel_track_overlay',
+    overlay = {'kind': 'experimental_pixel_track_overlay',
             'tracker_report_sha256': hashlib.sha256(payload).hexdigest(),
             'source_sha256': report['source_sha256'], 'width': report['width'],
             'height': report['height'], 'clock': report['clock'],
@@ -753,3 +829,7 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path, *,
             'source_pts_offset_s': report['source_pts_offset_s'],
             'method': report.get('method'), 'limitations': report.get('limitations'),
             'frames': marks}
+    if 'merged_seed_preview' in report:
+        overlay['merged_seed_preview'] = _merged_seed_overlay(
+            report['merged_seed_preview'], report, manifest, review_dir, rgb_cache)
+    return overlay
