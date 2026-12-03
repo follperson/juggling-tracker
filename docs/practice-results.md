@@ -41,7 +41,12 @@ The ball was visible on both frames but its color joined the face, leaving
 zero eligible first regions. All 709 marked interior pixels belonged to an
 11,799-pixel component that exceeded the size limits and touched the search
 boundary. The existing foreground preview suggested positions within
-2.6 pixels of both marks. Those suggestions remain available for review.
+2.6 pixels of both marks. That test supplied a starting box. Without the
+box, neither detector resolution proposed a region containing the ball's
+center on any of the three marked frames. The unseeded temporal search
+produced 7, 7 and 5 candidates, including pieces of the ball. The closest
+centers missed by 13, 15 and 17 native pixels against a 10-pixel tolerance.
+Each temporal measurement used about 166 ms of later footage.
 
 In generated clips, one path continued after a competing square left the
 frame. It also continued when a square *replaced* the target and when a
