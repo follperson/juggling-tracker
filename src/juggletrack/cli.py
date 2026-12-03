@@ -2203,13 +2203,33 @@ def export_foreground_crops_command(
                f"unreviewed -> {out}")
 
 
+@app.command('review-seed-motion')
+def review_seed_motion(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    previous_region: Path = typer.Argument(..., exists=True, dir_okay=False,
+                                           help="Same ball on the immediately preceding frame"),
+    seed_region: Path = typer.Argument(..., exists=True, dir_okay=False,
+                                      help="Starting box drawn on the native seed frame"),
+    out: Path = typer.Option(..., help="New private directory for the three-frame review"),
+) -> None:
+    """Inspect first-step color candidates using two marked positions and native frame times."""
+    from juggletrack.data.seed_motion import export_seed_motion_review
+
+    try:
+        report = export_seed_motion_review(video, previous_region, seed_region, out)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{len(report['candidates'])} candidate regions on frame "
+               f"{report['frames'][-1]['frame_idx']} -> {out / 'index.html'}")
+
+
 @app.command('inspect-seed-track')
 def inspect_seed_track_command(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     detections: Path | None = typer.Option(None, exists=True, dir_okay=False,
         help='Source-bound detector stream for --seed-row or --at-pixel.'),
     seed_region: Path | None = typer.Option(None, exists=True, dir_okay=False,
-        help='Tracking rectangle exported by source-review.'),
+        help='Tracking rectangle exported by source-review or review-seed-motion.'),
     adapt_area: bool = typer.Option(False, '--adapt-area',
         help='Use recent observations to follow a smaller color component when the fixed-size track stops.'),
     stop_on_color_conflict: bool = typer.Option(False, '--stop-on-color-conflict',

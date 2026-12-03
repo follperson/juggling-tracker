@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="motion-review-sha256" content="<!--REVIEW-SHA-->">
+<title>Review the ball on the next frame</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#11151b;color:#edf1f8}
+body{margin:0;padding:24px;max-width:1800px;margin-inline:auto}
+h1{font-size:1.6rem;margin:0 0 12px}
+p{max-width:100ch;line-height:1.5}
+a{color:#96d2ff}
+button,select{font:inherit;padding:9px 12px;background:#242e3c;color:inherit;border:1px solid #6f8299;border-radius:5px}
+button:disabled{opacity:.45}
+button[aria-pressed=true]{outline:3px solid #f3c96a}
+label{margin-right:20px}
+.toolbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:20px 0}
+.frames{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+article{min-width:0;border:1px solid #465469;border-radius:6px;padding:12px;background:#18202b}
+h2{font-size:1.1rem;margin:0 0 8px}
+.viewport{overflow:auto;max-height:75vh;background:#080b10}
+.stage{position:relative;width:var(--native-width);max-width:100%;line-height:0}
+.native .stage{max-width:none}
+.stage img{display:block;width:100%;height:auto}
+.overlay{position:absolute;pointer-events:none;box-sizing:border-box;border:2px solid #51e5df;box-shadow:0 0 0 1px #000}
+.projection{border:2px solid #ff9dce;border-radius:50%;width:14px;height:14px;transform:translate(-50%,-50%)}
+.selection{border-color:#ffdc76}
+.readout{font-family:ui-monospace,monospace;font-size:.85rem;overflow-wrap:anywhere;line-height:1.5}
+.candidate-list{display:flex;flex-wrap:wrap;gap:10px}
+.candidate-list button{text-align:left;max-width:430px;line-height:1.5}
+#status{min-height:1.5em;color:#ffdc76}
+[hidden]{display:none!important}
+@media(max-width:1000px){
+.frames{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<h1>Review the ball on the next frame</h1>
+<p>Follow the ball from the first two marked frames into the third. The pink point shows where the ball would be if its speed and direction held. Select a candidate to inspect its box on the image. Download it when the box matches the ball.</p>
+<p><a href="source/index.html">Open the original source gallery to draw a region manually</a> if no candidate matches, or its box is smaller than 8 × 8 native pixels.</p>
+<div class="toolbar">
+<label><input type="checkbox" id="overlays" checked> Show review overlays</label>
+<label><input type="checkbox" id="native"> Native pixel scale (scroll to inspect)</label>
+<button type="button" id="reset">Clear selection</button>
+<button type="button" id="download" disabled>Download selected source region</button>
+</div>
+<p id="status" role="status" aria-live="polite">Loading original source images…</p>
+<div class="frames" id="frames"></div>
+<h2>Successor candidates</h2>
+<p id="summary" class="readout"></p>
+<div class="candidate-list" id="candidates"></div>
+<p id="selection" class="readout">No candidate selected.</p>
+<script id="motionReview" type="application/json"><!--MOTION-REVIEW--></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const review = JSON.parse($('motionReview').textContent);
+const reviewSha = document.querySelector('meta[name="motion-review-sha256"]').content;
+let selected = null;
+let ready = false;
+const loaded = [false,false,false];
+const failed = [false,false,false];
+const images = [];
+const stages = [];
+const overlayNodes = [];
+const buttons = [];
+const finite = value => typeof value === 'number' && Number.isFinite(value);
+const point = value => Array.isArray(value) && value.length === 2 && value.every(finite);
+function validBox(box, minimum=1) {
+  return Array.isArray(box) && box.length === 4 && box.every(Number.isInteger) &&
+    box[0] >= 0 && box[1] >= 0 && box[2] <= review.width && box[3] <= review.height &&
+    box[2]-box[0] >= minimum && box[3]-box[1] >= minimum;
+}
+function clearSelection(message=review.candidates.length ? 'No candidate selected.' : 'No candidates. Inspect the source gallery and draw a region manually.') {
+  selected = null;
+  $('download').disabled = true;
+  $('selection').textContent = message;
+  buttons.forEach(button => button.setAttribute('aria-pressed','false'));
+  const marker = $('candidateBox');
+  if (marker) marker.hidden = true;
+}
+function updateReady() {
+  ready = loaded.every(Boolean) && !failed.some(Boolean);
+  if (!ready) clearSelection();
+  buttons.forEach(button => {button.disabled = !ready || !$('overlays').checked;});
+  $('status').textContent = failed.some(Boolean) ?
+    'An original image failed to load or has unexpected native dimensions. Export is disabled.' :
+    ready ? 'Original images loaded.' : 'Loading original source images…';
+}
+function placeBox(node,box) {
+  node.style.left = `${100*box[0]/review.width}%`;
+  node.style.top = `${100*box[1]/review.height}%`;
+  node.style.width = `${100*(box[2]-box[0])/review.width}%`;
+  node.style.height = `${100*(box[3]-box[1])/review.height}%`;
+}
+function addBox(stage,box,classes='') {
+  const node = document.createElement('span');
+  node.className = `overlay ${classes}`;
+  placeBox(node,box);
+  stage.append(node);
+  overlayNodes.push(node);
+  return node;
+}
+function choose(index) {
+  if (!ready || !$('overlays').checked) return;
+  const candidate = review.candidates[index];
+  selected = index;
+  buttons.forEach((button,i) => button.setAttribute('aria-pressed',String(i === index)));
+  placeBox($('candidateBox'),candidate.box_px);
+  $('candidateBox').hidden = false;
+  const eligible = validBox(candidate.box_px,8);
+  $('download').disabled = !eligible;
+  $('selection').textContent = `Selected motion suggestion ${index+1}; ordinary rank ${candidate.ordinary_rank}. `+
+    (candidate.ordinary_selected ? 'The ordinary tracker selected this component. ' : 'The ordinary tracker did not select this component. ')+
+    (eligible ? 'Export requires the download button.' : 'Box is smaller than 8 × 8 native pixels; draw a region in the source gallery.');
+}
+function exportSelection() {
+  if (!ready || !$('overlays').checked || selected === null) return;
+  const candidate = review.candidates[selected];
+  if (!validBox(candidate.box_px,8)) return;
+  const successor = review.frames[2];
+  const artifact = {schema_version:2,kind:'source_track_seed_region',source_sha256:review.source_sha256,
+    width:review.width,height:review.height,frame_idx:successor.frame_idx,
+    source_pts_s:successor.source_pts_s,source_pts_offset_s:review.source_pts_offset_s,
+    box_px:[...candidate.box_px],motion_review_sha256:reviewSha,candidate_rank:candidate.ordinary_rank};
+  const url = URL.createObjectURL(new Blob([JSON.stringify(artifact,null,2)+'\n'],{type:'application/json'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `motion-reviewed-seed-region-${successor.frame_idx}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url),0);
+  $('status').textContent = 'Selected source region downloaded.';
+}
+function initialize() {
+  if (!Number.isInteger(review.width) || review.width < 1 || !Number.isInteger(review.height) || review.height < 1 ||
+      !/^[0-9a-f]{64}$/.test(reviewSha) || !/^[0-9a-f]{64}$/.test(review.source_sha256) ||
+      !finite(review.source_pts_offset_s) || !Array.isArray(review.frames) || review.frames.length !== 3 ||
+      !Array.isArray(review.candidates)) throw Error('Invalid review metadata.');
+  review.frames.forEach((frame,i) => {
+    if (!Number.isInteger(frame.frame_idx) || frame.frame_idx < 0 || !finite(frame.t) || !finite(frame.source_pts_s) ||
+        typeof frame.image !== 'string' || !/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[a-zA-Z0-9_./-]+\.png$/.test(frame.image) ||
+        (i < 2 && !validBox(frame.box_px)) ||
+        (i > 0 && (frame.frame_idx !== review.frames[i-1].frame_idx+1 || frame.source_pts_s <= review.frames[i-1].source_pts_s))) {
+      throw Error('Invalid source frame metadata.');
+    }
+  });
+  const ordinaryRanks = new Set();
+  review.candidates.forEach(candidate => {
+    if (!validBox(candidate.box_px) || !point(candidate.center_px) || !Number.isInteger(candidate.ordinary_rank) ||
+        candidate.ordinary_rank < 1 || ordinaryRanks.has(candidate.ordinary_rank) || !finite(candidate.area_px) ||
+        !finite(candidate.distance_to_projection_px) || typeof candidate.ordinary_selected !== 'boolean') {
+      throw Error('Invalid candidate metadata.');
+    }
+    ordinaryRanks.add(candidate.ordinary_rank);
+  });
+  review.frames.forEach((frame,i) => {
+    const card = document.createElement('article');
+    const heading = document.createElement('h2');
+    heading.textContent = ['Previous selected box','Seed selected box','Next original frame'][i];
+    const viewport = document.createElement('div'); viewport.className = 'viewport';
+    const stage = document.createElement('div'); stage.className = 'stage';
+    stage.style.setProperty('--native-width',`${review.width}px`);
+    const image = document.createElement('img');
+    image.alt = `${heading.textContent}, original frame ${frame.frame_idx}`;
+    image.onload = () => {
+      loaded[i] = image.naturalWidth === review.width && image.naturalHeight === review.height;
+      failed[i] = !loaded[i]; updateReady();
+    };
+    image.onerror = () => {loaded[i] = false;failed[i] = true;updateReady();};
+    stage.append(image); viewport.append(stage);
+    const readout = document.createElement('p'); readout.className = 'readout';
+    readout.textContent = `Frame ${frame.frame_idx} · session ${frame.t.toFixed(6)} s · source PTS ${frame.source_pts_s.toFixed(6)} s · ${review.width} × ${review.height}`+
+      (i < 2 ? ` · box [${frame.box_px.join(', ')}]` : '');
+    card.append(heading,readout,viewport); $('frames').append(card);
+    images.push(image);stages.push(stage);
+    if (i < 2) addBox(stage,frame.box_px);
+    image.src = frame.image;
+  });
+  const projection = review.projected_center_px;
+  const onImage = point(projection) && projection[0] >= 0 && projection[0] < review.width && projection[1] >= 0 && projection[1] < review.height;
+  if (onImage) {
+    const marker = document.createElement('span'); marker.className = 'overlay projection';
+    marker.style.left = `${100*projection[0]/review.width}%`;marker.style.top = `${100*projection[1]/review.height}%`;
+    marker.title = 'Two-box projection (suggestion only)'; stages[2].append(marker);overlayNodes.push(marker);
+  }
+  const candidateBox = addBox(stages[2],[0,0,1,1],'selection'); candidateBox.id = 'candidateBox';candidateBox.hidden = true;
+  $('summary').textContent = `Ordinary tracker status: ${review.tracker_status}. Projection: `+
+    (point(projection) ? `[${projection.map(value=>value.toFixed(2)).join(', ')}] px${onImage ? '' : ' (outside image; no marker)'}` : 'unavailable')+
+    `. ${review.candidates.length} candidate(s), ordered by distance to projection. Coordinates use half-open native pixel bounds.`;
+  review.candidates.forEach((candidate,i) => {
+    const button = document.createElement('button');button.type = 'button';button.disabled = true;button.setAttribute('aria-pressed','false');
+    const [left,top,right,bottom] = candidate.box_px;
+    button.textContent = `Suggestion ${i+1} · ordinary rank ${candidate.ordinary_rank}${candidate.ordinary_selected ? ' · ordinary tracker selection' : ''}\n`+
+      `Box [${candidate.box_px.join(', ')}] · ${right-left} × ${bottom-top} px · area ${candidate.area_px} px · distance ${candidate.distance_to_projection_px.toFixed(2)} px`;
+    button.onclick = () => choose(i);buttons.push(button);$('candidates').append(button);
+  });
+  if (!review.candidates.length) $('selection').textContent = 'No candidates. Inspect the source gallery and draw a region manually.';
+  $('overlays').onchange = () => {
+    clearSelection();overlayNodes.forEach(node => {node.hidden = !$('overlays').checked || node === candidateBox;});updateReady();
+  };
+  $('native').onchange = () => {$('frames').className = $('native').checked ? 'frames native' : 'frames';};
+  $('reset').onclick = () => clearSelection();
+  $('download').onclick = exportSelection;
+  updateReady();
+}
+try {initialize();} catch (error) {
+  ready = false;clearSelection();
+  $('status').textContent = 'Cannot open this review: '+error.message;
+}
+</script>
+</body>
+</html>
