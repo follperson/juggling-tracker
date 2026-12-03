@@ -16,6 +16,38 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 3 following the ball through a receiving hand
+
+The outdoor counter's recovered catch and its known false catch give us two
+different outcomes on the same original recording. We checked whether the
+pixel tracker could follow the specific bag far enough to tell them apart.
+Source positions were marked or frozen before comparing tracker suggestions.
+The radius for this check was 20 native pixels.
+
+| Recording and reviewed outcome | Subsequent automatic positions |
+| --- | --- |
+| Outdoor, bag caught and carried | After a box drawn just before contact, all four carried positions landed on foliage, 65–152 pixels from the bag. Drawing a fresh box on the first held frame still yielded zero matches on the next three frames. |
+| Outdoor, bag fell past the hand | The tracker missed both falling positions. A reviewer restarted on the first falling frame, and the tracker stopped on the second. |
+| November indoor, ball already held | Ordinary tracking matched 4/4 marked positions. Selecting the first successor by hand matched the same three remaining positions. |
+| Same November recording, different ball falling | Ordinary tracking matched 6/6. After one selection, all five remaining positions matched in both tracks. |
+
+On the outdoor catch, the first held frame contained a dark region connecting
+the bag to the hand and wrist. It exceeded the tracker's size limits and
+touched the edge of the search area. The foliage passed the same checks.
+Once the tracker chose it, the search area on each of the next three frames
+ended above the carried bag. On the indoor recording both balls were already
+visibly separated when tracking began. The outdoor evidence does not support
+using this tracker to cancel a catch or issue a drop warning.
+
+A new evaluation command compares successive reviewed restarts on the same
+frames. It keeps ordinary errors made before each correction and records the
+boxes used even when a reviewer declines every suggestion. On the previously
+reviewed July foliage switch it credited three subsequent automatic matches
+and retained the earlier wrong position and missing observation. In a
+synthetic disappearance control it also identified the two frames where the
+tracker kept reporting a position after the target disappeared.
+[Score a sequence of restarted tracks](center-review.md#measure-what-a-restarted-track-actually-followed)
+
 ## December 3 outdoor fragment recovery on the original phones
 
 Fresh 640-pixel inference on the outdoor phone confirmed the recovered catch

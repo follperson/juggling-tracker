@@ -2054,6 +2054,36 @@ def seed_track_eval(
                    f"{counts['outside_radius']} outside, {counts['missing']} missing")
 
 
+@app.command('seed-chain-eval')
+def seed_chain_eval(
+    manifest: Path = typer.Argument(..., exists=True, dir_okay=False, help="Original source gallery manifest"),
+    review: Path = typer.Argument(..., exists=True, dir_okay=False, help="Focal-ball reference labels"),
+    tracks: list[Path] = typer.Argument(..., exists=True, dir_okay=False, help="Initial inspection, then restarts in time order"),
+    radius_px: float = typer.Option(..., help="Maximum center error in native pixels"),
+    motion_review: list[Path] | None = typer.Option(None, exists=True, dir_okay=False,
+        help="Matching review.json for a selected motion candidate; repeat for each gallery"),
+    declined_review: list[Path] | None = typer.Option(None, exists=True, dir_okay=False,
+        help="Motion gallery inspected without a selection; repeat to include its guide inputs"),
+    through_frame: int | None = typer.Option(None, min=0, help="Last scored native frame, inclusive"),
+    out: Path = typer.Option(..., help="New JSON file for the audit"),
+) -> None:
+    """Measure tracking after reviewed restarts on the same frames as the initial inspection."""
+    from juggletrack.detect.seed_track import write_inspection
+    from juggletrack.eval.seed_chain import score_seed_chain
+
+    try:
+        result = score_seed_chain(manifest, review, tracks, radius_px=radius_px,
+                                  motion_reviews=motion_review or [], declined_reviews=declined_review or [],
+                                  through_frame=through_frame)
+        write_inspection(out, result)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    for name, counts in result['totals'].items():
+        typer.echo(f"{name}: {counts['matched']}/{sum(counts.values())} centers within radius, "
+                   f"{counts['outside_radius']} outside, {counts['missing']} missing")
+    typer.echo(f"{result['restarts']} restarts; {result['distinct_region_artifacts']} distinct region inputs")
+
+
 @app.command()
 def focal_track_eval(
     manifest: Path = typer.Argument(..., exists=True, dir_okay=False),

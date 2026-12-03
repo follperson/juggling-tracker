@@ -639,6 +639,22 @@ def _color_conflict_overlay(value, width, height):
     return dict(prediction_pixel_px=pixel, rejected_box_px=box, reasons=reasons)
 
 
+def _gallery_frame_rgb(source, manifest, directory, cache):
+    """Read the native gallery pixels once per decoded frame index."""
+    import hashlib
+
+    idx = source['frame_idx']
+    if cache is not None and idx in cache:
+        return cache[idx]
+    frame = cv2.imread(str(directory / source['image']), cv2.IMREAD_COLOR)
+    if frame is None or frame.shape[:2] != (manifest['height'], manifest['width']):
+        raise ValueError(f'seed track source image missing or wrong dimensions at frame {idx}')
+    digest = hashlib.sha256(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).tobytes()).hexdigest()
+    if cache is not None:
+        cache[idx] = digest
+    return digest
+
+
 def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path, *,
                             payload: bytes | None = None, rgb_cache: dict | None = None) -> dict:
     """Validate a tracker report against source frames before exposing its marks."""
@@ -690,14 +706,7 @@ def _validated_seed_overlay(path: Path, manifest: dict, review_dir: Path, *,
             raise ValueError(f'seed track timestamp differs at frame {idx}')
         rgb_hash = row.get('frame_rgb_sha256')
         if rgb_hash is not None:
-            actual = rgb_cache.get(idx) if rgb_cache is not None else None
-            if actual is None:
-                frame = cv2.imread(str(review_dir / source['image']), cv2.IMREAD_COLOR)
-                if frame is None or frame.shape[:2] != (manifest['height'], manifest['width']):
-                    raise ValueError(f'seed track source image missing or wrong dimensions at frame {idx}')
-                actual = hashlib.sha256(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).tobytes()).hexdigest()
-                if rgb_cache is not None:
-                    rgb_cache[idx] = actual
+            actual = _gallery_frame_rgb(source, manifest, review_dir, rgb_cache)
             if rgb_hash != actual:
                 raise ValueError(f'seed track RGB digest differs at frame {idx}')
         elif row['status'] != 'abstained_clock_gap':
