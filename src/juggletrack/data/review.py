@@ -367,7 +367,7 @@ def export_source_review(video: Path, out: Path, *, at: float | None = None,
                 rows.append({'frame_idx': idx, 'source_pts_s': t,
                              't': session_t,
                              'offset_s': (session_t - at if at is not None else None),
-                             'image': filename})
+                             'image': filename, 'image_sha256': _sha256(out / filename)})
             else:
                 if last_pts is None or idx + 1 != len(pts):
                     raise ValueError('decoded frame count differs from source PTS metadata')
@@ -444,6 +444,13 @@ def _write_source_review_page(out: Path, manifest: dict, overlay: dict | None = 
             .replace('<!--MANIFEST-->', json.dumps(manifest))
             .replace('<!--SEED-OVERLAY-->', json.dumps(overlay).replace('<', '\\u003c')))
     (out / 'index.html').write_text(page)
+    # Embed the manifest so file:// users need neither a server nor a JSON fetch.
+    pixel_manifest = dict(manifest, frames=[dict(row, image_sha256=(row.get('image_sha256')
+                                           or _sha256(out / row['image'])))
+                                           for row in rows])
+    pixel_page = Path(__file__).with_name('prop_pixel_review.html').read_text()
+    (out / 'prop-pixels.html').write_text(pixel_page.replace(
+        '<!--MANIFEST-->', json.dumps(pixel_manifest).replace('<', '\\u003c')))
 
 
 def _native_box(bounds, within):

@@ -2054,6 +2054,48 @@ def seed_track_eval(
                    f"{counts['outside_radius']} outside, {counts['missing']} missing")
 
 
+@app.command()
+def bind_prop_mask(
+    manifest: Path = typer.Argument(..., exists=True, dir_okay=False),
+    mask: Path = typer.Argument(..., exists=True, dir_okay=False, help="Native binary PNG (0 or 255)"),
+    frame: int = typer.Option(..., min=0, help="Decoded source frame used to generate the mask"),
+    focal_id: str = typer.Option(..., help="Identity followed by the mask producer"),
+    method: str = typer.Option(..., help="Name of segmentation method"),
+    inputs: str = typer.Option(..., help="Inputs used, including reviewed boxes or corrections"),
+    out: Path = typer.Option(..., help="New portable JSON with the exact prediction pixels"),
+) -> None:
+    """Bind a producer-supplied binary mask to a native source-review frame."""
+    from juggletrack.detect.seed_track import write_inspection
+    from juggletrack.eval.prop_masks import bind_prop_mask as bind
+
+    try:
+        result = bind(manifest, mask, frame_idx=frame, focal_id=focal_id, method=method, inputs=inputs)
+        write_inspection(out, result)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Saved mask for frame {frame} -> {out}")
+
+
+@app.command()
+def prop_mask_eval(
+    manifest: Path = typer.Argument(..., exists=True, dir_okay=False),
+    review: Path = typer.Argument(..., exists=True, dir_okay=False, help="Saved pixel-region review"),
+    prediction: Path = typer.Argument(..., exists=True, dir_okay=False, help="Bound prediction JSON"),
+    compare: Path | None = typer.Option(None, exists=True, dir_okay=False, help="Second bound prediction"),
+    out: Path = typer.Option(..., help="New JSON with per-label pixel counts"),
+) -> None:
+    """Measure target coverage and hand or background contamination on one reviewed frame."""
+    from juggletrack.detect.seed_track import write_inspection
+    from juggletrack.eval.prop_masks import score_prop_masks
+
+    try:
+        report = score_prop_masks(manifest, review, prediction, compare=compare)
+        write_inspection(out, report)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Scored {len(report['predictions'])} masks on frame {report['frame_idx']} -> {out}")
+
+
 @app.command('seed-chain-eval')
 def seed_chain_eval(
     manifest: Path = typer.Argument(..., exists=True, dir_okay=False, help="Original source gallery manifest"),

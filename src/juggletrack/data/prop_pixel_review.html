@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Source prop pixel review</title>
+  <style>
+    body {
+      font: 16px system-ui;
+      background: #181818;
+      color: #eee;
+      margin: 20px;
+    }
+    a {
+      color: #acd7ff;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      padding: 6px;
+      margin: 4px;
+    }
+    button {
+      cursor: pointer;
+    }
+    #viewport {
+      overflow: auto;
+      max-height: 75vh;
+      background: #080808;
+    }
+    #stage {
+      position: relative;
+      width: min(100%, var(--fit-width, 70vh));
+      line-height: 0;
+    }
+    #stage.native {
+      width: max-content;
+    }
+    #stage img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    #stage.native img {
+      width: auto;
+    }
+    svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    #message {
+      min-height: 1.5em;
+      color: #ffdf80;
+    }
+    label {
+      display: inline-block;
+    }
+    #position {
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+  <h1>Source prop pixel review</h1>
+  <p><a href="manifest.json">Frame manifest</a></p>
+  <p>
+    Choose a frame, focal ball, review method and visibility. Click polygon corners on the image, then Finish
+    polygon. Use separate polygons for disjoint regions. Leave ambiguous pixels unmarked. The scorer rejects
+    overlap between different labels.
+  </p>
+  <label>
+    Frame
+    <select id="frames"></select>
+  </label>
+  <button id="native">Native pixels</button>
+  <p id="position"></p>
+  <label>
+    Focal ID
+    <input id="focal" maxlength="120" placeholder="e.g. flight-A" />
+  </label>
+  <label>
+    Review method
+    <select id="method">
+      <option value="">Choose method</option>
+      <option value="human">Human</option>
+      <option value="model_assisted">Model assisted</option>
+    </select>
+  </label>
+  <label>
+    Visibility
+    <select id="visibility">
+      <option value="">Choose visibility</option>
+      <option value="visible">Visible</option>
+      <option value="absent">Absent</option>
+      <option value="uncertain">Uncertain</option>
+    </select>
+  </label>
+  <p>
+    Mark at least one target region when the ball is visible. Choose Uncertain if you cannot tell whether the
+    ball is present.
+  </p>
+  <label>
+    Polygon label
+    <select id="label">
+      <option value="target">Target (1)</option>
+      <option value="hand">Hand / wrist (2)</option>
+      <option value="background">Background (3)</option>
+      <option value="other_prop">Other prop (4)</option>
+    </select>
+  </label>
+  <button id="finish">Finish polygon</button>
+  <button id="undo">Undo point / last polygon</button>
+  <p id="message" role="status"></p>
+  <div id="viewport"><div id="stage"></div></div>
+  <p id="counts"></p>
+  <button id="download" disabled>Save this frame JSON</button>
+  <p>
+    Switching frames preserves your drafts. Download each frame you want to keep before closing or reloading
+    this page.
+  </p>
+  <script id="manifest" type="application/json">
+    <!--MANIFEST-->
+  </script>
+  <script>
+    'use strict';
+    const $ = (id) => document.getElementById(id);
+    const manifest = JSON.parse($('manifest').textContent);
+    $('stage').style.setProperty('--fit-width', `${(70 * manifest.width) / manifest.height}vh`);
+    const labels = ['target', 'hand', 'background', 'other_prop'];
+    const colors = { target: '#ffdc00', hand: '#42d9ff', background: '#59e878', other_prop: '#ee8aff' };
+    const drafts = manifest.frames.map(() => ({
+      focal: '',
+      method: '',
+      visibility: '',
+      polygons: [],
+      pending: [],
+      pendingLabel: null,
+      dirty: false,
+    }));
+    let current = -1,
+      ready = false,
+      loadGeneration = 0,
+      image = null,
+      overlay = null;
+    function draft() {
+      return drafts[current];
+    }
+    function message(text) {
+      $('message').textContent = text;
+    }
+    function changed() {
+      draft().dirty = true;
+      render();
+    }
+    function nativePoint(event, rect) {
+      if (!(rect.width > 0 && rect.height > 0)) throw Error('Image has no displayed area.');
+      return [
+        Math.max(
+          0,
+          Math.min(
+            manifest.width - 1,
+            Math.floor(((event.clientX - rect.left) * manifest.width) / rect.width),
+          ),
+        ),
+        Math.max(
+          0,
+          Math.min(
+            manifest.height - 1,
+            Math.floor(((event.clientY - rect.top) * manifest.height) / rect.height),
+          ),
+        ),
+      ];
+    }
+    function shape(points, label, closed) {
+      const node = document.createElementNS('http://www.w3.org/2000/svg', closed ? 'polygon' : 'polyline');
+      node.setAttribute('points', points.map((p) => p.map((v) => v + 0.5).join(',')).join(' '));
+      node.setAttribute('fill-rule', 'evenodd');
+      node.setAttribute('fill', closed ? colors[label] + '33' : 'none');
+      node.setAttribute('stroke', colors[label]);
+      node.setAttribute('stroke-width', '2');
+      node.setAttribute('vector-effect', 'non-scaling-stroke');
+      overlay.append(node);
+      for (const p of points) {
+        const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        dot.setAttribute('cx', p[0] + 0.5);
+        dot.setAttribute('cy', p[1] + 0.5);
+        dot.setAttribute('r', '2');
+        dot.setAttribute('fill', colors[label]);
+        overlay.append(dot);
+      }
+    }
+    function render() {
+      const d = draft();
+      if (overlay) {
+        overlay.replaceChildren();
+        for (const p of d.polygons) shape(p.points, p.label, true);
+        if (d.pending.length) shape(d.pending, d.pendingLabel, false);
+      }
+      $('label').disabled = !!d.pending.length;
+      $('download').disabled = !ready || !!d.pending.length;
+      $('finish').disabled = !ready || d.pending.length < 3;
+      $('counts').textContent =
+        `${d.polygons.length} completed polygons · ${d.pending.length} unfinished points${d.dirty ? ' · unsaved draft' : ''}`;
+    }
+    function selectFrame(index) {
+      current = index;
+      ready = false;
+      const generation = ++loadGeneration,
+        frame = manifest.frames[index],
+        d = draft();
+      $('focal').value = d.focal;
+      $('method').value = d.method;
+      $('visibility').value = d.visibility;
+      $('frames').value = String(index);
+      $('position').textContent =
+        `Frame ${frame.frame_idx} · source PTS ${frame.source_pts_s.toFixed(6)} s · ${manifest.width} × ${manifest.height}`;
+      $('stage').replaceChildren();
+      overlay = null;
+      message('Loading original source frame…');
+      render();
+      const next = new Image();
+      image = next;
+      next.alt = `Original source frame ${frame.frame_idx}`;
+      next.onload = () => {
+        if (generation !== loadGeneration) return;
+        ready = next.naturalWidth === manifest.width && next.naturalHeight === manifest.height;
+        if (!ready) {
+          message('Native dimensions do not match the manifest. Export blocked.');
+          render();
+          return;
+        }
+        overlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        overlay.setAttribute('viewBox', `0 0 ${manifest.width} ${manifest.height}`);
+        overlay.setAttribute('preserveAspectRatio', 'none');
+        overlay.setAttribute('aria-label', 'Draw labeled source polygons');
+        overlay.onclick = (event) => {
+          if (!ready || generation !== loadGeneration) return;
+          const d = draft(),
+            label = d.pendingLabel || $('label').value;
+          if (!labels.includes(label)) return;
+          if (label === 'target' && d.visibility !== 'visible') {
+            message('Choose Visible before labeling the target.');
+            return;
+          }
+          d.pendingLabel = label;
+          d.pending.push(nativePoint(event, overlay.getBoundingClientRect()));
+          message('');
+          changed();
+        };
+        $('stage').replaceChildren(next, overlay);
+        message('Original loaded. Click polygon corners.');
+        render();
+      };
+      next.onerror = () => {
+        if (generation !== loadGeneration) return;
+        ready = false;
+        message('Original image could not load. Export blocked; draft preserved.');
+        render();
+      };
+      next.src = frame.image;
+    }
+    function finishPolygon() {
+      const d = draft();
+      if (!ready || d.pending.length < 3) return;
+      if (new Set(d.pending.map((p) => p.join(','))).size !== d.pending.length) {
+        message('Polygon corners must be distinct. Undo the repeated corner.');
+        return;
+      }
+      const area = d.pending.reduce((sum, p, i) => {
+        const q = d.pending[(i + 1) % d.pending.length];
+        return sum + p[0] * q[1] - q[0] * p[1];
+      }, 0);
+      if (!area) {
+        message('Polygon needs three non-collinear corners.');
+        return;
+      }
+      d.polygons.push({ label: d.pendingLabel, points: d.pending.map((p) => [...p]) });
+      d.pending = [];
+      d.pendingLabel = null;
+      message('Polygon finished.');
+      changed();
+    }
+    function buildReview() {
+      const d = draft(),
+        f = manifest.frames[current];
+      if (!ready || image.naturalWidth !== manifest.width || image.naturalHeight !== manifest.height)
+        throw Error('Load the original native frame before saving.');
+      if (d.pending.length) throw Error('Finish or undo the unfinished polygon before saving.');
+      if (
+        !d.focal.trim() ||
+        !['human', 'model_assisted'].includes(d.method) ||
+        !['visible', 'absent', 'uncertain'].includes(d.visibility)
+      )
+        throw Error('Choose focal ID, review method and visibility.');
+      const hasTarget = d.polygons.some((p) => p.label === 'target');
+      if ((d.visibility === 'visible') !== hasTarget)
+        throw Error(
+          'Visible requires target polygons; absent/uncertain must have none. Undo target polygons or choose Visible.',
+        );
+      if (!/^[0-9a-f]{64}$/.test(f.image_sha256 || ''))
+        throw Error('Missing native PNG hash; re-export the source gallery.');
+      return {
+        schema_version: 1,
+        kind: 'prop_pixel_review',
+        source_sha256: manifest.source_sha256,
+        width: manifest.width,
+        height: manifest.height,
+        frame_idx: f.frame_idx,
+        source_pts_s: f.source_pts_s,
+        frame_png_sha256: f.image_sha256,
+        focal_id: d.focal.trim(),
+        review_method: d.method,
+        visibility: d.visibility,
+        polygons: d.polygons.map((p) => ({ label: p.label, points: p.points.map((x) => [...x]) })),
+      };
+    }
+    $('download').onclick = () => {
+      try {
+        const data = buildReview(),
+          blob = new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' });
+        const url = URL.createObjectURL(blob),
+          a = document.createElement('a');
+        a.href = url;
+        a.download = `prop-pixels-frame-${data.frame_idx}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        draft().dirty = false;
+        message('Downloaded this frame review.');
+        render();
+      } catch (error) {
+        message(error.message);
+      }
+    };
+    $('finish').onclick = finishPolygon;
+    $('undo').onclick = () => {
+      const d = draft();
+      if (d.pending.length) {
+        d.pending.pop();
+        if (!d.pending.length) d.pendingLabel = null;
+      } else d.polygons.pop();
+      message('');
+      changed();
+    };
+    for (const [id, key] of [
+      ['focal', 'focal'],
+      ['method', 'method'],
+      ['visibility', 'visibility'],
+    ])
+      $(id).onchange = () => {
+        draft()[key] = $(id).value;
+        changed();
+      };
+    $('focal').oninput = $('focal').onchange;
+    $('frames').onchange = () => selectFrame(Number($('frames').value));
+    $('native').onclick = () => {
+      $('stage').classList.toggle('native');
+    };
+    for (const [i, f] of manifest.frames.entries()) {
+      const option = document.createElement('option');
+      option.value = String(i);
+      option.textContent = `${f.frame_idx} · ${f.source_pts_s.toFixed(6)}s`;
+      $('frames').append(option);
+    }
+    window.addEventListener('beforeunload', (event) => {
+      if (drafts.some((d) => d.dirty)) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    });
+    selectFrame(
+      Math.max(
+        0,
+        manifest.frames.findIndex((f) => f.frame_idx === manifest.nearest_frame_idx),
+      ),
+    );
+  </script>
+</html>
