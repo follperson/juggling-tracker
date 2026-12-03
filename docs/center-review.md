@@ -249,6 +249,39 @@ the first frame that used the smaller size, including when you open a window
 farther along the track. Check the ball across that frame. A similar-colored
 prop can occupy the search area after the original ball disappears.
 
+### Choose the ball when the first step follows another object
+
+Draw a box around the same ball on two consecutive frames in a source gallery.
+Save both regions. If the ball is obscured on the earlier frame, use a
+single visible starting box. With two clear views, run the following command.
+
+```bash
+juggletrack review-seed-motion "$VIDEO" previous-region.json seed-region.json --out review/first-step
+```
+
+Open `review/first-step/index.html`. Compare the two marked images with the
+next original frame. The pink point projects the displacement between box
+centers using the recording's frame times. The list shows the color regions
+from the tracker's usual search, ordered by distance to that point. Each
+entry also gives its rank under the ordinary tracker. A turn, a release,
+or a second similar ball can make either ranking wrong.
+
+Select the region that matches the ball on the third image, then choose
+**Download selected source region**. If the ball has no suitable candidate,
+open the linked source gallery to draw a box or leave the frame unmarked.
+A saved candidate needs at least eight native pixels in each dimension.
+To follow a selection forward, use its downloaded filename.
+
+```bash
+juggletrack inspect-seed-track "$VIDEO" --seed-region selected-region.json --out review/restarted.json
+```
+
+The new track records the original frame, the chosen box, the digest of
+`review.json` and the component's ordinary rank. Keep the gallery with the
+download to audit the choice. A confirmed candidate is a model-assisted
+starting box. Place independent reference centers on the original footage
+before using them to measure tracking accuracy.
+
 ### Confirm a tracked center and compare starting boxes
 
 Open a source gallery with a seed track, show the overlay, and follow the same

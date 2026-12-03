@@ -19,7 +19,7 @@ import numpy as np
 
 
 def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_background=False,
-                stop_on_color_conflict=False):
+                stop_on_color_conflict=False, include_candidate_boxes=False):
     """Return source evidence; optional foreground proposals never extend observations."""
     import cv2
 
@@ -106,6 +106,10 @@ def follow_seed(frames, seed, *, max_frames=30, adapt_area=False, separate_backg
                     area = stats[i, 4]
                     component = {'center_px': centers[i].tolist(), 'area_px': int(area),
                                  'prediction_distance_px': float(distances[i])}
+                    if include_candidate_boxes:
+                        left, top, w, h = map(int, stats[i, :4])
+                        component['box_px'] = [int(x0)+left, int(y0)+top,
+                                               int(x0)+left+w, int(y0)+top+h]
                     if area >= minimum_area:
                         candidates.append(component)
                     else:
@@ -359,7 +363,7 @@ def inspect_seed_track(video: Path, detections: Path | None = None, *,
                        at_pixel: tuple[int, int, int] | None = None, max_frames: int = 30,
                        adapt_area: bool = False, separate_background: bool = False,
                        stop_on_color_conflict: bool = False):
-    """Inspect source pixels after a bound detector seed or human native source region."""
+    """Inspect source pixels after a bound detector seed or selected native source region."""
     if region is not None:
         if detections is not None or seed_row is not None or at_pixel is not None:
             raise ValueError('source region is mutually exclusive with detector input and seeds')
@@ -436,7 +440,7 @@ def _inspection_metadata(source_hash, width, height, pts, max_frames, rows, adap
 
 
 def _read_source_region(payload: bytes) -> dict:
-    """Strict v1 human-selected native display rectangle, never detector evidence."""
+    """Read a drawn rectangle or an explicitly chosen motion-review candidate."""
     def pairs(items):
         result = {}
         for key, value in items:
@@ -455,10 +459,21 @@ def _read_source_region(payload: bytes) -> dict:
         raise ValueError('source region must be strict UTF-8 JSON') from exc
     keys = {'schema_version', 'kind', 'source_sha256', 'width', 'height', 'frame_idx',
             'source_pts_s', 'source_pts_offset_s', 'box_px'}
-    if not isinstance(data, dict) or set(data) != keys:
-        raise ValueError('source region requires exactly the v1 artifact fields')
-    if type(data['schema_version']) is not int or data['schema_version'] != 1:
+    if not isinstance(data, dict) or type(data.get('schema_version')) is not int:
+        raise ValueError('invalid source region schema version')
+    version = data['schema_version']
+    if version not in (1, 2):
         raise ValueError('unsupported source region schema version')
+    if version == 2:
+        keys.update(('motion_review_sha256', 'candidate_rank'))
+    if set(data) != keys:
+        raise ValueError('source region fields differ from its declared version')
+    if version == 2:
+        digest = data['motion_review_sha256']
+        if (not isinstance(digest, str) or len(digest) != 64
+                or any(c not in '0123456789abcdef' for c in digest)
+                or type(data['candidate_rank']) is not int or data['candidate_rank'] < 1):
+            raise ValueError('candidate region requires its motion review digest and positive rank')
     if data['kind'] != 'source_track_seed_region':
         raise ValueError('unsupported source region kind')
     digest = data['source_sha256']
@@ -532,6 +547,10 @@ def _inspect_source_region(video: Path, region: Path, *, max_frames: int, adapt_
                                   separate_background, stop_on_color_conflict)
     report.update(seed_origin='source_region', seed_region_sha256=region_digest,
                   seed_box_px=data['box_px'], seed=seed_data)
+    if data['schema_version'] == 2:
+        report['seed_selection'] = dict(method='reviewed_motion_candidate',
+                                        motion_review_sha256=data['motion_review_sha256'],
+                                        candidate_rank=data['candidate_rank'])
     return report
 
 

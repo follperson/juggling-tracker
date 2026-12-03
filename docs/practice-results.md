@@ -1,4 +1,4 @@
-# Practice counter results through December 2, 2026
+# Practice counter results through December 3, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,56 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## December 3 outdoor fragment recovery on the original phones
+
+Fresh 640-pixel inference on the outdoor phone confirmed the recovered catch
+and retained all eight trajectories that the pre-fix live counter had reported.
+The added flight passed through all 11 marked positions within 8 native pixels.
+The bag was last seen free at 2.454 seconds and first seen held at 2.496.
+The counter issued the confirmation at 3.951 seconds. A separate bag fell past
+the hand and still counted as a catch, just as it did before the fix.
+
+The live linker regression reproduced the lost flight on the revision before
+the fix and passed on the current counter. We also ran the detector on four
+other original recordings and compared individual live confirmations. The two July
+640-pixel runs retained 9 and 17, the July 1,280-pixel run retained 26, and
+the December 640-pixel run retained 14. All 66 matched the previous release
+in full, including issue time. Replaying the pre-fix engine on the same
+detector inputs also found all 66 fitted trajectories. These comparisons
+check for newly introduced errors on recordings used in development.
+
+The long cascade matched **177/177 complete flights** with zero duplicates or
+unmatched catches. Its opening partial flight was excluded. At both 640 and
+1,280, the indoor counter matched **all five reviewed trajectories**, with zero
+extra eligible catches in that window. The five also matched the source
+reception times within 0.14 seconds. Wider indoor intervals still had misses.
+[Original fragment fix](https://github.com/follperson/juggling-tracker/pull/63)
+
+## December 3 reviewing a ball that the tracker lost in foliage
+
+On another July recording, the tracker's first step picked foliage 40.12
+native pixels from the marked ball. The ball itself was the second candidate
+in the same search. Using two source-drawn boxes to project the ball's motion
+put that candidate first, 1.03 pixels from the independent visual mark.
+The gallery lets a reviewer compare both candidates on the original frame
+and select a box for the next track. Selecting the ball corrected that frame.
+On the following frame the restarted tracker found two plausible regions and
+stopped. The reviewer selected the ball a second time. From that second box,
+the tracker followed it through all three remaining marked frames, within
+2.4 native pixels each. Those three matches exclude both reviewer selections.
+
+The other five usable starting pairs
+kept their original first choice. Three further windows on a fourth recording
+had too much occlusion to place the earlier box.
+
+An experimental tracker that automatically continued from the two marked
+positions recovered all five visible July positions and took the nine-window
+total from 27 to 32 matches out of 47. In a controlled reversal, however,
+it followed a decoy for four frames where the ordinary tracker kept the ball.
+An automatic image-matching estimate also missed the July correction.
+Motion ranking therefore requires a reviewer to choose the ball.
+[How to compare and select candidates](center-review.md#choose-the-ball-when-the-first-step-follows-another-object)
 
 ## December 2 correcting the detector's starting box
 
