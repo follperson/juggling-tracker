@@ -17,7 +17,7 @@ from juggletrack.eval.seed_inspections import _inspection
 from juggletrack.pipeline.source_binding import sha256_file
 from juggletrack.video.reader import VideoReader
 
-_VISIBILITY = {"visible", "clipped", "partly_occluded", "occluded", "out_of_view"}
+_VISIBILITY = {"visible", "clipped", "partly_occluded", "occluded", "out_of_view", "removed"}
 _METRICS = (
     "frames",
     "target",
@@ -68,6 +68,8 @@ def _read_scene(scene: Path) -> _BoundScene:
     pair_hash = hashlib.sha256(pair_payload).hexdigest()
     seed_hash = hashlib.sha256(seed_payload).hexdigest()
     edge = truth.get("edge")
+    scenario = pair.get("scenario", "reversal")
+    outcomes = {"reversal", "reentry"} if scenario == "reversal" else {"removed", "replacement"}
     scenes = pair.get("scenes")
     if not isinstance(scenes, dict) or not isinstance(scenes.get(outcome), dict):
         raise ValueError("scene is absent from its edge pair")
@@ -78,7 +80,10 @@ def _read_scene(scene: Path) -> _BoundScene:
     if not fps:
         raise ValueError("truth fps must be positive")
     if (
-        outcome not in {"reversal", "reentry"}
+        scenario not in {"reversal", "disappearance"}
+        or truth.get("scenario", "reversal") != scenario
+        or set(scenes) != outcomes
+        or outcome not in outcomes
         or pair.get("schema_version") != 1
         or pair.get("synthetic") is not True
         or type(pair.get("seed")) is not int
@@ -114,6 +119,15 @@ def _read_scene(scene: Path) -> _BoundScene:
     prefix = _integer(pair.get("shared_prefix_frames"), "shared prefix", 1)
     if prefix > len(marks):
         raise ValueError("shared prefix exceeds scene length")
+    if scenario == "disappearance":
+        if prefix != 4 or len(marks) != 8 or any(
+            (r["visibility"] != "visible" if i < prefix else (
+                r["visibility"] != "removed" or r.get("projected_center_px") is not None
+            )) for i, r in enumerate(marks)
+        ):
+            raise ValueError("disappearance requires a visible prefix and physically removed target")
+    elif any(r["visibility"] == "removed" for r in marks):
+        raise ValueError("removed visibility requires disappearance scenario")
     return _BoundScene(scene, truth, seed, source_hash, truth_hash, pair_hash, seed_hash)
 
 
@@ -138,7 +152,7 @@ def _read_mask(scene: Path, mark: dict, width: int, height: int):
         type(mark.get("visible_px")) is not int
         or mark["visible_px"] != len(xs)
         or mark.get("visible_centroid_px") != centroid
-        or bool(len(xs)) != (mark["visibility"] not in {"occluded", "out_of_view"})
+        or bool(len(xs)) != (mark["visibility"] not in {"occluded", "out_of_view", "removed"})
     ):
         raise ValueError("synthetic visible support differs from instance mask")
     return mask
@@ -263,7 +277,9 @@ def _score_frames(marks: list, masks: list, rows: dict, limit: int) -> dict:
         phase = "after_reentry" if first_reentry is not None else "initial"
         if gap_seen and mark["visible_px"] and first_reentry is None:
             first_reentry, phase = i, "after_reentry"
-        if visibility == "out_of_view":
+        if visibility == "removed":
+            phase = "removed"
+        elif visibility == "out_of_view":
             gap_seen, phase = True, "out_of_view"
         elif gap_seen and first_reentry is None:
             phase = "before_reentry"
@@ -331,6 +347,7 @@ def score_edge_inspection(scene: Path, inspection: Path) -> dict:
         schema_version=1,
         metric="synthetic_edge_visible_instance_center_agreement",
         synthetic=True,
+        scenario=bound.truth.get("scenario", "reversal"),
         outcome=bound.truth["outcome"],
         edge=bound.truth["edge"],
         source_sha256=bound.source_sha256,

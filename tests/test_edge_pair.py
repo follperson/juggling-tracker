@@ -75,3 +75,55 @@ def test_command_emits_seed_for_normal_inspector_and_protects_outputs(tmp_path):
     assert track["source_sha256"] == sha256_file(scene / "scene.avi")
     assert cli.invoke(app, args).exit_code != 0
     assert json.loads((out / "pair.json").read_text())["seed"] == 7
+
+
+@pytest.mark.parametrize("edge", ["left", "right", "top", "bottom"])
+def test_disappearance_keeps_shared_prefix_then_true_removal(tmp_path, edge):
+    out = tmp_path / "pair"
+    pair = generate_edge_pair(out, scenario="disappearance", edge=edge, seed=71)
+    assert pair["scenario"] == "disappearance" and pair["shared_prefix_frames"] == 4
+    clips = {}
+    for outcome in ("removed", "replacement"):
+        scene = out / outcome
+        truth = json.loads((scene / "truth.json").read_text())
+        assert truth["scenario"] == "disappearance"
+        with VideoReader(scene / "scene.avi") as reader:
+            clips[outcome] = [image for _, _, image in reader.frames()]
+        assert len(clips[outcome]) == 8
+        for idx, row in enumerate(truth["frames"]):
+            mask = cv2.imread(str(scene / row["mask"]), cv2.IMREAD_UNCHANGED)
+            assert mask.dtype == np.uint16
+            assert row["source_pts_s"] == idx / 25
+            assert row["visibility"] == ("visible" if idx < 4 else "removed")
+            assert row["visible_px"] == (317 if idx < 4 else 0)
+            if idx < 4:
+                assert set(np.unique(mask)) == {0, 1}
+            else:
+                assert row["projected_center_px"] is None
+                assert row["visible_centroid_px"] is None
+                assert set(np.unique(mask)) == ({0, 2} if outcome == "replacement" else {0})
+                if outcome == "replacement":
+                    border = {"left": mask[:, 0], "right": mask[:, -1],
+                              "top": mask[0], "bottom": mask[-1]}[edge]
+                    assert np.any(border == 2)
+    for idx in range(8):
+        assert np.array_equal(clips["removed"][idx], clips["replacement"][idx]) == (idx < 4)
+
+
+def test_unknown_scenario_is_rejected_before_export(tmp_path):
+    out = tmp_path / "pair"
+    with pytest.raises(ValueError, match="scenario"):
+        generate_edge_pair(out, scenario="unknown")
+    assert not out.exists()
+
+
+def test_failed_render_does_not_publish_partial_pair(tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError("injected render failure")
+
+    monkeypatch.setattr("juggletrack.data.edge_pair.verify_pixel_frames", fail)
+    out = tmp_path / "pair"
+    with pytest.raises(OSError, match="injected"):
+        generate_edge_pair(out, scenario="disappearance", seed=71)
+    assert not out.exists()
+    assert list(tmp_path.iterdir()) == []

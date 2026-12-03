@@ -229,3 +229,83 @@ def test_projected_hidden_centers_never_classify_observations(inputs):
     pair["scenes"]["reentry"]["truth_sha256"] = sha256_file(path)
     write(pair_path, pair)
     assert score_edge_inspection(scene, track)["frames"][1]["observation"] == "target"
+
+
+@pytest.fixture
+def disappearance_inputs(tmp_path):
+    pair = tmp_path / "pair"
+    generate_edge_pair(pair, scenario="disappearance", seed=71)
+    scene = pair / "replacement"
+    track = tmp_path / "inspection.json"
+    result = CliRunner().invoke(app, [
+        "inspect-seed-track", str(scene / "scene.avi"),
+        "--seed-region", str(scene / "seed.json"), "--out", str(track),
+        "--max-frames", "8",
+    ])
+    assert result.exit_code == 0, result.output
+    return scene, track
+
+
+def test_actual_disappearance_stops_without_reentry(disappearance_inputs):
+    scene, track = disappearance_inputs
+    score = score_edge_inspection(scene, track)
+    assert score["scenario"] == "disappearance"
+    assert score["totals"]["target"] == 3
+    assert score["totals"]["distractor"] == 0
+    assert score["by_visibility"]["removed"]["frames"] == 4
+    assert score["by_visibility"]["removed"]["no_observation"] == 4
+    assert score["by_visibility"]["removed"]["terminal_abstention"] == 1
+    assert score["by_visibility"]["removed"]["after_stop_no_row"] == 3
+    assert score["first_visible_reentry_frame"] is None
+    assert score["by_phase"]["removed"] == score["by_visibility"]["removed"]
+
+
+def test_artificial_removed_observation_is_identity_error(disappearance_inputs):
+    scene, track = disappearance_inputs
+    data = full_track(scene, track)
+    data["max_frames"] = 8
+    # Artificial observations exercise scoring; they are not tracker outcomes.
+    for row in data["frames"][4:]:
+        row["center_px"] = [4, 80]
+    data["frames"][2]["center_px"] = [150, 150]
+    write(track, data)
+    score = score_edge_inspection(scene, track)
+    assert score["by_visibility"]["removed"]["distractor"] == 4
+    assert score["by_visibility"]["removed"]["visible_target_missed"] == 0
+    assert score["by_visibility"]["visible"]["background"] == 1
+    assert score["by_visibility"]["visible"]["visible_target_missed"] == 1
+    assert score["first_visible_reentry_frame"] is None
+
+
+@pytest.mark.parametrize("fault", ["scenario", "outcome", "removed_center", "removed_visibility"])
+def test_disappearance_scenario_and_removal_contract(disappearance_inputs, fault):
+    scene, track = disappearance_inputs
+    truth_path, pair_path = scene / "truth.json", scene.parent / "pair.json"
+    truth = json.loads(truth_path.read_bytes())
+    pair = json.loads(pair_path.read_bytes())
+    if fault == "scenario":
+        pair["scenario"] = truth["scenario"] = "reversal"
+    elif fault == "outcome":
+        truth["outcome"] = "reentry"
+    elif fault == "removed_center":
+        truth["frames"][4]["projected_center_px"] = [4, 80]
+    else:
+        truth["frames"][4]["visibility"] = "out_of_view"
+    write(truth_path, truth)
+    pair["scenes"]["replacement"]["truth_sha256"] = sha256_file(truth_path)
+    write(pair_path, pair)
+    with pytest.raises(ValueError):
+        score_edge_inspection(scene, track)
+
+
+def test_legacy_pair_without_scenario_remains_scoreable(inputs):
+    scene, track = inputs
+    truth_path, pair_path = scene / "truth.json", scene.parent / "pair.json"
+    truth = json.loads(truth_path.read_bytes())
+    pair = json.loads(pair_path.read_bytes())
+    truth.pop("scenario")
+    pair.pop("scenario")
+    write(truth_path, truth)
+    pair["scenes"]["reentry"]["truth_sha256"] = sha256_file(truth_path)
+    write(pair_path, pair)
+    assert score_edge_inspection(scene, track)["scenario"] == "reversal"

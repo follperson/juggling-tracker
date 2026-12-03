@@ -110,6 +110,23 @@ re-entry distinguish a tracker that follows a reversal from one that stops
 and misses the returning ball. The seed is excluded. Set `--max-frames` on
 `inspect-seed-track` to score a shorter interval.
 
+### Test a same-color replacement at the boundary
+
+```sh
+juggletrack synthetic-edge-pair --scenario disappearance --edge left --seed 71 --out edge-removal
+juggletrack inspect-seed-track edge-removal/replacement/scene.avi \
+  --seed-region edge-removal/replacement/seed.json --out replacement-track.json
+juggletrack synthetic-edge-eval edge-removal/replacement replacement-track.json --out replacement-score.json
+```
+
+Both eight-frame clips show the same approaching target through frame 3.
+The target disappears from both scenes on frame 4. In `removed` the border
+stays empty. In `replacement` the second prop appears at the expected
+position with the same radius and color. Any center on ID 2 there is a
+false continuation of the first prop. The `removed` visibility state has
+zero focal pixels and no projected focal center. Replay both scenes with
+the same tracker settings to measure the effect of the distractor.
+
 ### A control for advance warnings
 
 Generate a cascade and a drop with the same seed and settings in separate directories. A missed reception follows the same ballistic trajectory as a successful one up to hand contact. In three such pairs (seeds 17–19, 160×120, 30 fps, 195 frames), all 328 frame pairs before the missed catch were byte-identical. The first image differences occurred after the missed catch and before floor impact. A warning system can use these examples to test for accidental access to future frames. Evidence for a *pre-catch* warning needs a real cue before reception, such as a ball outside the juggler's reach, and real successful catches under comparable conditions.

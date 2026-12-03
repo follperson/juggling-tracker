@@ -52,7 +52,17 @@ allowed that same rule to follow three extra source-confirmed positions,
 two of them clipped. The first rectangle at that earlier frame followed
 the ceiling. The refined track still stopped before the bag reversed.
 This result depends on the starting rectangle and came from a recording
-already used to investigate the rule.
+already used to investigate the rule. On a further November phone clip
+with six frames of visible approach before clipping, both trackers stopped
+on the first successor, before reaching the edge.
+
+A matched disappearance test exposed the cost of accepting the clipped
+component. After three correct positions, the target was removed. With a
+blank border both trackers stopped. When another prop of the same color
+occupied the predicted position, the trial reported its center as the
+original ball. The standard tracker abstained. The public benchmark
+includes that replacement and its blank control. The tracking rule
+remains experimental.
 [Generate both clips and score a track](synthetic-data.md#follow-a-ball-at-the-image-boundary)
 
 Fresh 640-pixel outdoor inference retained all eight pre-fix trajectories

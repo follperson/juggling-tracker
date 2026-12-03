@@ -1984,12 +1984,13 @@ def synthetic_edge_pair(
     out: Path = typer.Option(..., help="New directory for two lossless clips and their instance masks"),
     edge: str = typer.Option("left", help="Image boundary: left, right, top or bottom"),
     seed: int = typer.Option(0, min=0, help="Shared background seed"),
+    scenario: str = typer.Option("reversal", help="Pair to generate: reversal or disappearance"),
 ) -> None:
-    """Generate matched recordings of a ball reversing at an edge or leaving and re-entering."""
+    """Generate paired clips for tracking a clipped ball or detecting a false continuation."""
     from juggletrack.data.edge_pair import generate_edge_pair
 
     try:
-        report = generate_edge_pair(out, edge=edge, seed=seed)
+        report = generate_edge_pair(out, edge=edge, seed=seed, scenario=scenario)
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo(f"Saved two clips with {report['shared_prefix_frames']} identical initial frames to {out}")
@@ -1997,7 +1998,7 @@ def synthetic_edge_pair(
 
 @app.command()
 def synthetic_edge_eval(
-    scene: Path = typer.Argument(..., exists=True, file_okay=False, help="reversal or reentry scene directory"),
+    scene: Path = typer.Argument(..., exists=True, file_okay=False, help="One scene directory from synthetic-edge-pair"),
     inspection: Path = typer.Argument(..., exists=True, dir_okay=False, help="inspect-seed-track JSON"),
     out: Path = typer.Option(..., help="New JSON file for the per-frame identity scores"),
 ) -> None:
