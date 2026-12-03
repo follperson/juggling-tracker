@@ -1,4 +1,4 @@
-"""Rank first-step color candidates for visual review using two marked source frames."""
+"""Inspect first-step color candidates on consecutive native source frames."""
 
 from __future__ import annotations
 
@@ -28,10 +28,8 @@ def _matching_region(region, frame, gallery):
     return [(left + right) / 2, (top + bottom) / 2]
 
 
-def _motion_report(video, regions, payloads, stage):
-    first, seed = regions
-    i = seed["frame_idx"]
-    gallery = export_source_review(video, stage / "source", frames=(i - 1, i + 1), max_frames=3)
+def _three_frames(video, stage, start):
+    gallery = export_source_review(video, stage / "source", frames=(start, start + 2), max_frames=3)
     frames = []
     images = []
     for frame in gallery["frames"]:
@@ -48,6 +46,22 @@ def _motion_report(video, regions, payloads, stage):
                 frame_rgb_sha256=hashlib.sha256(image[:, :, ::-1].tobytes()).hexdigest(),
             )
         )
+    return gallery, frames, images
+
+
+def _seed_origin(region, frame, gallery):
+    x, y = _matching_region(region, frame, gallery)
+    left, top, right, bottom = region["box_px"]
+    return SimpleNamespace(
+        frame_idx=frame["frame_idx"], t=frame["t"],
+        x=x / gallery["width"], y=y / gallery["height"],
+        w=(right-left) / gallery["width"], h=(bottom-top) / gallery["height"],
+    )
+
+
+def _motion_report(video, regions, payloads, stage):
+    first, seed = regions
+    gallery, frames, images = _three_frames(video, stage, first["frame_idx"])
     prev_xy = _matching_region(first, frames[0], gallery)
     seed_xy = _matching_region(seed, frames[1], gallery)
     for row, region in zip(frames, regions):
@@ -63,16 +77,7 @@ def _motion_report(video, regions, payloads, stage):
         if dt_after <= 0.1
         else None
     )
-    left, top, right, bottom = seed["box_px"]
-    width, height = gallery["width"], gallery["height"]
-    origin = SimpleNamespace(
-        frame_idx=i,
-        t=frames[1]["t"],
-        x=seed_xy[0] / width,
-        y=seed_xy[1] / height,
-        w=(right - left) / width,
-        h=(bottom - top) / height,
-    )
+    origin = _seed_origin(seed, frames[1], gallery)
     # The original search supplies every candidate. History only changes the display order.
     result = follow_seed(
         ((f["frame_idx"], f["t"], image) for f, image in zip(frames[1:], images[1:])),
@@ -95,8 +100,8 @@ def _motion_report(video, regions, payloads, stage):
         schema_version=1,
         kind="seed_motion_candidate_review",
         source_sha256=gallery["source_sha256"],
-        width=width,
-        height=height,
+        width=gallery["width"],
+        height=gallery["height"],
         clock=gallery["clock"],
         timestamp_mode=gallery["timestamp_mode"],
         source_pts_offset_s=gallery["source_pts_offset_s"],
@@ -118,15 +123,54 @@ def export_seed_motion_review(
     regions = [_read_source_region(raw) for raw in payloads]
     if regions[0]["frame_idx"] + 1 != regions[1]["frame_idx"]:
         raise ValueError("mark the same ball on the frame immediately before the seed")
+    return _publish_review(video, paths, payloads, regions, out, _motion_report, "seed_motion_review.html")
+
+
+def _branch_report(video, regions, payloads, stage):
+    seed, = regions
+    gallery, frames, images = _three_frames(video, stage, seed["frame_idx"])
+    origin = _seed_origin(seed, frames[0], gallery)
+    frames[0]["box_px"] = seed["box_px"]
+    source = [(f["frame_idx"], f["t"], image) for f, image in zip(frames, images)]
+    # Every branch starts with the same fixed appearance. Only the first
+    # component choice varies. The ordinary search supplies both sets of boxes.
+    ordinary = follow_seed(source[:2], origin, max_frames=2, include_candidate_boxes=True)[1]
+    branches = []
+    for rank, first in enumerate(ordinary.get("candidates", []), 1):
+        second = follow_seed(source, origin, max_frames=3, include_candidate_boxes=True,
+                             _first_branch=rank)[2]
+        branches.append(dict(
+            ordinary_rank=rank, ordinary_selected=rank == 1 and ordinary["status"] == "observed",
+            first=first, next_status=second["status"],
+            next_candidates=second.get("candidates", []),
+        ))
+    return dict(
+        schema_version=1, kind="seed_branch_review", source_sha256=gallery["source_sha256"],
+        width=gallery["width"], height=gallery["height"], clock=gallery["clock"],
+        timestamp_mode=gallery["timestamp_mode"], source_pts_offset_s=gallery["source_pts_offset_s"],
+        seed_region_sha256=hashlib.sha256(payloads[0]).hexdigest(), frames=frames,
+        lookahead_s=frames[2]["t"] - frames[1]["t"], tracker_status=ordinary["status"],
+        branches=branches,
+    )
+
+
+def export_seed_branch_review(video: Path, seed_region: Path, out: Path) -> dict:
+    """Compare the next native frame under each possible first component choice."""
+    payload = seed_region.read_bytes()
+    return _publish_review(video, (seed_region,), (payload,), (_read_source_region(payload),),
+                           out, _branch_report, "seed_branch_review.html")
+
+
+def _publish_review(video, paths, payloads, regions, out, make_report, template):
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     try:
         with TemporaryDirectory(dir=out.parent, prefix=".seed-motion-") as tmp:
             stage = Path(tmp) / "gallery"
             stage.mkdir(mode=0o700)
-            report = _motion_report(video, regions, payloads, stage)
+            report = make_report(video, regions, payloads, stage)
             raw = json.dumps(report, indent=2, allow_nan=False) + "\n"
             (stage / "review.json").write_bytes(raw.encode("utf-8"))
-            page = Path(__file__).with_name("seed_motion_review.html").read_text(encoding="utf-8")
+            page = Path(__file__).with_name(template).read_text(encoding="utf-8")
             page = page.replace("<!--MOTION-REVIEW-->", raw.replace("<", r"\u003c"))
             page = page.replace(
                 "<!--REVIEW-SHA-->", hashlib.sha256(raw.encode("utf-8")).hexdigest()

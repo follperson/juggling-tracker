@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="seed-branch-review-sha256" content="<!--REVIEW-SHA-->">
+<link rel="icon" href="data:,">
+<title>Compare ball positions across two frames</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#11151b;color:#edf1f8}
+body{margin:0;padding:24px;max-width:1900px;margin-inline:auto}
+h1{font-size:1.6rem;margin:0 0 10px}
+h2{font-size:1.12rem;margin:0 0 8px}
+p{max-width:105ch;line-height:1.5}
+button{font:inherit;padding:9px 12px;background:#242e3c;color:inherit;border:1px solid #71839a;border-radius:5px}
+button:disabled{opacity:.45;cursor:not-allowed}
+button[aria-pressed=true]{outline:3px solid #f3c96a}
+label{margin-right:18px}
+.toolbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:18px 0}
+.frames{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+article{min-width:0;border:1px solid #465469;border-radius:7px;padding:12px;background:#18202b}
+.viewport{overflow:auto;max-height:76vh;background:#080b10}
+.stage{position:relative;width:var(--native-width);max-width:100%;line-height:0}
+.frames.native .stage{max-width:none}
+.stage img{display:block;width:100%;height:auto}
+.overlay{position:absolute;pointer-events:none;box-sizing:border-box;box-shadow:0 0 0 1px #000}
+.seed-box{border:2px solid #50e4dc}
+.first-box{border:2px solid #ffdc76}
+.next-box{border:2px solid #9da9bb}
+.next-box.closest-observed{border:3px solid #7ff0a5;box-shadow:0 0 0 2px #07110a,0 0 12px #7ff0a5}
+.next-box.closest-ambiguous{border:3px dashed #ffbd72;box-shadow:0 0 0 2px #120a00,0 0 12px #ffbd72}
+.readout{font: .88rem/1.55 ui-monospace,monospace;overflow-wrap:anywhere}
+.branch-list{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}
+.branch-list button{text-align:left;min-width:220px}
+.key{display:flex;gap:16px;flex-wrap:wrap;margin:10px 0}
+.key span{display:inline-flex;align-items:center;gap:6px}
+.swatch{display:inline-block;width:15px;height:12px;border:2px solid #50e4dc}
+.swatch.first{border-color:#ffdc76}.swatch.closest-observed{border-color:#7ff0a5}.swatch.closest-ambiguous{border:2px dashed #ffbd72}
+#status{min-height:1.5em;color:#ffdc76}
+.caution{border-left:4px solid #ffbd72;padding:9px 12px;background:#20190f}
+[hidden]{display:none!important}
+@media(max-width:1000px){.frames{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<h1>Compare ball positions across two frames</h1>
+<p>Review the seed and the first set of hypotheses. Select a candidate, then turn on the boxes to see which regions it could reach on the following frame. The page leaves identity decisions to you.</p>
+<p class="caution">A different prop can also match a position. Distance highlights are suggestions, not proof of identity.</p>
+<div class="toolbar">
+  <label><input type="checkbox" id="overlays"> Show comparison overlays</label>
+  <label><input type="checkbox" id="native"> Native pixel scale (scroll to inspect)</label>
+</div>
+<p id="status" role="status" aria-live="polite">Loading original source images…</p>
+<p id="timing" class="readout"></p>
+<div class="key" aria-label="Overlay legend">
+  <span><i class="swatch" aria-hidden="true"></i> Seed box</span>
+  <span><i class="swatch first" aria-hidden="true"></i> Selected first hypothesis</span>
+  <span><i class="swatch closest-observed" aria-hidden="true"></i> Nearest observed candidate by distance</span>
+  <span><i class="swatch closest-ambiguous" aria-hidden="true"></i> Nearest among ambiguous candidates</span>
+</div>
+<div class="frames" id="frames"></div>
+<section aria-labelledby="branches-heading">
+  <h2 id="branches-heading">First-frame branches</h2>
+  <div class="branch-list" id="branches"></div>
+  <p id="comparison" class="readout" aria-live="polite">Select a first-frame candidate to inspect its conditional follow-up regions.</p>
+  <div id="next-list"></div>
+</section>
+<script id="review" type="application/json"><!--MOTION-REVIEW--></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const review = JSON.parse($('review').textContent);
+const reviewSha = document.querySelector('meta[name="seed-branch-review-sha256"]').content;
+const loaded = [false,false,false];
+const failed = [false,false,false];
+const images = [];
+const stages = [];
+const branchButtons = [];
+let selectedBranch = null;
+let ready = false;
+let comparisonAvailable = false;
+const finite = value => typeof value === 'number' && Number.isFinite(value);
+const point = value => Array.isArray(value) && value.length === 2 && value.every(finite);
+function validBox(box) {
+  return Array.isArray(box) && box.length === 4 && box.every(Number.isInteger) &&
+    box[0] >= 0 && box[1] >= 0 && box[2] <= review.width && box[3] <= review.height &&
+    box[2] > box[0] && box[3] > box[1];
+}
+function safeImage(value) {
+  return typeof value === 'string' && /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[a-zA-Z0-9_./-]+\.(?:png|jpe?g|webp)$/i.test(value);
+}
+function placeBox(node, box) {
+  node.style.left = `${100 * box[0] / review.width}%`;
+  node.style.top = `${100 * box[1] / review.height}%`;
+  node.style.width = `${100 * (box[2] - box[0]) / review.width}%`;
+  node.style.height = `${100 * (box[3] - box[1]) / review.height}%`;
+}
+function addBox(stage, box, className, title) {
+  const node = document.createElement('span');
+  node.className = `overlay ${className}`;
+  node.title = title;
+  node.setAttribute('aria-hidden', 'true');
+  placeBox(node, box);
+  stage.append(node);
+  return node;
+}
+function eligibleSecondFrame(branch) {
+  return Array.isArray(branch.next_candidates);
+}
+function isObserved(status) {
+  return status === 'observed';
+}
+function isAmbiguous(status) {
+  return status === 'abstained_ambiguous_components';
+}
+function comparisonState() {
+  ready = loaded.every(Boolean) && !failed.some(Boolean);
+  comparisonAvailable = ready;
+  if (!comparisonAvailable) selectedBranch = null;
+  branchButtons.forEach((button, index) => {
+    const branch = review.branches[index];
+    button.disabled = !comparisonAvailable || !eligibleSecondFrame(branch);
+    button.setAttribute('aria-pressed', String(index === selectedBranch));
+  });
+  if (failed.some(Boolean)) {
+    $('status').textContent = 'A source image failed to load or has unexpected native dimensions. Branch comparison is disabled; source images already loaded remain available for inspection.';
+  } else {
+    $('status').textContent = ready ? 'Original source images loaded.' : 'Loading original source images…';
+  }
+  renderComparison();
+}
+function clearOverlays() {
+  stages.forEach(stage => stage.querySelectorAll('.overlay').forEach(node => node.remove()));
+}
+function nearestCandidates(branch) {
+  const candidates = branch.next_candidates.filter(candidate => finite(candidate.prediction_distance_px));
+  if (!candidates.length) return new Set();
+  const nearest = Math.min(...candidates.map(candidate => candidate.prediction_distance_px));
+  return new Set(candidates.filter(candidate => Math.abs(candidate.prediction_distance_px - nearest) <= 1e-6));
+}
+function selectBranch(index) {
+  if (!comparisonAvailable || !eligibleSecondFrame(review.branches[index])) return;
+  selectedBranch = index;
+  $('status').textContent = `Original images loaded. First branch ${review.branches[index].ordinary_rank} is selected for visual comparison; no successor is selected.`;
+  renderComparison();
+}
+function renderComparison() {
+  clearOverlays();
+  if ($('overlays').checked && validBox(review.frames[0].box_px)) {
+    addBox(stages[0], review.frames[0].box_px, 'seed-box', 'Seed source box');
+  }
+  const branch = selectedBranch === null ? null : review.branches[selectedBranch];
+  if (branch && $('overlays').checked) {
+    addBox(stages[1], branch.first.box_px, 'first-box', `First hypothesis branch ${branch.ordinary_rank}`);
+    const nearest = nearestCandidates(branch);
+    branch.next_candidates.forEach(candidate => {
+      const closest = nearest.has(candidate);
+      const statusClass = closest && isObserved(branch.next_status) ? 'closest-observed' :
+        closest && isAmbiguous(branch.next_status) ? 'closest-ambiguous' : '';
+      addBox(stages[2], candidate.box_px, `next-box ${statusClass}`,
+        closest ? `Nearest by prediction distance; ${branch.next_status}. Suggestion only.` : 'Eligible conditional observation; suggestion only.');
+    });
+  }
+  branchButtons.forEach((button, index) => button.setAttribute('aria-pressed', String(index === selectedBranch)));
+  if (!comparisonAvailable) {
+    $('comparison').textContent = 'Comparison unavailable because a source image is missing or has unexpected dimensions.';
+    $('next-list').replaceChildren();
+    return;
+  }
+  if (!branch) {
+    $('comparison').textContent = 'Select a first-frame candidate to inspect its conditional follow-up regions.';
+    $('next-list').replaceChildren();
+    return;
+  }
+  const frame1 = review.frames[1];
+  const frame2 = review.frames[2];
+  const statusText = isObserved(branch.next_status) ? 'observed' :
+    isAmbiguous(branch.next_status) ? 'ambiguous' : String(branch.next_status);
+  $('comparison').textContent = `Branch ${branch.ordinary_rank}${branch.ordinary_selected ? ' (ordinary tracker selected this first branch)' : ''}: first hypothesis at frame ${frame1.frame_idx}, PTS ${frame1.source_pts_s.toFixed(6)} s. Conditional frame ${frame2.frame_idx}, PTS ${frame2.source_pts_s.toFixed(6)} s is ${statusText}. Lookahead delay: ${review.lookahead_s.toFixed(6)} s. Nearest-distance marks are suggestions, not an identity decision.`;
+  renderCandidates(branch);
+}
+function renderCandidates(branch) {
+  const list = $('next-list');
+  list.replaceChildren();
+  const heading = document.createElement('h2');
+  heading.textContent = 'Conditional second-frame observations';
+  list.append(heading);
+  const nearest = nearestCandidates(branch);
+  if (!branch.next_candidates.length) {
+    const empty = document.createElement('p');
+    empty.textContent = branch.next_status === 'abstained_clock_gap' ?
+      'Stopped at a source PTS gap. The first hypothesis remains available for visual inspection.' :
+      `No eligible second-frame observations: ${branch.next_status}.`;
+    list.append(empty);
+    return;
+  }
+  const ul = document.createElement('ul');
+  branch.next_candidates.forEach((candidate, index) => {
+    const li = document.createElement('li');
+    const closest = nearest.has(candidate);
+    const extent = `${candidate.box_px[2] - candidate.box_px[0]} × ${candidate.box_px[3] - candidate.box_px[1]} px`;
+    const marker = isObserved(branch.next_status) ? 'Nearest observed candidate by distance (suggestion only)' :
+      isAmbiguous(branch.next_status) ? 'Nearest among ambiguous candidates (suggestion only)' : 'Candidate observation (suggestion only)';
+    li.textContent = `Candidate ${index + 1}${closest ? ` — ${marker}` : ''}; box [${candidate.box_px.join(', ')}], ${extent}, area ${candidate.area_px} px², prediction distance ${candidate.prediction_distance_px.toFixed(2)} px.`;
+    ul.append(li);
+  });
+  list.append(ul);
+}
+function initialize() {
+  if (!Number.isInteger(review.width) || review.width < 1 || !Number.isInteger(review.height) || review.height < 1 ||
+      !/^[0-9a-f]{64}$/.test(reviewSha) || !finite(review.lookahead_s) || review.lookahead_s < 0 ||
+      !Array.isArray(review.frames) || review.frames.length !== 3 || !Array.isArray(review.branches)) {
+    throw Error('Invalid review metadata.');
+  }
+  if (typeof review.tracker_status !== 'string' || !review.tracker_status.trim()) throw Error('Invalid tracker status.');
+  review.frames.forEach((frame, index) => {
+    if (!safeImage(frame.image) || !finite(frame.source_pts_s) || !finite(frame.t) ||
+        !Number.isInteger(frame.frame_idx) || frame.frame_idx < 0 ||
+        (index === 0 && !validBox(frame.box_px)) ||
+        (index > 0 && (frame.source_pts_s <= review.frames[index - 1].source_pts_s ||
+          frame.frame_idx <= review.frames[index - 1].frame_idx))) {
+      throw Error(`Invalid source metadata for frame ${index + 1}.`);
+    }
+  });
+  review.branches.forEach((branch, index) => {
+    if (!Number.isInteger(branch.ordinary_rank) || branch.ordinary_rank < 1 ||
+        typeof branch.ordinary_selected !== 'boolean' || !branch.first || !validBox(branch.first.box_px) ||
+        !point(branch.first.center_px) || !finite(branch.first.area_px) || !finite(branch.first.prediction_distance_px) ||
+        !/^(?:observed|abstained_ambiguous_components|abstained_no_pixel_component|abstained_clock_gap)$/.test(String(branch.next_status)) || !Array.isArray(branch.next_candidates)) {
+      throw Error(`Invalid first branch ${index + 1}.`);
+    }
+    branch.next_candidates.forEach(candidate => {
+      if (!validBox(candidate.box_px) || !point(candidate.center_px) || !finite(candidate.area_px) ||
+          !finite(candidate.prediction_distance_px)) throw Error(`Invalid second observation in branch ${index + 1}.`);
+    });
+  });
+  $('timing').textContent = `Tracker status: ${review.tracker_status} · native source timing · seed: frame ${review.frames[0].frame_idx}, PTS ${review.frames[0].source_pts_s.toFixed(6)} s · first hypotheses: frame ${review.frames[1].frame_idx}, PTS ${review.frames[1].source_pts_s.toFixed(6)} s · conditional observations: frame ${review.frames[2].frame_idx}, PTS ${review.frames[2].source_pts_s.toFixed(6)} s · decision delay ${review.lookahead_s.toFixed(6)} s`;
+  const headings = ['Seed source frame', 'First hypotheses', 'Second conditional observations'];
+  review.frames.forEach((frame, index) => {
+    const card = document.createElement('article');
+    const heading = document.createElement('h2');
+    heading.textContent = headings[index];
+    const readout = document.createElement('p');
+    readout.className = 'readout';
+    readout.textContent = `Source frame ${frame.frame_idx} · session ${frame.t.toFixed(6)} s · PTS ${frame.source_pts_s.toFixed(6)} s · ${review.width} × ${review.height} native pixels`;
+    const viewport = document.createElement('div'); viewport.className = 'viewport';
+    const stage = document.createElement('div'); stage.className = 'stage';
+    stage.style.setProperty('--native-width', `${review.width}px`);
+    const image = document.createElement('img');
+    image.alt = `${headings[index]}, original source frame ${frame.frame_idx}`;
+    image.onload = () => {
+      loaded[index] = image.naturalWidth === review.width && image.naturalHeight === review.height;
+      failed[index] = !loaded[index]; comparisonState();
+    };
+    image.onerror = () => {loaded[index] = false; failed[index] = true; comparisonState();};
+    stage.append(image); viewport.append(stage); card.append(heading, readout, viewport); $('frames').append(card);
+    images.push(image); stages.push(stage); image.src = frame.image;
+  });
+  review.branches.forEach((branch, index) => {
+    const button = document.createElement('button');
+    button.type = 'button'; button.disabled = true; button.setAttribute('aria-pressed', 'false');
+    const [left, top, right, bottom] = branch.first.box_px;
+    button.textContent = `First branch ${branch.ordinary_rank}${branch.ordinary_selected ? ' · ordinary tracker selected' : ''}\nBox [${branch.first.box_px.join(', ')}] · ${right - left} × ${bottom - top} px · next status: ${branch.next_status}`;
+    button.setAttribute('aria-label', `Compare first branch ${branch.ordinary_rank} with second-frame observations; next status ${branch.next_status}`);
+    button.onclick = () => selectBranch(index);
+    branchButtons.push(button); $('branches').append(button);
+  });
+  $('overlays').onchange = renderComparison;
+  $('native').onchange = () => {$('frames').className = $('native').checked ? 'frames native' : 'frames';};
+  comparisonState();
+}
+try { initialize(); } catch (error) {
+  selectedBranch = null;
+  $('status').textContent = `Cannot open this review: ${error.message} Plain source inspection remains available where images loaded.`;
+  $('comparison').textContent = 'Comparison is disabled because the review metadata is invalid.';
+  branchButtons.forEach(button => {button.disabled = true;});
+}
+</script>
+</body>
+</html>
