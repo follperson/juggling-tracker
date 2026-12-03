@@ -26,13 +26,19 @@ The counter issued the confirmation at 3.951 seconds. A separate bag fell past
 the hand and still counted as a catch, just as it did before the fix.
 
 The live linker regression reproduced the lost flight on the revision before
-the fix and passed on the current counter. On four other original recordings we ran
-the detector again and compared individual live confirmations. The two July
+the fix and passed on the current counter. We also ran the detector on four
+other original recordings and compared individual live confirmations. The two July
 640-pixel runs retained 9 and 17, the July 1,280-pixel run retained 26, and
 the December 640-pixel run retained 14. All 66 matched the previous release
 in full, including issue time. Replaying the pre-fix engine on the same
 detector inputs also found all 66 fitted trajectories. These comparisons
 check for newly introduced errors on recordings used in development.
+
+The long cascade matched **177/177 complete flights** with zero duplicates or
+unmatched catches. Its opening partial flight was excluded. At both 640 and
+1,280, the indoor counter matched **all five reviewed trajectories**, with zero
+extra eligible catches in that window. The five also matched the source
+reception times within 0.14 seconds. Wider indoor intervals still had misses.
 [Original fragment fix](https://github.com/follperson/juggling-tracker/pull/63)
 
 ## December 3 reviewing a ball that the tracker lost in foliage
@@ -44,7 +50,11 @@ put that candidate first, 1.03 pixels from the independent visual mark.
 The gallery lets a reviewer compare both candidates on the original frame
 and select a box for the next track. Selecting the ball corrected that frame.
 On the following frame the restarted tracker found two plausible regions and
-stopped. The other five usable starting pairs
+stopped. The reviewer selected the ball a second time. From that second box,
+the tracker followed it through all three remaining marked frames, within
+2.4 native pixels each. Those three matches exclude both reviewer selections.
+
+The other five usable starting pairs
 kept their original first choice. Three further windows on a fourth recording
 had too much occlusion to place the earlier box.
 
