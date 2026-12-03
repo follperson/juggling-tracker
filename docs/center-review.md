@@ -1178,3 +1178,37 @@ fraction. A reviewed **absent** frame counts every selected pixel as false
 for that ball. Use **uncertain** when occlusion or blur prevents a decision.
 These partial labels support marked-pixel agreement. Full-object precision
 and intersection over union require exhaustive masks.
+
+## Check where ball and hand features move
+
+In a source gallery, mark the same focal ball and the same part of the hand or
+wrist on two consecutive frames. Draw the second review from the source image
+before looking at suggested tracks. Use **Absent** if the focal ball has
+verifiably left the camera view. Another ball or the hand can remain visible.
+
+```bash
+juggletrack prop-flow-eval contact-gallery/manifest.json frame-59-review.json \
+  frame-60-review.json --video practice.mp4 --out flow.html
+```
+
+The HTML contains both original frames. Toggle the ball or hand features and
+switch to native pixel scale to inspect their destinations. Use a JSON output
+filename for individual feature coordinates, statuses, presentation times and
+counts. The same `--video` option is available on `prop-mask-eval`. It checks
+the original video hash and timestamps, then decodes from frame zero to
+verify the exact reviewed pixels. A review and a gallery can agree with one
+another while both assign an image to the wrong frame on variable-rate video.
+Omitting the video confines validation to the gallery and the bound artifacts.
+
+The evaluator samples up to 64 texture features per marked class on the first
+frame. It tracks each feature forward and back. A point must stay in view and
+return within 1.5 native pixels of its start. The stationary comparison leaves
+the same starting points in place. Both are scored against the second review.
+An endpoint on unmarked pixels has unknown agreement. Every accepted target
+endpoint after a reviewed disappearance counts as a false continuation.
+
+Relative movement is the difference between the two median displacement
+vectors for points that land on their original class. It is reported only
+when at least three features per class meet that condition. These counts
+describe the sampled features and depend on the extent of the reviewed
+regions. A dropped track alone says nothing about whether the ball was caught.

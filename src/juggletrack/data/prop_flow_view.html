@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,"><title>Feature flow · $focal</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101419; color: #ecf1f6 }
+  body { margin: 0 } main { max-width: 1400px; margin: auto; padding: 1rem }
+  h1 { font-size: 1.6rem; margin: 0 } p { line-height: 1.5 }
+  .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem }
+  figure { margin: 0; overflow: auto; background: #080b10; border-radius: .4rem }
+  figcaption { padding: .5rem .75rem; color: #d7e0e9 }
+  svg { display: block; width: 100%; height: auto; max-height: 70vh }
+  .native svg { width: ${width}px; height: ${height}px; max-height: none }
+  .mark.is-hidden { display: none }
+  .controls { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1rem }
+  button { cursor: pointer; color: inherit; background: #1b232c; border: 1px solid #748494; border-radius: .3rem; padding: .5rem .75rem; font: inherit }
+  button[aria-pressed="true"] { background: #3a4a5b }
+  table { border-collapse: collapse; font-variant-numeric: tabular-nums }
+  th, td { text-align: right; padding: .45rem .7rem; border-bottom: 1px solid #687684 }
+  th:first-child { text-align: left }
+  .legend { color: #cfdae4 } .dot { display: inline-block; width: .65rem; height: .65rem; border-radius: 50% }
+  @media(max-width: 700px) { .pair { grid-template-columns: 1fr } th, td { padding: .3rem; font-size: .9rem } }
+</style></head><body><main>
+<h1>Ball and hand motion</h1>
+<p>$focal · $start_pts to $end_pts seconds · $scope</p>
+<div class="controls">
+<button type="button" data-toggle="target" aria-pressed="true">Target features</button>
+<button type="button" data-toggle="hand" aria-pressed="true">Hand features</button>
+<button type="button" data-native aria-pressed="false">Native pixel scale</button>
+</div>
+<div class="pair">
+<figure><figcaption>Source · frame $first</figcaption>$source_image</figure>
+<figure><figcaption>Destination · frame $last</figcaption>$destination_image</figure>
+</div>
+<p class="legend">On the source, circles mark accepted features and red crosses mark rejected ones.
+On the destination, lines connect starting positions to accepted endpoints. Endpoint colors identify
+<span class="dot" style="background:#f4c542"></span> target,
+<span class="dot" style="background:#4ec5ff"></span> hand,
+<span class="dot" style="background:#a8b0bb"></span> background,
+<span class="dot" style="background:#d58aff"></span> other prop and
+<span class="dot" style="background:white"></span> unmarked pixels.
+A dashed red ring marks a target continuation after reviewed disappearance.</p>
+<table><thead><tr><th>Starting region</th><th>Features sampled</th><th>Tracks accepted</th>
+<th>Same label after flow</th><th>Same label if stationary</th></tr></thead><tbody>$scores</tbody></table>
+<p>$support</p>
+</main><script>
+for (const button of document.querySelectorAll('[data-toggle]')) {
+  button.addEventListener('click', () => {
+    const visible = button.getAttribute('aria-pressed') !== 'true';
+    button.setAttribute('aria-pressed', String(visible));
+    for (const marker of document.querySelectorAll('.mark.' + button.dataset.toggle)) {
+      marker.classList.toggle('is-hidden', !visible);
+    }
+  });
+}
+document.querySelector('[data-native]').addEventListener('click', event => {
+  const native = document.querySelector('.pair').classList.toggle('native');
+  event.currentTarget.setAttribute('aria-pressed', String(native));
+});
+</script></body></html>
