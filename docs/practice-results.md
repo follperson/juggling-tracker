@@ -16,6 +16,48 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 3 separating the bag from the wrist
+
+We reran the outdoor phone video at 640 on the parent of the fragment fix and
+on current main. The old linker combined the airborne observations with a
+near-stationary fragment and lost the flight. The fix preserved the eight
+original fitted trajectories and recovered just the bag visibly caught between
+2.454 and 2.496 seconds. Its fitted trajectory passes within 8 native pixels of
+all 11 marked airborne positions. A separate bag that fell past the hand had
+already been counted on the old version. The other seven outcomes did not
+receive a new visual review. [Original counter fix](https://github.com/follperson/juggling-tracker/pull/63)
+
+We then marked visible bag, hand and background pixels on **six frames from two
+recordings**. This lets us measure when a track lands near the bag but includes
+the wrist. One experimental GrabCut tracker used a source box and an estimated
+starting velocity per ball, then froze its appearance model. The ordinary
+track's selected regions were reconstructed from its saved component areas and
+centers. The source marks were model-assisted, drawn before scoring, with prior
+center marks already known. The counts below cover marked interiors only.
+
+| Source frame | Bag pixels covered, ordinary → experimental | Hand pixels included, ordinary → experimental |
+| --- | ---: | ---: |
+| Outdoor catch, first held frame | 0 → 1,110 of 1,154 | 0 → 252 of 725 |
+| Outdoor catch, three frames later | 0 → 0 of 836 | 0 → 0 of 200 |
+| Outdoor escape, first marked falling frame | 0 → 0 of 2,597 | 0 → 0 of 173 |
+| November held ball, first mark | 5,701 → 6,231 of 6,231 | 222 → 1,123 of 1,123 |
+| November held ball, two frames later | 4,228 → 4,710 of 4,710 | 46 → 313 of 1,452 |
+| November falling ball, first mark | 2,929 → 2,962 of 3,004 | No hand pixels marked |
+
+The experimental tracker followed the caught outdoor bag within 20 pixels on
+three of four held frames. Ordinary tracking missed all four. But the new
+method missed both outdoor falling positions and three of the six November
+falling positions. Removing the target from a synthetic scene left the tracker
+following 836 wrist pixels. We shipped the labeling and comparison tools.
+This candidate did not qualify for automatic catch decisions or drop warnings.
+[Label and compare prop masks](center-review.md#label-visible-prop-and-hand-pixels)
+
+The cascade replay matched **177/177 complete flights**, with zero duplicates
+and zero unmatched catches. Fresh detector runs on the original-speed indoor phone
+matched **5/5** at both sizes, with zero extra eligible catches in the reviewed
+window. Rerunning the detector on four other phone configurations preserved
+**66/66 individual confirmations** with identical issue times. The indoor and outdoor source reviews cover selected intervals.
+
 ## December 3 following the ball through a receiving hand
 
 The outdoor counter's recovered catch and its known false catch give us two

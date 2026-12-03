@@ -1132,3 +1132,49 @@ context and have null availability and delay. A short clip may consist entirely
 of abstentions. These edge rows have empty candidates. Processing retains only a
 bounded window of reduced grayscale frames, and the JSON contains geometry and
 measurements without image arrays or duplicate detector streams.
+
+## Label visible prop and hand pixels
+
+Use this review when a component follows a plausible center but may also
+include a hand, a different ball or the background. Export frames from the
+original video and open the source gallery locally.
+
+```bash
+juggletrack source-review practice.mp4 --frames 59 63 --out contact-gallery
+```
+
+Follow the pixel-labeling link in the gallery. Select the frame, give the
+ball a focal ID, choose the review method and mark its visibility. Use native
+pixels for close work. Click around each region whose label you can resolve
+and finish its polygon. Multiple regions can share a label. Leave motion blur
+and ambiguous edges unmarked. Different labels must have disjoint pixels,
+including their edges. Save a review JSON for each frame before closing the
+page. The file identifies the original video, native PNG bytes, decoded frame
+index and original presentation timestamp.
+
+Freeze the reviews independently of the masks to be compared. For each method,
+export the selected component as a native-size, single-channel 8-bit PNG.
+Use 255 for selected pixels, 0 everywhere else, and an all-zero image when
+the method emitted no component. At prediction time, bind the producer's
+mask to the frame and focal ID it used. Record any initialization or manual
+correction in `--inputs`. The producer supplies that correspondence.
+
+```bash
+juggletrack bind-prop-mask contact-gallery/manifest.json ordinary.png \
+  --frame 60 --focal-id bag-A --method ordinary --inputs 'box on frame 59' \
+  --out ordinary-60.json
+juggletrack bind-prop-mask contact-gallery/manifest.json candidate.png \
+  --frame 60 --focal-id bag-A --method candidate --inputs 'box and starting velocity' \
+  --out candidate-60.json
+juggletrack prop-mask-eval contact-gallery/manifest.json prop-pixels-frame-60.json \
+  ordinary-60.json --compare candidate-60.json --out comparison-60.json
+```
+
+Read `marked_px` for the size of each labeled region and `covered_px` for
+its intersection with a prediction. Higher target coverage and lower hand,
+background or other-prop coverage are desirable. `unmarked_predicted_px`
+retains the portion with no assigned label. A zero denominator yields a null
+fraction. A reviewed **absent** frame counts every selected pixel as false
+for that ball. Use **uncertain** when occlusion or blur prevents a decision.
+These partial labels support marked-pixel agreement. Full-object precision
+and intersection over union require exhaustive masks.
