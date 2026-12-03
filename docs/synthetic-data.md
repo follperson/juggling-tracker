@@ -74,6 +74,42 @@ uv run juggletrack train /tmp/juggle-sim/dataset/data.yaml \
 
 Use fixed seeds and library versions to reproduce the same labeled frames. Generated masks, footage and weights belong outside Git. A training smoke test establishes that the model loader accepts the data. Measure localization, false detections and timed catches on real recordings to evaluate whether the data improves a detector. [Research plan](research-plan.md#synthetic-data-for-detector-research)
 
+## Follow a ball at the image boundary
+
+Generate two 30-frame lossless clips with the same starting pixels. A ball
+approaches the selected edge and remains partly visible on frame 5. In
+`reversal` it turns back while still visible. In `reentry` it leaves the
+image on frames 6–10 and reappears on frame 11. A second ball of the same
+color stays near the edge. On the way back, the focal ball passes behind a
+screen inside the image.
+
+```sh
+juggletrack synthetic-edge-pair --edge top --seed 0 --out edge-pair
+juggletrack inspect-seed-track edge-pair/reentry/scene.avi \
+  --seed-region edge-pair/reentry/seed.json --out reentry-track.json
+juggletrack synthetic-edge-eval edge-pair/reentry reentry-track.json --out reentry-score.json
+```
+
+Repeat the last two commands with the `reversal` directory and new output
+filenames to compare outcomes. Choose `left`, `right`, `top` or `bottom`
+to change the approach. The background varies by seed. Keep both members
+of a pair together when splitting data because they share a background
+and six identical initial frames.
+
+Each scene contains a seed rectangle bound to the video, a `truth.json`
+row per frame with the source timestamp, and a lossless 16-bit instance
+mask. ID 1 is the focal ball, ID 2 the other ball and ID 0 the remaining
+pixels. A clipped ball can still have visible pixels when its projected
+center lies outside the image. Its visible centroid is null during a
+complete exit or occlusion. The generator checks every decoded frame and
+container timestamp against the rendered input.
+
+The score records which visible instance occupies the pixel nearest each
+reported center. The breakdown by visibility and the first visible
+re-entry distinguish a tracker that follows a reversal from one that stops
+and misses the returning ball. The seed is excluded. Set `--max-frames` on
+`inspect-seed-track` to score a shorter interval.
+
 ### A control for advance warnings
 
 Generate a cascade and a drop with the same seed and settings in separate directories. A missed reception follows the same ballistic trajectory as a successful one up to hand contact. In three such pairs (seeds 17–19, 160×120, 30 fps, 195 frames), all 328 frame pairs before the missed catch were byte-identical. The first image differences occurred after the missed catch and before floor impact. A warning system can use these examples to test for accidental access to future frames. Evidence for a *pre-catch* warning needs a real cue before reception, such as a ball outside the juggler's reach, and real successful catches under comparable conditions.

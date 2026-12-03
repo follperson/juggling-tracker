@@ -1980,6 +1980,44 @@ def focal_proposal_eval(
 
 
 @app.command()
+def synthetic_edge_pair(
+    out: Path = typer.Option(..., help="New directory for two lossless clips and their instance masks"),
+    edge: str = typer.Option("left", help="Image boundary: left, right, top or bottom"),
+    seed: int = typer.Option(0, min=0, help="Shared background seed"),
+) -> None:
+    """Generate matched recordings of a ball reversing at an edge or leaving and re-entering."""
+    from juggletrack.data.edge_pair import generate_edge_pair
+
+    try:
+        report = generate_edge_pair(out, edge=edge, seed=seed)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Saved two clips with {report['shared_prefix_frames']} identical initial frames to {out}")
+
+
+@app.command()
+def synthetic_edge_eval(
+    scene: Path = typer.Argument(..., exists=True, file_okay=False, help="reversal or reentry scene directory"),
+    inspection: Path = typer.Argument(..., exists=True, dir_okay=False, help="inspect-seed-track JSON"),
+    out: Path = typer.Option(..., help="New JSON file for the per-frame identity scores"),
+) -> None:
+    """Score where a tracker's centers landed before, during and after a scripted exit."""
+    from juggletrack.detect.seed_track import write_inspection
+    from juggletrack.eval.synthetic_edges import score_edge_inspection
+
+    try:
+        report = score_edge_inspection(scene, inspection)
+        write_inspection(out, report)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    totals = report["totals"]
+    visible = totals["target"] + totals["visible_target_missed"]
+    typer.echo(f"{totals['target']}/{visible} visible positions on target, "
+               f"{totals['distractor']} centers on the other prop, "
+               f"{totals['background']} on background -> {out}")
+
+
+@app.command()
 def synthetic_catch_eval(
     manifest: Path = typer.Argument(..., exists=True, dir_okay=False, help="Single synthetic scene manifest"),
     analysis: Path = typer.Argument(..., exists=True, dir_okay=False),
