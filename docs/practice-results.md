@@ -16,6 +16,62 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 3 tracking a ball at the image edge
+
+On a November phone video, an experimental appearance tracker selected
+**36,684 pixels on the first frame after the ball left view**. Its mask
+had already spread beyond the ball. The tracker began with an outward
+speed estimate of 60 pixels per frame. Its next two masks moved only
+11 and 4 pixels sideways as the ball continued out of shot. A rule that stopped the track when its previous
+mask was projected fully outside the image never triggered. Across 73
+successor frames its output was identical to the appearance tracker.
+On another July recording both versions followed 11/11 visible positions,
+including eight frames where the bag clipped the top edge and turned back.
+The July control came from the same outing as the earlier outdoor clips.
+Source pixels and native timestamps were checked by decoding from frame zero.
+
+Two new commands generate and score matched recordings of a reversal and
+an exit followed by re-entry. In each pair the first **six frames are
+identical**. A second prop of the same color stays visible in both clips,
+and a screen later hides the focal ball inside the image. Each visible
+pixel carries its scripted identity. We tested the released seed tracker
+on eight pairs across four borders and two background seeds.
+
+| Seed tracker on generated clips | Positions correct / visible | Out of view, any center | Fully occluded, any center |
+| --- | ---: | ---: | ---: |
+| Reversal, eight clips | 18 / 216 | No exit | 0 / 16 |
+| Exit and re-entry, eight clips | 18 / 176 | 0 / 40 | 0 / 16 |
+
+The seed frame is excluded. All **56 clipped positions** and all **136
+visible positions after re-entry** went untracked. The 36 reported centers
+landed on the focal prop. A trial allowing a clipped color component added
+one correct position on each of eight scripted clips but changed none of
+the eight original-phone cases with their preselected seeds. On the
+previously examined July reversal, refining an earlier seed rectangle
+allowed that same rule to follow three extra source-confirmed positions,
+two of them clipped. The first rectangle at that earlier frame followed
+the ceiling. The refined track still stopped before the bag reversed.
+This result depends on the starting rectangle and came from a recording
+already used to investigate the rule. On a further November phone clip
+with six frames of visible approach before clipping, both trackers stopped
+on the first successor, before reaching the edge.
+
+A matched disappearance test exposed the cost of accepting the clipped
+component. After three correct positions, the target was removed. With a
+blank border both trackers stopped. When another prop of the same color
+occupied the predicted position, the trial reported its center as the
+original ball. The standard tracker abstained. The public benchmark
+includes that replacement and its blank control. The tracking rule
+remains experimental.
+[Generate both clips and score a track](synthetic-data.md#follow-a-ball-at-the-image-boundary)
+
+Fresh 640-pixel outdoor inference retained all eight pre-fix trajectories
+and the previously recovered reception. A separate known false confirmation
+remained. The long cascade matched 177/177 complete flights with zero
+duplicates or unmatched reports. Both indoor sizes matched 5/5 with zero
+extras in the reviewed interval. Replaying saved detections for four other
+phone configurations preserved all 66 confirmation objects and issue times.
+
 ## December 3 verifying movement against original phone frames
 
 An imported July review assigned eleven images to source indices **11 frames
