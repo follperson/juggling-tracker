@@ -16,6 +16,65 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## December 3 previewing a ball merged with the background
+
+The November clip that stopped before reaching the image edge failed because
+the ball joined the background under the tracker's actual color mask. All
+3,096 conservatively labeled ball pixels passed color filtering and the
+3 × 3 opening. They belonged to a 139,885-pixel component that touched the
+search boundary and exceeded the maximum area and side length. Comparing the
+ball label's area with the minimum gate had missed this cause.
+
+Separating the fixed seed color from its sampled surroundings produced a
+5,422-pixel component on the ball. A broad trial used that separation on every
+frame. It gained positions but lost two previously supported positions on
+another clip, so that replacement was rejected. A narrower rule tries the
+split only when the ordinary first successor has no usable component. It
+requires one eligible separated region whose center belongs to an oversized
+original component.
+
+The public `--preview-merged-seed` option leaves the primary track and its
+terminal stop unchanged. A separate, initially hidden overlay shows the
+unconfirmed path. On the first November clip it proposed five supported
+positions before stopping at the first clipped frame. On another November
+clip it proposed one supported position, then stopped before the ball left
+view. Native source pixels and original timestamps were checked. There were
+**six supported provisional positions and zero clipped positions gained**.
+Neither clip establishes an automatic catch or drop.
+
+The narrower tracking trial preserved every one of 89 prior observations
+across 36 original and synthetic windows, including their centers, times and
+source-pixel hashes. It retained the known ceiling switch and other suspect
+positions. The ordinary December flight stayed at eight supported
+successors. Two prospectively selected windows on one additional original
+phone video added no positions. One retained five supported positions and
+one uncertain hand-overlap position. The other kept its initial ambiguous
+stop. This is limited transfer evidence, with no new qualifying merged
+first-step case.
+
+The standard disappearance pairs at all four borders and the 16
+reversal/re-entry scenes across two background seeds were unchanged. A
+separate first-step adversary exposed the identity limit: after removing the
+original prop, a source-identical replacement produced three false proposed
+positions. The matched blank scene produced none. In a second pair, the
+original was removed after two supported positions. The preview stopped at
+removal and stayed stopped when the prop reappeared. Substituting an identical
+prop instead produced three wrong-identity positions. The gallery exposes
+these paths for review. Only primary observations feed the automatic counter.
+[Use the optional source overlay](center-review.md#inspect-an-unconfirmed-path-after-a-merged-first-step)
+
+Fresh 640-pixel inference with the release package preserved all eight
+pre-fix outdoor trajectories and the one recovered reception. The original
+failure reproduced on the old counter. It joined a ten-point flight to a
+nearly stationary fragment, then discarded the merged fit at the gravity
+check. The recovered fit follows the ball through all eleven marked positions.
+The separate known false catch remained. The long cascade matched 177/177
+complete flights with zero duplicates or unmatched catches, excluding its
+opening partial. The indoor window matched 5/5 at both 640 and 1,280, with
+zero extras. Four other phone replays preserved all 66 confirmation objects,
+including their issue times.
+[Outdoor source review and trajectory comparison](#december-3-outdoor-fragment-recovery-on-the-original-phones)
+
 ## December 3 tracking a ball at the image edge
 
 On a November phone video, an experimental appearance tracker selected

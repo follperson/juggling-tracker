@@ -11,13 +11,14 @@ figure{margin:0}main img{width:100%;height:auto}figcaption{padding:8px 0}
 #marker,#palmMarker{position:absolute;width:18px;height:18px;border:2px solid #ffdf00;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 2px 1px #000}
 #ghost{position:absolute;width:24px;height:24px;border:2px dashed #b8a5ff;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 2px 1px #000}
 #seedMarker{position:absolute;width:20px;height:20px;border:2px solid #ff735c;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 2px 1px #000}
+#mergedMarker{position:absolute;width:26px;height:26px;border:3px dashed #42d9ff;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 2px 1px #000}
 #regionBox{position:absolute;box-sizing:border-box;border:2px solid #fff;outline:1px solid #111;pointer-events:none;background:#ffffff18}
 #searchBox,#rejectedBox,#foregroundBox{position:absolute;box-sizing:border-box;pointer-events:none}
 #searchBox{border:2px dotted white;outline:1px solid #333}
 #rejectedBox{border:2px dashed #ffbb49;outline:1px solid #402800}
 #stage.region-select #source{touch-action:none;user-select:none}
 #foregroundBox{border:3px solid #42d9ff;outline:1px solid #082b34}
-#stage.region-select :is(#marker,#palmMarker,#ghost,#seedMarker,#searchBox,#rejectedBox,#foregroundBox){visibility:hidden}
+#stage.region-select :is(#marker,#palmMarker,#ghost,#seedMarker,#mergedMarker,#searchBox,#rejectedBox,#foregroundBox){visibility:hidden}
 #palmMarker{border-color:#42d9ff;border-radius:0}
 #guideStatus{position:sticky;top:0;z-index:2;background:#181818;padding:6px 0}
 #comparison{display:grid;grid-template-columns:minmax(0,1fr);gap:20px}
@@ -49,6 +50,7 @@ Marks describe observations, not a confirmed catch or drop. Other balls are not 
 <label>Place on image <select id="target"><option value="ball">Ball center</option><option value="palm">Receiving palm center</option></select></label>
 <p id="guideStatus" role="status">Guide off.</p>
 <p id="seed-control" hidden><label><input id="showSeed" type="checkbox"> Show optional model track overlay</label> <span id="seedStatus" role="status">Overlay off.</span></p>
+<p id="merged-control" hidden><label><input id="showMerged" type="checkbox"> Show unconfirmed foreground positions</label> <span id="mergedStatus" role="status">Provisional overlay off. The primary tracker remains stopped.</span></p>
 <div id="rejectionPanel" hidden><label><span id="modelRegionLabel">Rejected color region</span> <select id="rejectionChoice"></select></label>
 <span id="rejectionReason" role="status"></span></div>
 <p id="foregroundStatus" role="status" hidden></p>
@@ -71,7 +73,7 @@ Marks describe observations, not a confirmed catch or drop. Other balls are not 
 <div id="comparison">
 <section aria-label="Selected frame for marking"><h3>Selected frame · editable</h3>
 <p id="position" aria-live="polite"></p>
-<div id="viewport"><div id="stage"><img id="source" alt="Selected source frame"><span id="searchBox" hidden></span><span id="rejectedBox" hidden></span><span id="foregroundBox" hidden></span><span id="regionBox" hidden></span><span id="marker" hidden></span><span id="palmMarker" hidden></span><span id="ghost" hidden aria-label="Interpolated trace guide"></span><span id="seedMarker" hidden aria-label="Model track center"></span></div></div></section>
+<div id="viewport"><div id="stage"><img id="source" alt="Selected source frame"><span id="searchBox" hidden></span><span id="rejectedBox" hidden></span><span id="foregroundBox" hidden></span><span id="regionBox" hidden></span><span id="marker" hidden></span><span id="palmMarker" hidden></span><span id="ghost" hidden aria-label="Interpolated trace guide"></span><span id="seedMarker" hidden aria-label="Model track center"></span><span id="mergedMarker" hidden aria-label="Unconfirmed foreground position, not a tracker observation"></span></div></div></section>
 <section id="reference" aria-label="Pinned source reference" hidden>
 <h3>Pinned source · read only</h3><p id="referencePosition" aria-live="polite"></p>
 <div id="referenceViewport"><img id="referenceImage" alt=""></div>
@@ -122,6 +124,7 @@ Scripted clicks must use Synthetic; model-assisted review must use Model assiste
 const manifest = JSON.parse(document.getElementById('manifest').textContent);
 const seedOverlay = JSON.parse(document.getElementById('seedOverlay').textContent);
 if (seedOverlay) document.getElementById('seed-control').hidden = false;
+if (seedOverlay?.merged_seed_preview) document.getElementById('merged-control').hidden = false;
 const $ = id => document.getElementById(id);
 $('stage').style.setProperty('--fit-width', `${70*manifest.width/manifest.height}vh`);
 $('referenceImage').style.setProperty('--fit-width', `${70*manifest.width/manifest.height}vh`);
@@ -135,6 +138,7 @@ let pinned = null;
 let current = manifest.frames.findIndex(f => f.frame_idx === manifest.nearest_frame_idx);
 let dirty = false;
 let seedShown = false, seedSeen = false, seedEvidence = null;
+let mergedShown = false;
 let anchorIndices = [], guide = null, guideSeen = false;
 // Region selection is independent of ball/palm marks and optional model evidence.
 let regionMode = false, regionStart = null, regionBox = null, regionPointer = null, ignoreRegionClick = false;
@@ -409,6 +413,57 @@ function addEvidence(review) {
   if (seedSeen && seedEvidence) review.model_evidence = seedEvidence;
   return review;
 }
+function setMergedShown(shown) {
+  mergedShown = shown;
+  if (shown) { seedSeen = true; seedEvidence = seedOverlay; }
+  return assistedMethod($('method').value);
+}
+function renderMergedPreview(frame) {
+  const preview = seedOverlay?.merged_seed_preview;
+  const row = preview?.frames.find(item => item.frame_idx === frame.frame_idx);
+  const shown = mergedShown && !regionMode;
+  $('mergedMarker').hidden = !shown || !row || row.status !== 'proposed';
+  if (!shown) {
+    $('mergedStatus').textContent = 'Provisional overlay off. The primary tracker remains stopped.';
+  } else if (!row) {
+    $('mergedStatus').textContent = `No unconfirmed foreground position on source frame ${frame.frame_idx}. The primary tracker remains stopped.`;
+  } else if (row.status === 'stopped') {
+    $('mergedStatus').textContent = `Provisional path stopped on source frame ${frame.frame_idx} · source ${frame.source_pts_s.toFixed(6)}s · ${row.stop_reason.replaceAll('_',' ')}. No position proposed. The primary tracker remains stopped.`;
+  } else {
+    $('mergedMarker').style.left = `${100*row.center_px[0]/manifest.width}%`;
+    $('mergedMarker').style.top = `${100*row.center_px[1]/manifest.height}%`;
+    $('mergedStatus').textContent = `Unconfirmed foreground position · source frame ${frame.frame_idx} · source ${frame.source_pts_s.toFixed(6)}s. Cyan dashed mark; not a tracker observation. Original merged region: ${preview.parent.area_px.toLocaleString()} px². The primary tracker remains stopped.`;
+  }
+}
+function validateMergedEvidence(preview, byFrame) {
+  const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).sort().join(',') === keys.sort().join(',');
+  const parent = preview?.parent, box = parent?.box_px;
+  if (!exactKeys(preview,['kind','parent','frames']) || preview.kind !== 'unconfirmed_foreground_track' ||
+      !exactKeys(parent,['box_px','area_px']) || !Array.isArray(box) || box.length !== 4 ||
+      !box.every(Number.isInteger) || !(0 <= box[0] && box[0] < box[2] && box[2] <= manifest.width &&
+      0 <= box[1] && box[1] < box[3] && box[3] <= manifest.height) || !Number.isInteger(parent.area_px) ||
+      !(0 < parent.area_px && parent.area_px <= (box[2]-box[0])*(box[3]-box[1])) ||
+      !Array.isArray(preview.frames)) throw Error('Invalid unconfirmed foreground evidence.');
+  let previous = null;
+  const reasons = ['abstained_no_pixel_component','abstained_ambiguous_components','abstained_clock_gap'];
+  for (const [index,row] of preview.frames.entries()) {
+    const stopped = row?.status === 'stopped', source = byFrame.get(row?.frame_idx);
+    const keys = ['frame_idx','t','status',stopped ? 'stop_reason' : 'center_px'];
+    if (row?.frame_rgb_sha256 !== undefined) keys.push('frame_rgb_sha256');
+    if (!exactKeys(row,keys) || !source || !['proposed','stopped'].includes(row.status) ||
+        !Number.isInteger(row.frame_idx) || !Number.isFinite(row.t) || row.t !== source.t ||
+        (previous && (row.frame_idx <= previous.frame_idx || row.t <= previous.t)) ||
+        (stopped && (index !== preview.frames.length-1 || !reasons.includes(row.stop_reason))) ||
+        (row.frame_rgb_sha256 === undefined ? !(stopped && row.stop_reason === 'abstained_clock_gap') :
+          !/^[0-9a-f]{64}$/.test(row.frame_rgb_sha256)) ||
+        (!stopped && (!Array.isArray(row.center_px) || row.center_px.length !== 2 ||
+          !row.center_px.every(Number.isFinite) || !(0 <= row.center_px[0] && row.center_px[0] < manifest.width &&
+          0 <= row.center_px[1] && row.center_px[1] < manifest.height))))
+      throw Error('Invalid unconfirmed foreground row.');
+    previous = row;
+  }
+}
 function restoreEvidence(review, evidence) {
   if (evidence) { seedEvidence = evidence; seedSeen = true; }
   return assistedMethod(review.review_method);
@@ -456,6 +511,7 @@ function validateModelEvidence(evidence) {
   });
   const canonical = value => Array.isArray(value) ? value.map(canonical) :
     (value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k,canonical(value[k])])) : value);
+  if (evidence.merged_seed_preview !== undefined) validateMergedEvidence(evidence.merged_seed_preview, byFrame);
   if (seedOverlay && JSON.stringify(canonical(evidence)) !== JSON.stringify(canonical(seedOverlay)))
     throw Error('Model evidence differs from the supplied overlay.');
   return {...evidence,frames};
@@ -540,6 +596,7 @@ function render() {
     }
   } else if (seedShown) $('seedStatus').textContent = 'No tracker row for this frame.';
   $('center').textContent = mark.center ? `${mark.state === null ? 'Pending center — choose a state:' : 'Center:'} (${(mark.center.x*manifest.width).toFixed(1)}, ${(mark.center.y*manifest.height).toFixed(1)}) source px` : 'No center';
+  renderMergedPreview(f);
   updateConfirmTrackCenter();
   const done = marks.filter(m => m.state && !incomplete(m)).length;
   $('progress').textContent = `${done}/${marks.length} reviewed · ${marks.filter(m=>!m.state && m.center === null).length} unreviewed · ${marks.filter(incomplete).length} incomplete`;
@@ -652,6 +709,11 @@ if (seedOverlay) $('showSeed').onchange = () => {
   $('method').value = method;
   dirty = seedShown || dirty;
   $('seedStatus').textContent = seedShown ? 'Model overlay shown; exported review will record model assistance.' : 'Overlay off.';
+  render();
+};
+if (seedOverlay?.merged_seed_preview) $('showMerged').onchange = () => {
+  $('method').value = setMergedShown($('showMerged').checked);
+  dirty = mergedShown || dirty;
   render();
 };
 $('export').onclick = () => {
