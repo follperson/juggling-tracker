@@ -12,8 +12,8 @@ from juggletrack.eval.foreground_cohort import _seed_key
 from juggletrack.eval.foreground_reviews import _read
 
 
-def _inspection(path, manifest, directory, rgb_cache):
-    payload, data = _read(path)
+def _inspection(path, manifest, directory, rgb_cache, *, snapshot=None):
+    payload, data = _read(path) if snapshot is None else snapshot
     rows = data.get("frames")
     limit = data.get("max_frames")
     if (
@@ -63,18 +63,24 @@ def _inspection(path, manifest, directory, rgb_cache):
     return meta, {row["frame_idx"]: row for row in rows}
 
 
+def _score_inputs(manifest, labels):
+    gallery, review, hashes = _checked_review(manifest, labels)
+    directory = manifest.parent.resolve()
+    for frame in gallery.frames:
+        if Path(frame.image).name != frame.image or (directory / frame.image).resolve().parent != directory:
+            raise ValueError("frame image must be a local gallery file")
+    return gallery, review, hashes
+
+
 def score_seed_inspections(
     manifest: Path, labels: Path, inspection: Path, *, radius_px: float, compare: Path | None = None
 ) -> dict:
     """Score one or two same-seed-frame reports on their common requested horizon."""
     if not math.isfinite(radius_px) or radius_px <= 0:
         raise ValueError("radius_px must be finite and positive")
-    gallery, review, hashes = _checked_review(manifest, labels)
-    directory = manifest.parent.resolve()
-    for f in gallery.frames:
-        if Path(f.image).name != f.image or (directory / f.image).resolve().parent != directory:
-            raise ValueError("frame image must be a local gallery file")
+    gallery, review, hashes = _score_inputs(manifest, labels)
     source = gallery.model_dump()
+    directory = manifest.parent.resolve()
     rgb_cache = {}
     tracks = {"primary": _inspection(inspection, source, directory, rgb_cache)}
     if compare is not None:

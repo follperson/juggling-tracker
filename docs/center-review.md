@@ -282,6 +282,44 @@ download to audit the choice. A confirmed candidate is a model-assisted
 starting box. Place independent reference centers on the original footage
 before using them to measure tracking accuracy.
 
+### Measure what a restarted track actually followed
+
+Keep the original gallery, a focal-ball review with independently placed
+centers, and the JSON from each inspection. Supply the initial inspection
+first, followed by the restarts in increasing order of their seed frame.
+
+```bash
+juggletrack seed-chain-eval gallery/manifest.json focal-ball.json \
+  initial-track.json restarted-track.json \
+  --motion-review first-step/review.json --radius-px 20 --out chain-score.json
+```
+
+For a candidate selected on the image, supply its motion gallery's
+`review.json`. Repeat `--motion-review` for additional selections. A
+source-drawn restart needs only its inspection report. If you compared the
+suggestions and chose none, add `--declined-review other-gallery/review.json`
+to record that attempt and its guide boxes. The scorer checks the source,
+native times, gallery pixels and the selected candidate's box and rank.
+A declined gallery must share an input region with the inspected sequence.
+`distinct_region_artifacts` counts each distinct region file digest once.
+Reusing the same box file in the next gallery adds no new input.
+
+The comparison covers the initial inspection's requested frame budget inside
+the source gallery. Use `--through-frame N` to end earlier. Each restart takes
+effect on its own frame. After an inspection stops, a visible mark stays
+missing until another track supplies an observation.
+
+* `totals` compares the initial track with the restarted track on identical
+  visible frames. Both totals exclude every supplied seed frame.
+* `all_visible_before_correction` also scores the ordinary tracker output
+  **before** each restart. A wrong position corrected by the reviewer still
+  counts as an error here. `before_correction_by_state` groups these counts
+  by airborne, held and falling marks.
+* Each frame records the old position displaced by a restart, whether it
+  contributed a guide, and any reason it was excluded. Observations during
+  occlusion or on unreviewed frames remain visible in the report. Copied
+  tracker centers are excluded from both accuracy calculations.
+
 ### Confirm a tracked center and compare starting boxes
 
 Open a source gallery with a seed track, show the overlay, and follow the same
