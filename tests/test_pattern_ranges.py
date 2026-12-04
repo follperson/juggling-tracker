@@ -69,7 +69,10 @@ def test_full_run_selection_matches_existing_abstention_and_missing_id_denominat
     full, = recognize_patterns(session, timeline=True, ball_count=True)
     local, = recognize_pattern_range(session, from_s=1, to_s=session.runs[0].end_t,
                                      timeline=True, ball_count=True).runs
-    assert local.evidence.model_dump() == full.model_dump()
+    fields = {'ball_count': {'reason'}}
+    assert local.evidence.model_dump(exclude=fields) == full.model_dump(exclude=fields)
+    assert local.evidence.ball_count.reason == 'No positive selected-range beat is available.'
+    assert full.ball_count.reason == 'No positive whole-run beat is available.'
     assert local.evidence.family == 'undetermined'
 
 
@@ -114,6 +117,7 @@ def test_contained_fitted_flight_with_recorded_support_past_selection_is_exclude
     assert local.evidence.family == 'undetermined'
     assert local.evidence.excluded_arc_ids == [0]
     assert local.evidence.ball_count.candidates is None
+    assert local.evidence.ball_count.reason == "No positive selected-range beat is available."
     assert session.model_dump_json() == before
     source, output = tmp_path / 'analysis.json', tmp_path / 'range.json'
     source.write_text(before)

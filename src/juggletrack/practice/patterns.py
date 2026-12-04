@@ -212,7 +212,7 @@ def recognize_pattern_range(session: SessionResult, *, from_s: float, to_s: floa
         local = run.model_copy(update=dict(start_t=left, end_t=right,
                                            arc_ids=assigned + unlocated))
         evidence = _decorate(_run_pattern(number, local, available, hand_y),
-                             local, timeline, ball_count)
+                             local, timeline, ball_count, beat_scope="selected-range")
         reports.append(PatternRangeRun(
             run_number=number, start_t=left, end_t=right,
             source_start_t=run.start_t, source_end_t=run.end_t,
@@ -233,12 +233,13 @@ def recognize_pattern_range(session: SessionResult, *, from_s: float, to_s: floa
     return PatternRangeReview(start_t=from_s, end_t=to_s, status=status, runs=reports, gaps=gaps)
 
 
-def _decorate(result: RunPattern, run: Run, timeline: bool, ball_count: bool) -> RunPattern:
+def _decorate(result: RunPattern, run: Run, timeline: bool, ball_count: bool, *,
+              beat_scope: str = "whole-run") -> RunPattern:
     if timeline:
         result = _timeline(result, run)
     if ball_count:
         model = RunPatternTimelineBallCount if timeline else RunPatternBallCount
-        result = model(**result.model_dump(), ball_count=_ball_count(result))
+        result = model(**result.model_dump(), ball_count=_ball_count(result, beat_scope))
     return result
 
 
@@ -305,8 +306,8 @@ def _window_review(number: int, run: Run, arcs: dict[int, Arc], hand_y: float,
                                windows=windows, unassigned_arc_ids=unassigned)
 
 
-def _ball_count(result: RunPattern) -> BallCountEvidence:
-    evidence = BallCountEvidence(reason="No positive whole-run beat is available.")
+def _ball_count(result: RunPattern, beat_scope: str) -> BallCountEvidence:
+    evidence = BallCountEvidence(reason=f"No positive {beat_scope} beat is available.")
     if result.beat_s is None or result.beat_s <= 0 or not result.flights:
         return evidence
     durations = np.array([f.landing_t - f.launch_t for f in result.flights])
