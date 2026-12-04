@@ -16,6 +16,24 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Synthetic fine-tuning on two real recordings
+
+A reviewer marked visible balls in six preselected frames from a home video
+and six from a portrait phone recording, before seeing predictions. The
+shipped detector located 5 of 11 known balls in the home video and 12 of 18
+on the phone. The real-only fine-tune located 0 and 8. The mixed real and
+synthetic fine-tune located 0 and 1. On the six fully reviewed phone frames,
+the three detectors also produced 36, 9 and 1 unmatched boxes respectively.
+Hidden and uncertain balls in the home recording prevented a comparable
+false-positive count there.
+
+Restoring the shipped detector's batch-normalization statistics to the mixed
+checkpoint recovered one additional phone ball. It still missed every known
+home-video ball. The shipped weights remain the baseline. Both recordings
+have been used in development. The next training comparison needs equal
+positive-example exposure across arms and replication on additional people.
+[Training comparison and contact results](synthetic-finetune-pilot-2026-11-26.md#transfer-on-two-real-recordings)
+
 ## Pattern review on a selected passage
 
 We selected 13 passages in four development recordings before looking at the
