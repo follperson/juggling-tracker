@@ -273,11 +273,10 @@ def analyze(
                 profiles.append(BallProfile.model_validate_json(path.read_bytes()))
         except (OSError, ValueError) as exc:
             raise typer.BadParameter(str(exc), param_hint="--recovery-profile") from exc
-    explicit_pixels = bool(recover_color_runs or profiles)
     if detections is not None:
-        # Pixel recovery validates against its completed decode instead of a
-        # potentially stale header, before run_offline writes any artifacts.
-        source = _load_replay(detections, video, validate_frames=not explicit_pixels)
+        # Let run_offline reuse any recovery decode for validation and retain
+        # the observed span when a stale header requires an EOF check.
+        source = _load_replay(detections, video, validate_frames=False)
     else:
         from juggletrack.detect.yolo import YOLODetector
 
@@ -291,10 +290,10 @@ def analyze(
             out_dir=out_dir, save_intermediates=save_intermediates, stride=stride,
             config=config, recover_color_runs=recover_color_runs,
             recovery_profiles=profiles, profile_motion_recovery=profile_motion_recovery,
-            validate_source_frames=explicit_pixels,
+            validate_source_frames=detections is not None,
         )
     except ValueError as exc:
-        if detections is not None and explicit_pixels:
+        if detections is not None:
             raise typer.BadParameter(str(exc), param_hint="--detections") from exc
         raise
     if "frames_decoded" in session.meta:

@@ -160,6 +160,8 @@ def test_replay_verifies_frames_past_an_underreported_header(
     video = tmp_path / "short.mp4"
     write_test_video(video, n_frames=5, fps=30.0)
     original_init = VideoReader.__init__
+    original_frames = VideoReader.frames
+    validation_passes = []
 
     def underreported_init(self, path):
         original_init(self, path)
@@ -167,6 +169,13 @@ def test_replay_verifies_frames_past_an_underreported_header(
             self.info.frame_count = 4
 
     monkeypatch.setattr(VideoReader, "__init__", underreported_init)
+
+    def counted_frames(self):
+        if Path(self.info.path) == video:
+            validation_passes.append(self.info.path)
+        yield from original_frames(self)
+
+    monkeypatch.setattr(VideoReader, "frames", counted_frames)
     idx = 5 if past_end else 4
     dets = tmp_path / "dets.jsonl"
     save_detections_jsonl([Detection(frame_idx=idx, t=idx / 30, x=.5, y=.5)], dets)
@@ -175,6 +184,8 @@ def test_replay_verifies_frames_past_an_underreported_header(
     args.append("--no-display" if command == "live" else "--no-overlay")
     result = runner.invoke(app, args)
     assert result.exit_code == (2 if past_end else 0), result.output
+    if command == "analyze":
+        assert len(validation_passes) == 1
     if past_end:
         assert "frame 5" in flat(result.output)
         assert "5 frames" in flat(result.output)
@@ -182,6 +193,10 @@ def test_replay_verifies_frames_past_an_underreported_header(
     else:
         report = "live_session.json" if command == "live" else "analysis.json"
         assert (out / report).exists()
+        if command == "analyze":
+            meta = json.loads((out / report).read_text())["meta"]
+            assert meta["frames_decoded"] == 5
+            assert meta["decoded_last_t"] == pytest.approx(4 / 30.)
 
 
 @pytest.mark.parametrize("command", ["analyze", "live", "label", "coverage"])

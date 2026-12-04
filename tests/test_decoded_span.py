@@ -159,7 +159,12 @@ def test_explicit_pixel_cli_validates_tail_rows_against_actual_decode(
     assert sum(r.catches for r in session.runs) == 6
     if header_frames < 75:
         plain = CliRunner().invoke(app, [*args, '--out', str(tmp_path/'plain-tail')])
-        assert plain.exit_code == 2 and 'outside' in plain.output
+        assert plain.exit_code == 0, plain.output
+        checked_plain = SessionResult.model_validate_json(
+            (tmp_path/'plain-tail/analysis.json').read_text())
+        assert checked_plain.meta['frames_decoded'] == 75
+        assert checked_plain.meta['decoded_last_t'] == pytest.approx(74/30.)
+        assert checked_plain.runs == []
 
         # With one saved detection, auto recovery has too few catches to run.
         # Its explicit request can still verify an apparently out-of-bounds row.

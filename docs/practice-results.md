@@ -44,9 +44,11 @@ also retracted. Neither resolution produced an advance signal. In a separate
 check against visible ball centers marked from the source, increasing the
 resolution raised the matches from 3/5 to 4/5 for the orange ball and from
 0/4 to 1/4 for the dark ball. Those nine positions measure localization on
-selected frames. The timing comparison alone cannot identify which ball
-produced a fitted trajectory. The results warrant collecting more losses
-from different performers before changing the default.
+selected frames. We also projected the 1,280 diagnostic's fitted trajectory
+onto the five marked orange-ball frames. It missed the marked ball on all
+five, by 18–162 pixels in a 352-pixel-wide image. A signal close in time
+would have given this tracker credit for the wrong flight. The next
+comparison needs other performers and source-marked ball identities.
 
 On an earlier phone recording, the first provisional signal arrived on the
 last frame of the reviewed loss-onset bracket. The visible drop counter
