@@ -16,6 +16,35 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Pattern review on a selected passage
+
+We selected 13 passages in four development recordings before looking at the
+pattern reports for those selections. Two reviewers independently inspected
+original frames from a home video and a phone recording. Two Meschke clips
+had published per-ball positions. The two Meschke clips come from one dataset
+with unverified performer overlap. The comparison used the same saved analysis
+for the whole-run, 12-second window and selected-range commands.
+
+| Selected passage | What the selected-range review returned |
+| --- | --- |
+| 71.00–82.50 s of a long cascade | Cascade-like, with eight usable flights. All eight fits matched a labeled ball with median center error of 1.0–4.0 pixels in a 480-pixel-wide image. The overlapping fixed windows included seven of those flights and ten others outside the selection. |
+| Opening and closing regular throws in a mixed-pattern recording | Five usable flights in each passage, below the six required. The overlapping fixed windows returned cascade-like and alternating-landings verdicts using evidence extending outside the selections. |
+| Two-height section of that same recording | Undetermined. Nineteen flights fell entirely inside the selection. The overlapping fixed windows contained thirteen of those and nine others outside. |
+| Sustained crossing throws in the home video | Undetermined. The tracker split the passage into two runs. The first had an irregular fitted rhythm and the second had only three usable flights. Both source reviewers saw crossing throws. |
+| Phone setup, recovery and two active passages | Setup and recovery had no detected run. Both active passages remained undetermined. The reviewers could not establish one steady family across either full active passage. |
+
+Across all 13 selections the command returned 67 usable flights wholly
+inside the selected parts of runs. The overlapping fixed windows presented
+63 inside the requested times and 28 extending outside. Those 28 are valid
+candidates for their own windows; the comparison measures how many flights
+a reviewer has to sort through for a specific time range. Six selections
+had no detected run, six had insufficient evidence for a verdict and one
+received a named family. These results establish more precise interval
+review. They leave automatic recognition on other performers, including
+asynchronous fountain recognition, open.
+
+[Review a selected passage](pattern-recognition.md#review-a-selected-passage)
+
 ## Drop signal timing on reviewed losses
 
 A newly collected home recording contained two visible misses by the primary
