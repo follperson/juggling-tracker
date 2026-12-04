@@ -120,10 +120,15 @@ def test_contained_fitted_flight_with_recorded_support_past_selection_is_exclude
     result = CliRunner().invoke(app, ['patterns', str(source), '--from-s', '1', '--to-s', '4.5',
                                       '--out', str(output)])
     assert result.exit_code == 0, result.output
-    assert 'recorded observation spans crossing selection boundaries: [0]' in result.output
-    assert 'previously fitted arcs' in result.output
-    assert 'does not rerun detection' in result.output
-    assert json.loads(output.read_text())['runs'][0]['observed_boundary_arc_ids'] == [0]
+    assert 'undetermined' in result.output and '5/6 usable flights' in result.output
+    detailed = CliRunner().invoke(app, ['patterns', str(source), '--from-s', '1', '--to-s', '4.5',
+                                        '--details'])
+    assert detailed.exit_code == 0, detailed.output
+    assert 'observed spans crossing a boundary: [0]' in detailed.output
+    saved = json.loads(output.read_text())
+    assert 'previously fitted arcs' in saved['gap_semantics']
+    assert 'does not rerun detection' in saved['gap_semantics']
+    assert saved['runs'][0]['observed_boundary_arc_ids'] == [0]
 
 
 def test_observed_support_before_selection_is_excluded_even_if_flight_is_inside():
