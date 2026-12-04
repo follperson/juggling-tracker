@@ -34,6 +34,23 @@ have been used in development. The next training comparison needs equal
 positive-example exposure across arms and replication on additional people.
 [Training comparison and contact results](synthetic-finetune-pilot-2026-11-26.md#transfer-on-two-real-recordings)
 
+### Independent video coverage
+
+We collected six more ball-practice and instructional recordings from four
+creator groups, including home practice, outdoor drills and a teacher's
+progression from one ball to three. We grouped these with an earlier
+unassigned multiplex demonstration before running a detector on any of them.
+Across both collection batches, the bank now has ten recordings from eight
+creator groups. Three groups are available for development, three for
+validation and two for a sealed release check. A group's related lessons and
+alternate encodes stay together.
+
+The bank broadens the people and settings we can test. Some lessons contain
+edits, zooms or repeated throws. Catch timing and warning latency require
+source-reviewed, uninterrupted passages with a usable clock. Genuine drops
+and quiet intervals still need labels. A separate staged performance,
+newsreel and published research visualization are available as controls.
+
 ## Pattern review on a selected passage
 
 We selected 13 passages in four development recordings before looking at the
