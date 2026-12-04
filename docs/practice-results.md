@@ -16,6 +16,44 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Starting a track from two motion fragments
+
+A red ball on a November phone recording was visible on three marked frames.
+Neither detector size put a box over its center. On the middle frame, two
+nearby dark regions moved together. Their area-weighted center was **6.63
+native pixels** from the ball, compared with **14.97 pixels** for the closest
+eligible single region. The pair ranked first on this frame. The rule
+produced no pair on either adjacent marked frame. It ran over the whole
+video using the same settings and no spatial seed.
+
+We started the pixel tracker from the box enclosing both regions. Its
+ordinary track stopped on the next frame. The optional foreground preview
+suggested four positions within **2.38, 2.73, 1.86 and 9.45 pixels** of the
+frozen marks. Centering a box of the same size on the weighted center
+increased the last error to 14.52 pixels. The proposal on frame 91 used
+pixels through frame 96, **166 ms later**. All four positions (92–95)
+were retrospective. The preview stopped at 96.
+
+| Check on the same pairing rule | Result |
+| --- | --- |
+| Full first phone recording | 569 pairs on 293 of 740 frames. All six top-ranked proposals sampled across the recording were on clothing or hair. |
+| Second phone recording | No pair on any of three preselected ball frames. A face-only region produced a false first-ranked pair on all three negative frames. |
+| One striped synthetic prop | The pair center was within 0.07 pixels on all 20 scored frames. The closest individual component was about 11 pixels away. |
+| Two separate props moving together | Both props were joined into one false first-ranked pair on all 20 frames. |
+
+A further test compared the color between the two regions with their
+surroundings. It rejected the true phone pair and every striped synthetic
+prop. A small patch in the gap had identical original pixels in the striped
+prop and separate-prop recordings on all 20 frames. The test also accepted
+two regions of hair as a connected foreground object. We kept this filter
+out of the proposal bank.
+
+The optional bank preserves the original individual regions alongside the
+pairs. The inspection shows when each seed and subsequent position becomes
+available. The automatic detector and catch counter do not consume these
+review proposals.
+[Inspect a motion seed on original frames](center-review.md#find-a-starting-box-from-moving-fragments)
+
 ## December 3 comparing first-step candidates on the following frame
 
 On a July phone recording, the ordinary tracker selected foliage. From the
