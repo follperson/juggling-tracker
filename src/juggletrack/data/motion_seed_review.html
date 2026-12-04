@@ -11,6 +11,7 @@ body{max-width:1250px;margin:auto;padding:20px}h1{font-size:1.65rem;margin:0 0 1
 .caution{border-left:4px solid #ffc878;background:#241e15;padding:10px 14px}.toolbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:16px 0}
 button,select{font:inherit;background:#202b39;color:inherit;border:1px solid #8292a7;border-radius:4px;padding:8px}button:disabled{opacity:.4}label{display:inline-flex;align-items:center;gap:6px}a{color:#9cdbff}
 .readout{font:.88rem/1.6 ui-monospace,monospace;overflow-wrap:anywhere}.viewport{overflow:auto;max-height:78vh;background:#070a0e;border:1px solid #465469}.stage{position:relative;width:var(--native-width);max-width:100%;line-height:0}.viewport.native .stage{max-width:none}.stage img{display:block;width:100%;height:auto}.overlay{position:absolute;pointer-events:none;box-sizing:border-box;box-shadow:0 0 0 1px #111}.piece{border:2px dashed #5ae5df}.union{border:2px solid #ffda77}.track{border:2px solid #91baff;border-radius:50%;background:#182d5b}.foreground{border:2px dashed #ef9aff;border-radius:50%;background:#40184b}.key{display:flex;gap:18px;flex-wrap:wrap;font-size:.9rem}.swatch{display:inline-block;width:15px;height:12px;vertical-align:middle;margin-right:5px}.swatch.piece,.swatch.union,.swatch.track,.swatch.foreground{background:none}#status{min-height:1.5em;color:#ffda77}details{margin-top:18px}summary{cursor:pointer}[hidden]{display:none!important}
+.crops{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:12px;max-width:760px}.crops figure{margin:0}.crops img{width:100%;height:95px;object-fit:contain;background:#20252c;image-rendering:pixelated}.crops figcaption{margin:.3em 0}.crops strong{display:block}#contrast{margin:1.25rem 0}#contrast h2{font-size:1.15rem;margin-bottom:.25rem}
 </style>
 </head>
 <body>
@@ -18,6 +19,12 @@ button,select{font:inherit;background:#202b39;color:inherit;border:1px solid #82
 <p class="caution">Motion components and the selected region are hypotheses, not confirmed ball identity. Following tracker centers are conditional on this seed. Foreground proposals remain unconfirmed. This review does not authorize a seed or add anything to the counter.</p>
 <p id="selection" class="readout"></p>
 <p id="availability" class="readout"></p>
+<section id="contrast" hidden aria-labelledby="contrast-title">
+<h2 id="contrast-title">Same region across frames</h2>
+<p id="contrast-score" class="readout"></p>
+<div id="crops" class="crops"></div>
+<p id="background-frames" class="readout"></p>
+</section>
 <div class="toolbar" aria-label="Source frame navigation">
 <button id="previous" type="button" aria-label="Previous exported frame">← Previous</button>
 <label for="frame">Source frame <select id="frame"></select></label>
@@ -58,7 +65,42 @@ function roles(row) {
   if (row.frame_idx === report.observed_frame - 1) labels.push('previous source context');
   if (row.frame_idx === report.observed_frame) labels.push('seed source frame');
   if (row.frame_idx === report.available_frame) labels.push('seed availability frame');
+  if (report.contrast_crops?.background_frames.includes(row.frame_idx)) labels.push('temporal median input');
   return labels.join('; ');
+}
+function showContrast() {
+  const crops = report.contrast_crops;
+  if (!crops) return;
+  const score = report.selection.occupancy;
+  const value = number => finite(number) ? number.toFixed(3) : 'unavailable';
+  $('contrast-score').textContent = `This region showed ${report.selection.polarity}. Current contrast minus background contrast: ${value(score.delta)}. Each value measures the difference from the region’s own surrounding ring on a 0–1 scale.`;
+  const i = report.observed_frame;
+  const panes = [
+    ['previous', 'Previous · ' + (i - 1), score.previous_contrast],
+    ['current', 'Observed · ' + i, score.current_contrast],
+    ['next', 'Next · ' + (i + 1), score.next_contrast],
+    ['background', 'Temporal median', score.background_contrast]
+  ];
+  for (const [key, title, measured] of panes) {
+    const path = crops.images[key];
+    if (!safeImage(path)) continue;
+    const figure = document.createElement('figure');
+    const caption = document.createElement('figcaption');
+    const heading = document.createElement('strong');
+    heading.textContent = title;
+    const label = document.createElement('span');
+    label.textContent = 'Contrast ' + value(measured);
+    caption.append(heading, label);
+    const photo = document.createElement('img');
+    photo.src = path;
+    photo.alt = title + ', selected grayscale region and surrounding ring';
+    figure.append(photo, caption);
+    $('crops').append(figure);
+  }
+  $('background-frames').textContent = 'The median uses frames ' + crops.background_frames.join(', ') +
+    '. Crops include the surrounding three-pixel ring where it fits. The median image is rounded for display. Use the source frame menu below to inspect the originals in color.' +
+    (report.selection.tracking_unavailable ? ' ' + report.selection.tracking_unavailable : '');
+  $('contrast').hidden = false;
 }
 function clearOverlays() { stage.querySelectorAll('.overlay').forEach(node => node.remove()); }
 function addBox(bounds, className, title) {
@@ -160,6 +202,7 @@ $('next').onclick = () => showFrame(selected + 1);
 $('frame').onchange = () => showFrame(Number($('frame').value));
 $('overlays').onchange = renderOverlays;
 $('native').onchange = () => $('viewport').classList.toggle('native', $('native').checked);
+showContrast();
 showFrame(selected);
 </script>
 </body>

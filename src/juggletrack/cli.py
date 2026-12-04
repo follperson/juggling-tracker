@@ -1740,6 +1740,8 @@ def review_template_events(
 def propose_temporal(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     out: Path = typer.Option(..., help="Write a NEW source-bound review JSON, not detector JSONL"),
+    occupancy_context: bool = typer.Option(False, "--occupancy-context",
+        help="Rank lightening and darkening regions by their contrast with the temporal background."),
     pair_fragments: bool = typer.Option(False, "--pair-fragments",
                                        help="Also rank nearby components that move together as offline seed proposals."),
 ) -> None:
@@ -1752,7 +1754,9 @@ def propose_temporal(
         _check_report_output(out, [video])
         if out.exists():
             raise ValueError("temporal output must be a new file")
-        report = temporal_report(video)
+        if occupancy_context and pair_fragments:
+            raise ValueError("choose one proposal recipe: --occupancy-context or --pair-fragments")
+        report = temporal_report(video, occupancy_context=True) if occupancy_context else temporal_report(video)
         if pair_fragments:
             from juggletrack.data.motion_seed import add_motion_seeds
 
@@ -1769,7 +1773,7 @@ def inspect_motion_seed(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     frame: int = typer.Option(..., min=0, help="Original frame containing the motion proposal"),
     rank: int = typer.Option(1, min=1, help="One-based rank among the chosen kind"),
-    kind: str = typer.Option("pair", help="Inspect a moving pair or a single component (pair or single)"),
+    kind: str = typer.Option("pair", help="Proposal to inspect: pair, single, or occupancy (fixed-region contrast)"),
     max_frames: int = typer.Option(8, min=1, help="Maximum tracking frames including the seed"),
     preview_merged_seed: bool = typer.Option(False, "--preview-merged-seed",
                                             help="Also inspect an unconfirmed foreground path after a merged first step"),

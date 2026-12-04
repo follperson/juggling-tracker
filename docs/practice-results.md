@@ -16,6 +16,36 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Distinguishing a ball from the background it uncovers
+
+On a phone recording of a bright tennis ball, a motion component landed
+near the marked ball on **all five frames** around its apex. None ranked
+first. On one frame the highest-ranked region was on the juggler’s nose,
+while the ball ranked 45th. The offline reviewer can now open either rank
+and compare the same patch on the preceding, observed and following frames
+with the background estimated from four surrounding frames. The original
+color frames are available alongside those grayscale crops.
+
+The tested score favors boxes whose pixels stand out more against their
+immediate surroundings in the observed frame than in the estimated
+background. All candidates are available for review, including negative
+scores. The recording’s fifth subsequent frame supplies the final background
+input.
+
+| Test | Measured result |
+| --- | --- |
+| Abrupt move on flat background | On both the bright and dark scripted moves, the score ranked the occupied box ahead of newly exposed background on 12/12 frames. Ranking by brightness change alone won four and tied eight in each case. |
+| Smooth gray prop over a checkerboard | For the known full prop boxes, the score favored newly exposed texture on all 12 frames. The actual component generator found a center near the prop on 4/12 frames. None of its boxes covered the full prop well enough to meet the 0.30 intersection-over-union criterion. |
+| Three previously marked phone windows | The highest-ranked component missed the target at all three starting frames. It matched on 2/10 later marked frames. The ordinary tracker recovered no later marked positions from any of the six first-ranked seeds across the two tested proposal banks. |
+| Additional phone with a bright tennis ball | The target appeared among 60–87 components per frame. It ranked 30th, 45th, 57th, 64th and 9th. The first-ranked regions were on the juggler’s clothing, face, fingers or footwear. |
+
+These tests support inspection of occupied and newly exposed regions on
+original footage. The score supplies no automatic catch or ball identity.
+Across three complete phone videos, the default proposal bank reproduced
+all 30,337 prior candidates over 1,929 frames. The phone positions were
+marked on source footage with model assistance.
+[Open a contrast comparison](center-review.md#inspect-a-changed-region-against-its-background)
+
 ## Starting a track from two motion fragments
 
 A red ball on a November phone recording was visible on three marked frames.

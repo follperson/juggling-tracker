@@ -162,3 +162,67 @@ def test_late_selection_eof_is_bounded_and_preview_remains_conditional(source, t
         if "foreground" in row:
             assert row["foreground"]["status"] in {"proposed", "stopped"}
             assert row["estimate_available_t"] >= report["available_t"]
+
+
+def test_occupancy_bank_and_gallery_share_rank_source_pixels_and_background(source, tmp_path):
+    video, originals = source
+    path = tmp_path / 'occupancy.json'
+    result = invoke('balls', 'propose-temporal', video, '--occupancy-context', '--out', path)
+    assert result.exit_code == 0, result.output
+    proposals = json.loads(path.read_text())
+    index, rank = 5, 2  # First usable frame has no usable preceding candidate bank.
+    out = tmp_path / 'occupancy'
+    result = inspect(video, out, frame=index, kind='occupancy', rank=rank)
+    assert result.exit_code == 0, result.output
+    report = json.loads((out/'report.json').read_text())
+    candidate = next(c for c in proposals['frames'][index]['candidates'] if c['evidence_rank'] == rank)
+    selection = report['selection']
+    assert selection['components'][0]['index'] == candidate['component_index']
+    assert selection['occupancy'] == candidate['occupancy']
+    assert selection['polarity'] == candidate['polarity']
+    assert report['occupancy_recipe'] == proposals['recipe']
+    assert report['occupancy_recipe_sha256'] == proposals['recipe_sha256']
+    assert report['source_sha256'] == proposals['source']['sha256']
+    assert report['temporal_implementation_sha256'] == proposals['implementation_sha256']
+    assert report['available_t'] == pytest.approx(proposals['frames'][index]['available_t'])
+    assert report['available_frame'] == 10 and report['frames'][0]['frame_idx'] == 0
+    crops = report['contrast_crops']
+    assert crops['background_frames'] == [0, 2, 8, 10]
+    x, y, width, height = candidate['bbox_working_px']
+    def patch(frame_idx):
+        return originals[frame_idx][y-3:y+height+3, x-3:x+width+3, 0]
+    reference = np.median([patch(i) for i in crops['background_frames']], axis=0)
+    expected_images = dict(previous=patch(4), current=patch(5), next=patch(6),
+                           background=np.rint(reference).astype(np.uint8))
+    for name, expected in expected_images.items():
+        assert np.array_equal(cv2.imread(str(out/crops['images'][name]), cv2.IMREAD_GRAYSCALE), expected)
+    assert selection['previous_components'] == []
+    assert crops['box_in_crop_xywh'] == [3, 3, width, height]
+    assert all(row['estimate_available_t'] >= report['available_t']
+               for row in report['frames'] if 'track' in row)
+
+
+def test_occupancy_small_box_remains_reviewable_without_tracker(tmp_path):
+    video = tmp_path/'small.avi'
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*'FFV1'), 30, (180, 180))
+    assert writer.isOpened()
+    for i in range(12):
+        image = np.full((180, 180, 3), 190, np.uint8)
+        image[50:54, 6*i:6*i+4] = 25
+        writer.write(image)
+    writer.release()
+    out = tmp_path/'small-review'
+    result = inspect(video, out, frame=5, kind='occupancy')
+    assert result.exit_code == 0, result.output
+    report = json.loads((out/'report.json').read_text())
+    assert 'eight native pixels' in report['selection']['tracking_unavailable']
+    assert len(report['contrast_crops']['images']) == 4
+    assert all('track' not in frame and 'frame_rgb_sha256' in frame for frame in report['frames'])
+
+
+def test_incompatible_bank_recipes_leave_destination_available(source, tmp_path):
+    out = tmp_path/'unused.json'
+    result = invoke('balls', 'propose-temporal', source[0], '--occupancy-context',
+                    '--pair-fragments', '--out', out)
+    assert result.exit_code != 0 and 'choose one proposal recipe' in result.output
+    assert not out.exists()
