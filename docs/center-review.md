@@ -1273,6 +1273,46 @@ Boxes too small for the tracker still open in the gallery.
 
 [Results on phones and on newly exposed background](practice-results.md#distinguishing-a-ball-from-the-background-it-uncovers)
 
+### Compare five-frame motion paths
+
+To compare the same possible flight across five successive frames, give the
+first native frame number. Each frame contributes its original occupancy
+components. The report shows their indices and the source pixels around them.
+
+```bash
+juggletrack balls inspect-motion-paths practice.mp4 --first-frame 197 --out review/paths-197
+```
+
+Open `review/paths-197/index.html`. Use the rank selector to compare five
+source crops. Select a crop to open its full frame in color. The camera
+selector compares a search that estimates camera translation with one that
+assumes a fixed camera. When translation cannot be estimated reliably, the
+first search abstains. A moving ball can dominate the estimate on a plain
+background, so inspect the fixed-camera result too. For a fixed-camera
+export alone, pass `--fixed-camera`.
+
+If the observed ball is missing from the retained paths, click its box in
+the original frame or look up its component index. The gallery gives a
+`--through FRAME INDEX` argument. For example, if the box is component 27
+on frame 197, run
+
+```bash
+juggletrack balls inspect-motion-paths practice.mp4 --first-frame 197 --through 197 27 --out review/paths-197-picked
+```
+
+This rerun uses a reviewer’s selection. The selected component bypasses
+the per-frame cutoff and the other four frames are searched near it. Indices
+are zero-based positions in the original component lists. Five observed
+components can still belong to different props. The ordinary search keeps
+up to 32 components per frame, up to 256 partial paths per extension and
+up to 100 ranked paths. The source evidence panel records the pruning.
+
+A path starting on frame 197 uses observations through frame 201 and
+temporal background pixels through frame 206. The receipt gives the native
+PTS, elapsed time from the first and last observations, source hashes and
+underlying frames. Each output directory must be new.
+[Phone and synthetic results](practice-results.md#following-a-ball-across-five-frames)
+
 ## Label visible prop and hand pixels
 
 Use this review when a component follows a plausible center but may also

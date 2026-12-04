@@ -1793,6 +1793,29 @@ def inspect_motion_seed(
                f"({report['lookahead_s']:.3f} s later). Open {out / 'index.html'}")
 
 
+@balls.command("inspect-motion-paths")
+def inspect_motion_paths(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    first_frame: int = typer.Option(..., min=5, help="First of five consecutive native source frames"),
+    fixed_camera: bool = typer.Option(False, "--fixed-camera", help="Assume zero camera translation"),
+    through: tuple[int, int] | None = typer.Option(
+        None, help="Condition the search on a reviewed source FRAME and zero-based COMPONENT index"),
+    out: Path = typer.Option(..., help="New directory for five-frame path comparison"),
+) -> None:
+    """Inspect competing ball trajectories over five source frames."""
+    import cv2
+
+    from juggletrack.data.motion_path_review import export_motion_paths
+
+    try:
+        report = export_motion_paths(video, out, first=first_frame, fixed_camera=fixed_camera, through=through)
+    except (OSError, ValueError, cv2.error) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    search = report["search"]
+    typer.echo(f"{len(search['paths'])} paths ({search['status']}); available on frame "
+               f"{report['available_frame']}. Open {out/'index.html'}")
+
+
 @balls.command("propose-templates")
 def propose_reviewed_templates(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
