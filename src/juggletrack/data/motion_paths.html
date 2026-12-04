@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Five-frame motion review</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#11151b;color:#edf1f8}body{margin:0;padding:24px;max-width:1800px;margin-inline:auto}h1{font-size:1.6rem}h2{font-size:1.15rem}p{line-height:1.5;max-width:110ch}button,input,select{font:inherit}button,input,select{padding:8px;background:#222e3d;color:inherit;border:1px solid #8598af;border-radius:4px}button{cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}button[aria-pressed=true]{outline:3px solid #f3c96a}a{color:#9bd9ff}:focus-visible{outline:3px solid #ffdc76;outline-offset:3px}.toolbar{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:16px 0}.readout{font:.87rem/1.6 ui-monospace,monospace;overflow-wrap:anywhere}.notice{padding:10px 14px;background:#272216;border-left:4px solid #ffcf6a}.paths{display:flex;gap:10px;flex-wrap:wrap;max-height:230px;overflow:auto;padding:5px}.crops{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}article{min-width:0;background:#18202b;border:1px solid #465469;border-radius:6px;padding:12px}.crop-button{width:100%;padding:0;display:block}.crop{position:relative;overflow:hidden;background:#080b10;width:100%}.crop img{position:absolute;max-width:none;height:auto;display:block}.viewport{overflow:auto;max-height:75vh;background:#080b10}.stage{position:relative;line-height:0;width:var(--native-width);max-width:100%}.stage.native{max-width:none}.stage img{display:block;width:100%;height:auto}.overlay{position:absolute;pointer-events:none;border:1px solid #9bd9ff;box-sizing:border-box}.overlay.selected{border:3px solid #ffdc76}.component-list{display:flex;flex-wrap:wrap;gap:8px;max-height:220px;overflow:auto;padding:5px}#selection{white-space:pre-wrap}[hidden]{display:none!important}@media(max-width:1100px){.crops{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:650px){body{padding:14px}.crops{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<h1>Five-frame motion review</h1>
+<p>Five observed source crops per path, with context. Ranks describe motion evidence, not ball identity.</p>
+<p id="status" class="notice" role="status" aria-live="polite"></p>
+<p id="timing" class="readout"></p>
+
+<h2>Retained paths</h2>
+<p id="mode"></p>
+<div class="toolbar"><label>Camera assumption <select id="camera"></select></label></div>
+<div class="toolbar"><label>Path rank <select id="paths"></select></label><button type="button" id="previous">Previous</button><button type="button" id="next">Next</button></div>
+<p id="path-detail" class="readout" aria-live="polite">Select a path to compare its five observations.</p>
+<div id="crops" class="crops"></div>
+<details><summary>Source evidence and search limits</summary><p id="evidence" class="readout"></p><p id="pruning" class="readout"></p></details>
+<h2>Original frame and component lookup</h2>
+<p>Open any frame, then click a component in the original image or choose its original index below. All exported components remain available, including ones excluded from retained paths. A lookup does not change the current search.</p>
+<div class="toolbar"><label>Source frame <select id="frame"></select></label><label><input type="checkbox" id="overlays"> Show component boxes</label><label><input type="checkbox" id="native"> Native pixel scale</label><a id="raw" target="_blank" rel="noopener">Open raw PNG</a></div>
+<p id="frame-detail" class="readout"></p>
+<div class="viewport"><div id="stage" class="stage"><img id="original" alt=""></div></div>
+<p id="image-status" role="status" aria-live="polite"></p>
+<div class="toolbar"><label>Original component index <input id="component" type="number" min="0" step="1" inputmode="numeric"></label><button id="lookup" type="button">Inspect component</button></div>
+<p id="selection" class="readout" aria-live="polite">Choose a component to get an explicit --through constraint.</p>
+<div id="components" class="component-list" aria-label="All original component indices"></div>
+<script id="review" type="application/json"><!--PATH-REPORT--></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const finite = value => typeof value === 'number' && Number.isFinite(value);
+const integer = value => Number.isSafeInteger(value) && value >= 0;
+const fmt = value => finite(value) ? value.toFixed(6) : 'unavailable';
+const list = value => Array.isArray(value) ? value : [];
+function safeImage(value) {
+  return typeof value === 'string' && /^source\/[a-zA-Z0-9_/-]+\.png$/.test(value) &&
+    !value.split('/').some(part => !part || part === '.' || part === '..');
+}
+function node(tag, text, className) {
+  const item = document.createElement(tag);
+  if (text !== undefined) item.textContent = text;
+  if (className) item.className = className;
+  return item;
+}
+let review, frames = [], paths = [], frameIndex = 0, selectedPath = null, selectedComponent = null;
+const cropButtons = [];
+let imageReady = false, pendingComponent = null;
+function clearSelection(message = 'Choose a component for an explicit --through constraint.') {
+  selectedComponent = null; pendingComponent = null; $('component').value = '';
+  $('selection').textContent = message; clearBoxes();
+}
+function lookupState() {
+  $('lookup').disabled = !imageReady; $('component').disabled = !imageReady;
+  $('overlays').disabled = !imageReady;
+  for (const button of $('components').children) button.disabled = !imageReady;
+}
+function boxFor(component) {
+  const b = component && component.bbox_px;
+  return Array.isArray(b) && b.length === 4 && b.every(finite) && b[0] >= 0 && b[1] >= 0 &&
+    b[2] > 0 && b[3] > 0 && b[0]+b[2] <= review.width+.001 && b[1]+b[3] <= review.height+.001 ? b : null;
+}
+function componentAt(row, index) { return integer(index) ? list(frames[row]?.candidates)[index] : undefined; }
+function validPath(path) {
+  return path && integer(path.rank) && path.rank > 0 && Array.isArray(path.component_indices) &&
+    path.component_indices.length === 5 && path.component_indices.every((index, row) => boxFor(componentAt(row, index)));
+}
+function clearBoxes() { $('stage').querySelectorAll('.overlay').forEach(item => item.remove()); }
+function renderBoxes() {
+  clearBoxes();
+  if (!imageReady || !$('overlays').checked) return;
+  list(frames[frameIndex].candidates).forEach((component, index) => {
+    const b = boxFor(component); if (!b) return;
+    const item = node('span', undefined, 'overlay' + (index === selectedComponent ? ' selected' : ''));
+    item.style.left = `${100*b[0]/review.width}%`; item.style.top = `${100*b[1]/review.height}%`;
+    item.style.width = `${100*b[2]/review.width}%`; item.style.height = `${100*b[3]/review.height}%`;
+    item.setAttribute('aria-hidden','true'); $('stage').append(item);
+  });
+}
+function inspectComponent(index) {
+  if (!imageReady) return;
+  const component = componentAt(frameIndex, index);
+  if (!component) {
+    selectedComponent = null; $('selection').textContent = 'Enter an existing nonnegative original component index.';
+    renderBoxes(); return;
+  }
+  selectedComponent = index; $('component').value = String(index);
+  const frame = frames[frameIndex];
+  const inPaths = paths.filter(path => path.component_indices[frameIndex] === index).map(path => path.rank);
+  $('selection').textContent = `Source frame ${frame.frame} · original component index ${index} · evidence rank ${component.evidence_rank ?? 'unavailable'}\nBox [left, top, width, height]: ${boxFor(component)?.join(', ') ?? 'invalid or unavailable'}\n${inPaths.length ? 'Retained path ranks: '+inPaths.join(', ') : 'Excluded from all retained paths in this report.'}\nExplicit reviewer-selected rerun constraint: --through ${frame.frame} ${index}\nThis is a manual constraint, not unseeded discovery.`;
+  renderBoxes();
+}
+function openFrame(index, component = null) {
+  if (!integer(index) || index >= frames.length) return;
+  frameIndex = index; imageReady = false; clearSelection();
+  pendingComponent = component; $('frame').value = String(index);
+  const frame = frames[index];
+  $('frame-detail').textContent = `Source frame ${frame.frame} · session ${fmt(frame.observed_t)} s · source PTS ${fmt(frame.source_pts_s)} s · available ${fmt(frame.available_t)} s · ${review.width} × ${review.height} native pixels`;
+  $('image-status').textContent = 'Loading original PNG…';
+  $('original').alt = `Untouched original source frame ${frame.frame}`;
+  $('original').src = frame.image; $('raw').href = frame.image;
+  $('components').replaceChildren();
+  list(frame.candidates).forEach((component, componentIndex) => {
+    const button = node('button', `Index ${componentIndex} · evidence ${component?.evidence_rank ?? 'unavailable'}`);
+    button.type = 'button'; button.onclick = () => inspectComponent(componentIndex); $('components').append(button);
+  });
+  lookupState(); renderBoxes();
+}
+function selectPath(index) {
+  if (!integer(index) || !paths[index]) return;
+  selectedPath = index; const path = paths[index];
+  $('paths').value = String(index);
+  $('previous').disabled = index === 0; $('next').disabled = index === paths.length-1;
+  $('path-detail').textContent = `Path rank ${path.rank} · component indices [${path.component_indices.join(', ')}] · score ${fmt(path.score)} · fit RMS ${fmt(path.fit_rms_px)} px (${fmt(path.fit_rms_diameters)} diameters) · movement ${fmt(path.movement_px)} px. Five observed regions; identity remains a reviewer decision.`;
+  $('crops').replaceChildren(); cropButtons.length = 0;
+  frames.forEach((frame, row) => {
+    const index = path.component_indices[row], component = componentAt(row,index), b = boxFor(component);
+    const context = Math.max(12, Math.max(b[2],b[3])*.75);
+    const x = Math.max(0,b[0]-context), y = Math.max(0,b[1]-context);
+    const w = Math.min(review.width,b[0]+b[2]+context)-x, h = Math.min(review.height,b[1]+b[3]+context)-y;
+    const card = node('article'); card.append(node('h3',`Frame ${frame.frame}`));
+    const button = node('button',undefined,'crop-button'); button.type='button';
+    button.setAttribute('aria-label',`Inspect full original frame ${frame.frame}, component ${index}`);
+    const crop = node('div',undefined,'crop'); crop.style.aspectRatio=`${w} / ${h}`;
+    const image = node('img'); image.alt=`Original pixels around component ${index}`;
+    image.style.width=`${100*review.width/w}%`; image.style.left=`${-100*x/w}%`; image.style.top=`${-100*y/h}%`;
+    image.src=frame.image; crop.append(image); button.append(crop);
+    button.onclick=()=>{openFrame(row,index);$('frame').focus();};
+    cropButtons.push(button); card.append(button,node('p',`Index ${index} · evidence rank ${component.evidence_rank ?? 'unavailable'}\nSession ${fmt(frame.observed_t)} s · PTS ${fmt(frame.source_pts_s)} s`,'readout'));
+    $('crops').append(card);
+  });
+}
+let cameraMode = 'original';
+function renderSearch() {
+  const search = cameraMode === 'fixed' ? review.fixed_camera_search : review.search || {};
+  const pruning = search.pruning || {};
+  selectedPath = null; cropButtons.length = 0; clearSelection();
+  $('previous').disabled = true; $('next').disabled = true;
+  $('paths').replaceChildren(); $('crops').replaceChildren();
+  $('path-detail').textContent = 'Select a path to compare its five observations.';
+  paths = list(search.paths).filter(validPath);
+  const pinned = Array.isArray(review.through_source_component) ? review.through_source_component : null;
+  $('mode').textContent = pinned ? `Reviewer-selected pin: --through ${pinned.join(' ')}. Manual constraint; not unseeded discovery.` : 'Unseeded search: no reviewer-selected component pin.';
+  const status = search.status;
+  $('status').textContent = status === 'ABSTAIN_UNRELIABLE_CAMERA' ? 'Abstained: camera translation is unreliable. No path ranking is available; original frames and all component indices remain inspectable.' :
+    status === 'NO_COMPLETE_PATHS' ? 'No complete five-frame paths survived. Original frames and all component indices remain inspectable.' :
+    status !== 'REVIEW_ONLY' ? `Search unavailable (${String(status)}). Original frames and component lookup remain available.` :
+    `${cameraMode === 'fixed' ? 'Fixed-camera assumption' : (review.camera_mode === 'fixed' ? 'Fixed-camera assumption' : 'Estimated translation')}: ${paths.length} retained competing paths. Five observed source crops shown below.`;
+  $('status').textContent = `${cameraMode === 'fixed' ? 'Explicit fixed-camera comparison. ' : 'Original search. '}${$('status').textContent}`;
+  if (paths.length !== list(search.paths).length) $('status').textContent += ' Invalid path entries were omitted.';
+  $('timing').textContent = `Source frames ${frames[0].frame}–${frames[4].frame}. Decision available at source frame ${review.available_frame ?? 'unavailable'} (first + 9), session ${fmt(review.available_t)} s. Delay from first observation ${fmt(review.delay_from_start_s)} s; from last ${fmt(review.delay_from_end_s)} s. Camera: ${search.mode ?? review.camera_mode ?? 'unavailable'}.`;
+  $('evidence').textContent = `Source SHA-256: ${review.source_sha256 ?? 'unavailable'} · clock: ${review.clock ?? 'unavailable'} · timestamp mode: ${review.timestamp_mode ?? 'unavailable'} · source PTS offset: ${fmt(review.source_pts_offset_s)} s · path implementation SHA-256: ${review.path_implementation_sha256 ?? 'unavailable'} · temporal implementation SHA-256: ${review.temporal_implementation_sha256 ?? 'unavailable'} · occupancy recipe SHA-256: ${review.occupancy_recipe_sha256 ?? 'unavailable'}`;
+  $('pruning').textContent = `Search pruning (counts, not identity confidence): ${JSON.stringify(pruning)}. Retained: ${paths.length}; complete eligible before output cap: ${pruning.complete_eligible_count ?? 'unavailable'}; output paths pruned: ${pruning.output_cap_pruned ?? 'unavailable'}.`;
+  paths.forEach((path,index)=>{const option=node('option',`Rank ${path.rank} · indices ${path.component_indices.join(', ')}`);option.value=String(index);$('paths').append(option);});
+  $('paths').disabled = !paths.length;
+  if (paths.length) selectPath(0);
+  if (!paths.length) $('path-detail').textContent = 'No retained path to select. Use original frame and component lookup below.';
+}
+function initialize() {
+  review = JSON.parse($('review').textContent);
+  if (!review || !integer(review.width) || !integer(review.height) || !review.width || !review.height ||
+      !Array.isArray(review.frames) || review.frames.length !== 5) throw Error('Invalid native frame metadata.');
+  frames = review.frames;
+  if (frames.some((frame, i) => !frame || !integer(frame.frame) || !safeImage(frame.image) ||
+      !finite(frame.observed_t) || !finite(frame.source_pts_s) || !Array.isArray(frame.candidates) ||
+      (i > 0 && (frame.frame !== frames[i-1].frame+1 || frame.observed_t <= frames[i-1].observed_t)))) {
+    throw Error('Invalid frame index, source time or local PNG path.');
+  }
+  const choices = [["original", `${review.camera_mode === 'fixed' ? 'Fixed camera (explicit export)' : 'Estimated translation (original)'} · ${list(review.search?.paths).length} alternatives`]];
+  if (review.fixed_camera_search) choices.push(["fixed", `Fixed-camera comparison · ${list(review.fixed_camera_search.paths).length} alternatives`]);
+  choices.forEach(([value,label])=>{const option=node('option',label);option.value=value;$('camera').append(option);});
+  $('camera').value='original';
+  $('camera').onchange=()=>{if(['original','fixed'].includes($('camera').value) && ($('camera').value!=='fixed' || review.fixed_camera_search)){cameraMode=$('camera').value;renderSearch();}};
+  renderSearch();
+  frames.forEach((frame,index)=>{const option=node('option',`Frame ${frame.frame}`);option.value=String(index);$('frame').append(option);});
+  $('stage').style.setProperty('--native-width',`${review.width}px`);
+  $('original').onload=()=>{
+    imageReady=$('original').naturalWidth===review.width && $('original').naturalHeight===review.height;
+    $('image-status').textContent=imageReady ? 'Original PNG · native dimensions verified.' : 'Unexpected image dimensions. Component lookup and boxes disabled.';
+    lookupState();
+    if(imageReady && pendingComponent!==null) {const index=pendingComponent;pendingComponent=null;inspectComponent(index);}
+    else if(!imageReady)clearSelection('Component lookup unavailable: unexpected image dimensions.');
+    renderBoxes();
+  };
+  $('original').onerror=()=>{imageReady=false;clearSelection('Component lookup unavailable: original PNG failed to load.');lookupState();$('image-status').textContent='Original PNG failed to load. Keep the source folder beside this page.';};
+  $('original').onclick=event=>{
+    if (!imageReady) return;
+    const rect=$('original').getBoundingClientRect();
+    if (!(rect.width>0 && rect.height>0)) return;
+    const x=(event.clientX-rect.left)*review.width/rect.width,y=(event.clientY-rect.top)*review.height/rect.height;
+    const hits=[];list(frames[frameIndex].candidates).forEach((component,index)=>{const b=boxFor(component);if(b && x>=b[0] && x<b[0]+b[2] && y>=b[1] && y<b[1]+b[3])hits.push(index);});
+    if(hits.length===1)inspectComponent(hits[0]);
+    else clearSelection(hits.length ? `Overlapping original component indices: ${hits.join(', ')}. Choose an index below.` : 'No component box at this pixel. Choose an original index below.');
+  };
+  $('paths').onchange=()=>{if(/^\d+$/.test($('paths').value))selectPath(Number($('paths').value));};
+  $('previous').onclick=()=>selectPath(selectedPath-1); $('next').onclick=()=>selectPath(selectedPath+1);
+  $('frame').onchange=()=>{if(/^\d+$/.test($('frame').value))openFrame(Number($('frame').value));};
+  $('lookup').onclick=()=>{const value=$('component').value;inspectComponent(/^\d+$/.test(value)?Number(value):-1);};
+  $('overlays').onchange=renderBoxes;
+  $('native').onchange=()=>{$('stage').className=$('native').checked?'stage native':'stage';};
+  openFrame(0);
+}
+try { initialize(); } catch (error) {
+  $('status').textContent=`Cannot open this review: ${error.message}`;
+  $('lookup').disabled=true; $('frame').disabled=true; $('overlays').disabled=true;
+  $('raw').removeAttribute('href');
+}
+</script>
+</body>
+</html>

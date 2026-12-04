@@ -16,6 +16,59 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Following a ball across five frames
+
+On a newly marked phone flight, per-frame contrast put a different region
+first on every frame. The highest-ranked five-frame path followed the
+descending green tennis ball on **all five frames**. It also followed a dark
+ball on all five frames of a July recording, up from one first-ranked
+position. The path search links observed component centers and ranks their
+fit over the recorded time intervals. A reviewer can inspect all five
+original crops and compare competing paths.
+
+| Phone window | First-ranked individual regions on target | First-ranked unseeded path on target | With a reviewer-selected component |
+| --- | ---: | ---: | ---: |
+| Newly marked bright flight | 0/5 | **5/5** | 5/5 |
+| July dark ball | 1/5 | **5/5** | 5/5 |
+| Earlier bright tennis-ball flight | 0/5 | 0/5 | **5/5** |
+| Earlier red-ball window | 0/5 | 0/5 | 2/5 |
+| Second red-ball window | 0/5 | 2/5 | 2/5 |
+
+The earlier tennis ball ranked 30th, 45th, 57th, 64th and 9th on individual
+frames. The unseeded search kept the top 32 components per frame and
+therefore could not recover the whole flight. Selecting the ball’s first
+component allowed the local search to follow it on all five frames. In
+the first red-ball window two frames lacked a component within the marked
+radius. In the second window a visible red fragment lay outside the tight
+center tolerance on the early frames. Those misses alone cannot establish
+an identity switch.
+
+On a synthetic camera pan, correcting for translation raised the ball from
+first place in 15/28 windows to first in **28/28**. On a plain background
+the translation estimate followed the only moving ball. Correction then
+lost it in all 28 windows, while the fixed-camera search recovered it in
+all 28. A moving face-like patch produced paths in every fixed-camera
+window. Two objects taking over each other’s motion produced a first-ranked
+identity switch in four windows. These are review proposals.
+
+The marked phone windows became available **0.299–0.374 seconds** after
+their first observation. The new bright flight was marked from source
+pixels before scoring. It came from a different recording than the earlier
+tennis ball and shares a recording with the second red-ball window. The
+five selected windows are diagnostic examples.
+
+We replayed the automatic counter separately. On the outdoor original at
+640, the packaged tracker retained the eight pre-fix flights and the
+recovered reception. Its one previously reviewed false catch was still
+present. The cascade retained 177/177 complete flights, and the indoor
+window retained 5/5 at both detector sizes, with zero extras in those
+scored windows. On four other phone replays, all 66 confirmations
+retained their trajectories and issue times. Fresh inference on two
+phone originals also reproduced the previous detector rows and counts
+(11 and five).
+[Outdoor fragment and transfer checks](#checking-that-a-catch-survives-a-fragment-merge) ·
+[Inspect paths or select a component](center-review.md#compare-five-frame-motion-paths)
+
 ## Distinguishing a ball from the background it uncovers
 
 On a phone recording of a bright tennis ball, a motion component landed
