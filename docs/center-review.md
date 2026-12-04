@@ -1200,6 +1200,48 @@ of abstentions. These edge rows have empty candidates. Processing retains only a
 bounded window of reduced grayscale frames, and the JSON contains geometry and
 measurements without image arrays or duplicate detector streams.
 
+### Find a starting box from moving fragments
+
+When the detector misses a ball, two parts of its silhouette can still
+move together. To list nearby parts with compatible motion, run
+
+```bash
+juggletrack balls propose-temporal practice.mp4 --pair-fragments --out review/motion-bank.json
+```
+
+Each frame keeps the original temporal components in `candidates`. The new
+`fragment_pairs` and `moving_singles` lists carry one-based ranks and
+zero-based indices into the current and previous frames' components. Pair
+centers weight the two centroids by their areas. Their boxes enclose both
+components. Pair rank favors similar displacements, close regions and
+similar areas. Single rank favors stronger darkening among components with
+a plausible previous position. Rank expresses geometric preference, not a
+probability that the box contains a ball.
+
+To inspect a rank on the original pixels, use that frame number and rank.
+For example, if frame 91 has a first-ranked pair, run
+
+```bash
+juggletrack balls inspect-motion-seed practice.mp4 --frame 91 --kind pair --rank 1 \
+  --max-frames 8 --preview-merged-seed --out review/pair-91
+```
+
+Open `review/pair-91/index.html`. Turn on the overlays to see the two
+predecessor regions, their current boxes, and the enclosing box that starts
+the tracker. Use `--kind single` to inspect an individual component. The
+command recomputes the candidates from the video and needs no drawn region.
+The output directory must be new. `report.json` records the original image
+digests, selected components, native times and conditional results. The
+optional foreground preview can suggest unconfirmed positions when the
+ordinary track stops on its first step.
+
+Check the **availability frame** before interpreting any motion. A proposal
+on frame 91 requires pixels through frame 96. Positions recovered on frames
+92–95 are already in the past when the seed first becomes available. Similar
+motion can join two separate balls or pieces of clothing. Use the raw images
+to judge what the regions belong to.
+[Measured seed accuracy and false joins](practice-results.md#starting-a-track-from-two-motion-fragments)
+
 ## Label visible prop and hand pixels
 
 Use this review when a component follows a plausible center but may also

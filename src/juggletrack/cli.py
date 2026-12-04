@@ -1740,6 +1740,8 @@ def review_template_events(
 def propose_temporal(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     out: Path = typer.Option(..., help="Write a NEW source-bound review JSON, not detector JSONL"),
+    pair_fragments: bool = typer.Option(False, "--pair-fragments",
+                                       help="Also rank nearby components that move together as offline seed proposals."),
 ) -> None:
     """Review unseeded temporal silhouettes; requires five future source frames."""
     import cv2
@@ -1751,11 +1753,40 @@ def propose_temporal(
         if out.exists():
             raise ValueError("temporal output must be a new file")
         report = temporal_report(video)
+        if pair_fragments:
+            from juggletrack.data.motion_seed import add_motion_seeds
+
+            add_motion_seeds(report)
         with _atomic_report(out, overwrite=False) as path:
             path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     except (OSError, ValueError, cv2.error) as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo(f"Saved {report['candidate_count']} review-only temporal candidates -> {out}")
+
+
+@balls.command("inspect-motion-seed")
+def inspect_motion_seed(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    frame: int = typer.Option(..., min=0, help="Original frame containing the motion proposal"),
+    rank: int = typer.Option(1, min=1, help="One-based rank among the chosen kind"),
+    kind: str = typer.Option("pair", help="Inspect a moving pair or a single component (pair or single)"),
+    max_frames: int = typer.Option(8, min=1, help="Maximum tracking frames including the seed"),
+    preview_merged_seed: bool = typer.Option(False, "--preview-merged-seed",
+                                            help="Also inspect an unconfirmed foreground path after a merged first step"),
+    out: Path = typer.Option(..., help="New directory for original images and the offline inspection"),
+) -> None:
+    """Inspect a temporal seed and follow its bounding box on the original video."""
+    import cv2
+
+    from juggletrack.data.motion_seed import export_motion_seed
+
+    try:
+        report = export_motion_seed(video, frame=frame, kind=kind, rank=rank, max_frames=max_frames,
+                                    preview_merged_seed=preview_merged_seed, out=out)
+    except (OSError, ValueError, cv2.error) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Frame {frame} {kind} #{rank} available at frame {report['available_frame']} "
+               f"({report['lookahead_s']:.3f} s later). Open {out / 'index.html'}")
 
 
 @balls.command("propose-templates")

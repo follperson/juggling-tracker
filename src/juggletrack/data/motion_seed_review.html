@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Inspect a motion seed</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#11151b;color:#eef2f8}
+body{max-width:1250px;margin:auto;padding:20px}h1{font-size:1.65rem;margin:0 0 10px}p{line-height:1.5;max-width:100ch}
+.caution{border-left:4px solid #ffc878;background:#241e15;padding:10px 14px}.toolbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:16px 0}
+button,select{font:inherit;background:#202b39;color:inherit;border:1px solid #8292a7;border-radius:4px;padding:8px}button:disabled{opacity:.4}label{display:inline-flex;align-items:center;gap:6px}a{color:#9cdbff}
+.readout{font:.88rem/1.6 ui-monospace,monospace;overflow-wrap:anywhere}.viewport{overflow:auto;max-height:78vh;background:#070a0e;border:1px solid #465469}.stage{position:relative;width:var(--native-width);max-width:100%;line-height:0}.viewport.native .stage{max-width:none}.stage img{display:block;width:100%;height:auto}.overlay{position:absolute;pointer-events:none;box-sizing:border-box;box-shadow:0 0 0 1px #111}.piece{border:2px dashed #5ae5df}.union{border:2px solid #ffda77}.track{border:2px solid #91baff;border-radius:50%;background:#182d5b}.foreground{border:2px dashed #ef9aff;border-radius:50%;background:#40184b}.key{display:flex;gap:18px;flex-wrap:wrap;font-size:.9rem}.swatch{display:inline-block;width:15px;height:12px;vertical-align:middle;margin-right:5px}.swatch.piece,.swatch.union,.swatch.track,.swatch.foreground{background:none}#status{min-height:1.5em;color:#ffda77}details{margin-top:18px}summary{cursor:pointer}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1>Inspect a motion seed</h1>
+<p class="caution">Motion components and the selected region are hypotheses, not confirmed ball identity. Following tracker centers are conditional on this seed. Foreground proposals remain unconfirmed. This review does not authorize a seed or add anything to the counter.</p>
+<p id="selection" class="readout"></p>
+<p id="availability" class="readout"></p>
+<div class="toolbar" aria-label="Source frame navigation">
+<button id="previous" type="button" aria-label="Previous exported frame">← Previous</button>
+<label for="frame">Source frame <select id="frame"></select></label>
+<button id="next" type="button" aria-label="Next exported frame">Next →</button>
+</div>
+<div class="toolbar">
+<label><input type="checkbox" id="overlays"> Show hypothesis overlays</label>
+<label><input type="checkbox" id="native"> Native pixel scale</label>
+<a id="original">Open untouched source PNG</a>
+</div>
+<p id="timing" class="readout" aria-live="polite"></p>
+<p id="estimates" class="readout"></p>
+<p id="status" role="status" aria-live="polite">Loading original source image…</p>
+<div class="viewport" id="viewport"><div class="stage" id="stage"></div></div>
+<p class="key" aria-label="Overlay legend">
+<span><i class="swatch piece"></i> Source components</span>
+<span><i class="swatch union"></i> Selected region</span>
+<span><i class="swatch track"></i> Conditional tracker center</span>
+<span><i class="swatch foreground"></i> Unconfirmed foreground proposal</span>
+</p>
+<details><summary>Source evidence</summary><p id="evidence" class="readout"></p></details>
+<script id="report" type="application/json"><!--MOTION-SEED-REPORT--></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const report = JSON.parse($('report').textContent);
+const finite = value => typeof value === 'number' && Number.isFinite(value);
+const point = value => Array.isArray(value) && value.length === 2 && value.every(finite) && value[0] >= 0 && value[1] >= 0 && value[0] <= report.width && value[1] <= report.height;
+const box = value => Array.isArray(value) && value.length === 4 && value.every(finite) && value[0] >= 0 && value[1] >= 0 && value[2] <= report.width && value[3] <= report.height && value[2] > value[0] && value[3] > value[1];
+const safeImage = value => typeof value === 'string' && /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[a-zA-Z0-9_./-]+\.png$/i.test(value);
+const seconds = value => finite(value) ? value.toFixed(6) + ' s' : 'unavailable';
+const stage = $('stage');
+let selected = Math.max(0, report.frames.findIndex(row => row.frame_idx === report.observed_frame));
+let image = null;
+let ready = false;
+function roles(row) {
+  const labels = [];
+  if (row.frame_idx === report.observed_frame - 1) labels.push('previous source context');
+  if (row.frame_idx === report.observed_frame) labels.push('seed source frame');
+  if (row.frame_idx === report.available_frame) labels.push('seed availability frame');
+  return labels.join('; ');
+}
+function clearOverlays() { stage.querySelectorAll('.overlay').forEach(node => node.remove()); }
+function addBox(bounds, className, title) {
+  if (!box(bounds)) return;
+  const node = document.createElement('span');
+  node.className = 'overlay ' + className;
+  node.title = title;
+  node.setAttribute('aria-hidden', 'true');
+  node.style.left = `${100 * bounds[0] / report.width}%`;
+  node.style.top = `${100 * bounds[1] / report.height}%`;
+  node.style.width = `${100 * (bounds[2] - bounds[0]) / report.width}%`;
+  node.style.height = `${100 * (bounds[3] - bounds[1]) / report.height}%`;
+  stage.append(node);
+}
+function addCenter(center, className, title) {
+  if (!point(center)) return;
+  const node = document.createElement('span');
+  node.className = 'overlay ' + className;
+  node.title = title;
+  node.setAttribute('aria-hidden', 'true');
+  node.style.left = `${100 * center[0] / report.width}%`;
+  node.style.top = `${100 * center[1] / report.height}%`;
+  node.style.width = '12px'; node.style.height = '12px';
+  node.style.transform = 'translate(-50%,-50%)';
+  stage.append(node);
+}
+function renderOverlays() {
+  clearOverlays();
+  if (!ready || !$('overlays').checked) return;
+  const row = report.frames[selected];
+  let components = [];
+  if (row.frame_idx === report.observed_frame - 1) components = report.selection.previous_components || [];
+  if (row.frame_idx === report.observed_frame) {
+    components = report.selection.components || [];
+    addBox(report.selection.box_px, 'union', 'Selected source region; identity unconfirmed');
+  }
+  components.forEach(component => addBox(component.box_px, 'piece', 'Source component; identity unconfirmed'));
+  if (row.track && row.track.status === 'observed') addCenter(row.track.center_px, 'track', 'Conditional tracker center');
+  if (row.foreground && row.foreground.status === 'proposed') addCenter(row.foreground.center_px, 'foreground', 'Unconfirmed foreground proposal');
+}
+function estimateText(row) {
+  const items = [];
+  if (row.track) items.push('Conditional tracker: ' + row.track.status + (row.track.status === 'seed' ? ' (selected region, not an automatic observation)' : ''));
+  if (row.foreground) items.push('Unconfirmed foreground: ' + row.foreground.status + (row.foreground.stop_reason ? ' — ' + row.foreground.stop_reason : ''));
+  if (!items.length) return 'Source context only; no following estimate on this frame.';
+  // The tracker uses this frame and the selected seed. The seed bank itself needs future source context.
+  items.push('Earliest source availability for these seed-conditioned estimates: ' + seconds(Math.max(report.available_t, row.t)) + '; not wall-clock latency.');
+  return items.join('. ');
+}
+function showFrame(index) {
+  selected = Math.max(0, Math.min(report.frames.length - 1, index));
+  const row = report.frames[selected];
+  $('frame').value = String(selected);
+  $('previous').disabled = selected === 0;
+  $('next').disabled = selected === report.frames.length - 1;
+  ready = false;
+  stage.replaceChildren();
+  $('original').removeAttribute('href');
+  const phase = row.t < report.available_t ? 'retrospective: before seed availability' : 'at or after seed availability';
+  $('timing').textContent = `Frame ${row.frame_idx}${roles(row) ? ' — ' + roles(row) : ''}. Native PTS ${seconds(row.source_pts_s)}; normalized source time ${seconds(row.t)}. ${phase}.`;
+  $('estimates').textContent = estimateText(row);
+  $('evidence').textContent = `Source SHA-256: ${report.source_sha256}. Native display: ${report.width} × ${report.height}. Frame RGB SHA-256: ${row.frame_rgb_sha256}. PNG: ${row.image}.`;
+  if (!safeImage(row.image)) {
+    image = null;
+    $('status').textContent = 'Invalid source image path. Overlays are unavailable.';
+    return;
+  }
+  image = document.createElement('img');
+  const currentImage = image;
+  image.alt = `Untouched original source frame ${row.frame_idx}`;
+  image.onload = () => {
+    if (image !== currentImage) return;
+    ready = image.naturalWidth === report.width && image.naturalHeight === report.height;
+    $('status').textContent = ready ? 'Original source image loaded. Overlays are optional.' : 'Unexpected native image dimensions. Overlays are unavailable.';
+    renderOverlays();
+  };
+  image.onerror = () => {
+    if (image !== currentImage) return;
+    ready = false;
+    $('status').textContent = 'Original source image failed to load. Overlays are unavailable.';
+    clearOverlays();
+  };
+  $('status').textContent = 'Loading original source image…';
+  $('original').href = row.image;
+  image.src = row.image;
+  stage.append(image);
+}
+report.frames.forEach((row, index) => {
+  const option = document.createElement('option');
+  option.value = String(index);
+  option.textContent = `${row.frame_idx}${roles(row) ? ' — ' + roles(row) : ''}`;
+  $('frame').append(option);
+});
+stage.style.setProperty('--native-width', report.width + 'px');
+$('selection').textContent = `Selected ${report.selection.kind} rank ${report.selection.rank}; source region [${report.selection.box_px.join(', ')}] native pixels.${point(report.selection.center_px) ? ' Component-derived center [' + report.selection.center_px.map(value => value.toFixed(2)).join(', ') + '].' : ''} Ranked geometry does not establish identity.`;
+$('availability').textContent = `Seed observed at frame ${report.observed_frame}, ${seconds(report.observed_t)}; available at frame ${report.available_frame}, ${seconds(report.available_t)}. Source lookahead ${seconds(report.available_t - report.observed_t)}. Earlier following positions are retrospective when this seed becomes available.`;
+$('previous').onclick = () => showFrame(selected - 1);
+$('next').onclick = () => showFrame(selected + 1);
+$('frame').onchange = () => showFrame(Number($('frame').value));
+$('overlays').onchange = renderOverlays;
+$('native').onchange = () => $('viewport').classList.toggle('native', $('native').checked);
+showFrame(selected);
+</script>
+</body>
+</html>
