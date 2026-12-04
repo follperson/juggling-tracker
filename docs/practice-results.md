@@ -1,9 +1,9 @@
-# Practice counter results through December 3, 2026
+# Practice counter results through December 4, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
 in the normal-speed indoor phone window at both 640 and 1,280 pixels. The
-December 1 regression replay found zero duplicate or unmatched reports on the
+December 4 replay found zero duplicate or unmatched reports on the
 complete cascade and zero extras in the indoor window. The cascade ledger
 also contains one opening partial flight, which the scorer excludes.
 [Cascade recovery and timing](cascade-apex-recovery.md)
@@ -1189,19 +1189,30 @@ previous release.
 An early candidate and its baseline each reported eight outdoor catches.
 Comparing the two saved live ledgers found seven identical flight fits. The
 unmatched fit in each ledger was its first confirmation. Source frames showed
-two different receptions on opposite hands. The released fix retained all eight
-original fits and added the missing reception as the ninth catch.
+two different receptions on opposite hands.
 
-Fresh 640-pixel inference on the outdoor video reproduced all nine live
-confirmations. It issued the recovered catch at frame 95 (3.951 seconds).
-Whole-recording analysis reproduced its four automatic catches and the fitted
-flight for the fifth, source-reviewed reception. Fresh inference on a separate July
-phone reproduced the 11 catches from the fragment fix, including its four
-previously reviewed additions. The December phone kept its five automatic
-catches. All 57 offline replay inputs matched the verified fragment-fix
-release. The 20 source-clock live replays also matched the subsequent release that shortened the wait for confirmation.
-Both original-speed indoor analyses scored 5/5 with zero extras. The long
-cascade retained 177/177 complete flights with zero duplicates or extras.
+On December 4 we checked the fix on main at `a18f72b`. In fresh 640-pixel
+inference on the same outdoor original, the version before the fix issued
+eight confirmations. Current live replay kept all eight of those fitted
+trajectories and added the reviewed reception. The ball was last free on
+frame 59 (2.454 s) and first visibly held on frame 60 (2.496 s). The counter
+estimated contact at 2.423 s and issued the confirmation on frame 95
+(3.951 s). A different confirmation, number 3, still counted a slip. The
+complete-recording analysis kept its four automatic catches. Accepting the
+marked reception in source review brings that total to five.
+
+| Transfer check | December 4 result |
+| --- | --- |
+| Two other phone originals, fresh 640-pixel inference | July reproduced 11 automatic catches, including the four additions previously verified on video. December reproduced five. Detector rows and every reported catch and fit matched the fragment-fix reference for each phone. |
+| Long cascade and normal-speed indoor phone | 177/177 complete flights on the cascade, with zero duplicates or unmatched reports. The indoor window retained 5/5 reviewed trajectories at both 640 and 1,280, with zero extras. |
+| Four other phone recordings, saved detections on their original clocks | All 66 live confirmations matched the release reference, including their fitted trajectories, estimated catch times and issue times. |
+| 57 offline replays, saved detections | Every complete result matched the fragment-fix release. Only the outdoor target and July transfer clip differed from the version before the fix. |
+
+The phone comparisons establish which events changed on these recordings.
+Only the marked intervals and individually reviewed receptions have source
+judgments. Across the wider panel of 20 live replays, all 533 confirmations
+matched the release that shortened the wait for confirmation. The panel
+includes both half-rate phases and both live matching modes.
 
 The saved-ledger comparison reports old and new confirmation indices for each
 exactly matching trajectory. This makes a catch swap visible even when both
