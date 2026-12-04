@@ -92,7 +92,7 @@ def _load_replay(
     try:
         dets = parse_detections_jsonl(io.BytesIO(source_bytes), detections)
         if frame_count is not None:
-            check_frames_in_video(dets, frame_count)
+            check_frames_in_video(dets, frame_count, video_path=video)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint=param_hint) from exc
     if provenance is not None:
@@ -273,11 +273,10 @@ def analyze(
                 profiles.append(BallProfile.model_validate_json(path.read_bytes()))
         except (OSError, ValueError) as exc:
             raise typer.BadParameter(str(exc), param_hint="--recovery-profile") from exc
-    explicit_pixels = bool(recover_color_runs or profiles)
     if detections is not None:
-        # Pixel recovery validates against its completed decode instead of a
-        # potentially stale header, before run_offline writes any artifacts.
-        source = _load_replay(detections, video, validate_frames=not explicit_pixels)
+        # Let run_offline reuse any recovery decode for validation and retain
+        # the observed span when a stale header requires an EOF check.
+        source = _load_replay(detections, video, validate_frames=False)
     else:
         from juggletrack.detect.yolo import YOLODetector
 
@@ -291,10 +290,10 @@ def analyze(
             out_dir=out_dir, save_intermediates=save_intermediates, stride=stride,
             config=config, recover_color_runs=recover_color_runs,
             recovery_profiles=profiles, profile_motion_recovery=profile_motion_recovery,
-            validate_source_frames=explicit_pixels,
+            validate_source_frames=detections is not None,
         )
     except ValueError as exc:
-        if detections is not None and explicit_pixels:
+        if detections is not None:
             raise typer.BadParameter(str(exc), param_hint="--detections") from exc
         raise
     if "frames_decoded" in session.meta:
@@ -773,6 +772,53 @@ def detection_eval(
     typer.echo(f"center precision {precision}, recall {recall}; "
                f"duplicate candidates {report['duplicate_fp']}, "
                f"other false positives {report['background_fp']} -> {out}")
+
+
+@app.command("drop-warning-eval")
+def drop_warning_eval(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    timeline: Path = typer.Argument(..., exists=True, dir_okay=False, help="Saved live drop timeline"),
+    detections: Path = typer.Argument(..., exists=True, dir_okay=False, help="Detection stream used in replay"),
+    review: Path = typer.Argument(..., exists=True, dir_okay=False, help="Source-bound reviewed trial JSON"),
+    out: Path = typer.Option(..., help="New JSON report path"),
+) -> None:
+    """Measure when a recorded drop signal first appeared in each reviewed trial."""
+    import hashlib
+
+    from juggletrack.data.drop_interval_timeline import validate_timeline_binding
+    from juggletrack.data.review import _source_frame_pts
+    from juggletrack.eval.drop_warning import score_warning_trials
+    from juggletrack.pipeline.source_binding import sha256_file
+
+    try:
+        _check_report_output(out, [video, timeline, detections, review])
+        source_hash = sha256_file(video)
+        stream_hash = sha256_file(detections)
+        timeline_bytes = timeline.read_bytes()
+        review_bytes = review.read_bytes()
+        recorded = json.loads(timeline_bytes)
+        labels = json.loads(review_bytes)
+        if not isinstance(recorded, dict):
+            raise ValueError("expected a live timeline object")
+        validate_timeline_binding(recorded, source_hash, stream_hash, require_all_file_clocks=True)
+        if (not isinstance(labels, dict) or type(labels.get("schema_version")) is not int
+                or labels["schema_version"] != 1 or labels.get("source_sha256") != source_hash):
+            raise ValueError("review must use schema_version 1 and match the supplied video SHA-256")
+        if labels.get("review_method") not in ("human", "model_assisted"):
+            raise ValueError("review_method must be human or model_assisted")
+        pts = _source_frame_pts(video)
+        result = score_warning_trials(recorded, pts, labels.get("trials"))
+        if sha256_file(video) != source_hash:
+            raise ValueError("video changed while reading source timestamps")
+        result.update(source_sha256=source_hash, detections_sha256=stream_hash,
+                      timeline_sha256=hashlib.sha256(timeline_bytes).hexdigest(),
+                      review_sha256=hashlib.sha256(review_bytes).hexdigest(),
+                      review_method=labels["review_method"], source_pts_offset_s=pts[0])
+        with _atomic_report(out, overwrite=False) as temporary:
+            temporary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Scored {len(result['trials'])} reviewed trials. Report saved to {out}")
 
 
 @app.command()

@@ -81,12 +81,23 @@ def parse_detections_jsonl(rows: Iterable[bytes | str], path: str | Path) -> lis
     return dets
 
 
-def check_frames_in_video(dets: list[Detection], frame_count: int) -> None:
+def check_frames_in_video(
+    dets: list[Detection], frame_count: int, *, video_path: str | Path | None = None,
+) -> None:
     """Raise ValueError when a detection's frame lies outside [0, frame_count).
 
     This catches detections from a longer video, not every mismatched pair.
+    If frame_count is a header estimate, supply video_path to verify apparent
+    overruns by decoding to EOF. Frames within the header need no pixel pass.
     """
     bad = next((d.frame_idx for d in dets if not 0 <= d.frame_idx < frame_count), None)
+    if bad is not None and bad >= 0 and video_path is not None:
+        # Container counts can round down (e.g. NUT reports 2399 for 2400
+        # decodable frames). Sequential decoding is authoritative; seeking to
+        # the disputed frame is not reliable across codecs/backends.
+        with VideoReader(video_path) as reader:
+            frame_count = sum(1 for _ in reader.frames())
+        bad = next((d.frame_idx for d in dets if not 0 <= d.frame_idx < frame_count), None)
     if bad is not None:
         raise ValueError(
             f"detection at frame {bad} is outside the video's {frame_count} frames; "

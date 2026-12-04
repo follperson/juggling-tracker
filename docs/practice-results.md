@@ -16,6 +16,58 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Drop signal timing on reviewed losses
+
+A newly collected home recording contained two visible misses by the primary
+juggler. Two model-assisted reviewers independently watched original frames
+before seeing detector output. They agreed on an orange ball that passed the
+receiving hand and bounced off a table, and on a dark ball that escaped a
+second attempted reception. They also identified deliberate placement and
+successful collection. An ambiguous bounce and the other person's reception
+were excluded. This was one development session. Validation and final-audit
+recordings stayed closed.
+
+Each loss trial began about one second before the earliest plausible loss and
+continued about three seconds after definite escape. The seven no-loss trials
+covered 21.22 seconds of controlled juggling, collection and deliberate stops.
+Both resolutions used the same source frames, model, confidence and live settings.
+
+| Detector size | First diagnostic during orange-ball loss trial | First diagnostic during dark-ball loss trial | Diagnostic starts during no-loss trials | Visible drop confirmations during all nine trials |
+| --- | --- | --- | ---: | ---: |
+| 640 | None | None | 1 | 0 |
+| 1,280 | 0.10–0.33 seconds after loss onset | None | 0 | 0 |
+
+At 640 the engine sampled the two loss trials 43 and 45 times. Its only
+diagnostic start in the reviewed windows occurred during controlled juggling
+and was later retracted. At 1,280 the diagnostic in the orange-ball trial
+also retracted. Neither resolution produced an advance signal. In a separate
+check against visible ball centers marked from the source, increasing the
+resolution raised the matches from 3/5 to 4/5 for the orange ball and from
+0/4 to 1/4 for the dark ball. Those nine positions measure localization on
+selected frames. We also projected the 1,280 diagnostic's fitted trajectory
+onto the five marked orange-ball frames. It missed the marked ball on all
+five, by 18–162 pixels in a 352-pixel-wide image. A signal close in time
+would have given this tracker credit for the wrong flight. The next
+comparison needs other performers and source-marked ball identities.
+
+On an earlier phone recording, the first provisional signal arrived on the
+last frame of the reviewed loss-onset bracket. The visible drop counter
+changed **2.37–2.41 seconds after onset**. On a second previously reviewed
+phone, two losses had no signal in the selected windows. These measurements
+describe when the tracker could react to particular events. A candidate
+appearing before a counter update can still be too late to warn a juggler.
+
+The home recording has 12 missing presentation timestamps in its first
+2,400 displayed frames. For replay, a lossless copy retained all 2,400
+decoded pictures, preserved every available timestamp relative to the
+first frame and used decoder best-effort timestamps for those 12 frames.
+All marked boundaries had original timestamps. The replay container reported
+2,399 frames, and the 1,280 detector found a ball on the 2,400th frame.
+Saved-detection replay now checks an apparent overrun by decoding the video.
+It accepts this last frame and rejects a detection beyond the actual end.
+The trace, detector stream, review and timing report are bound to the exact replay file.
+[Run the source-bound evaluation](drop-audit.md#measure-when-a-signal-reached-the-live-tracker)
+
 ## Following a ball across five frames
 
 On a newly marked phone flight, per-frame contrast put a different region
