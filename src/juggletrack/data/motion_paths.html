@@ -141,6 +141,7 @@ function renderSearch() {
   const search = cameraMode === 'fixed' ? review.fixed_camera_search : review.search || {};
   const pruning = search.pruning || {};
   selectedPath = null; cropButtons.length = 0; clearSelection();
+  $('overlays').checked = false;
   $('previous').disabled = true; $('next').disabled = true;
   $('paths').replaceChildren(); $('crops').replaceChildren();
   $('path-detail').textContent = 'Select a path to compare its five observations.';

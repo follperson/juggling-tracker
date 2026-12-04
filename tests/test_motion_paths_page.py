@@ -174,6 +174,7 @@ assert(selectedComponent===null && elements.selection.textContent.includes('Over
 inspectComponent(0);elements.camera.value='fixed';elements.camera.onchange();
 assert(selectedComponent===null && !elements.selection.textContent.includes('Retained path ranks'),'mode clears lookup');
 assert(elements.stage.querySelectorAll('.overlay').length===0,'mode clears old overlay');
+assert(!elements.overlays.checked,'mode resets overlay checkbox to match cleared boxes');
 inspectComponent(0);openFrame(1);
 assert(!imageReady && elements.lookup.disabled && elements.overlays.disabled,'loading gates controls');
 assert(elements.stage.querySelectorAll('.overlay').length===0,'loading clears boxes');
