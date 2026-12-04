@@ -93,3 +93,99 @@ def test_reports_oversized_box_at_correct_center_through_cli(review_inputs, tmp_
     assert "labeled area 1/1" in result.output
     report = json.loads(out.read_bytes())
     assert report["box_localization"]["targets"][0]["area_ratio"] == pytest.approx(16)
+
+
+@pytest.mark.parametrize("binding", ["matching", "wrong_source", "stale", "old_report"])
+def test_saved_detector_source_binding_checked(review_inputs, tmp_path, binding):
+    video, detections, _ = review_inputs
+    meta = dict(detector_binding_version=1, detector_detections_filename=detections.name,
+                detector_detections_sha256=hashlib.sha256(detections.read_bytes()).hexdigest(),
+                detector_source_sha256=hashlib.sha256(video.read_bytes()).hexdigest())
+    if binding == "wrong_source":
+        meta["detector_source_sha256"] = "f" * 64
+    elif binding == "stale":
+        meta.update(detector_detections_sha256="a" * 64, detector_source_sha256="f" * 64)
+    elif binding == "old_report":
+        meta = {"video_path": "different.mp4"}
+    detections.with_name("analysis.json").write_text(json.dumps({"meta": meta}))
+    out = tmp_path / "report.json"
+    result = run(review_inputs, out)
+    assert result.exit_code == (2 if binding == "wrong_source" else 0), result.output
+    assert out.exists() == (binding != "wrong_source")
+    if binding == "wrong_source":
+        assert "source SHA-256 disagrees" in " ".join(result.output.split())
+    else:
+        status = json.loads(out.read_bytes())["detector_source_binding"]
+        assert status == ("verified_detector_source" if binding == "matching" else "unbound")
+
+
+def test_report_hashes_the_input_snapshots_scored(review_inputs, tmp_path, monkeypatch):
+    from juggletrack.eval import reviewed_centers
+
+    _, detections, labels = review_inputs
+    labels_digest = hashlib.sha256(labels.read_bytes()).hexdigest()
+    detections_digest = hashlib.sha256(detections.read_bytes()).hexdigest()
+    evaluate = reviewed_centers.evaluate_reviewed_centers
+
+    def replace_inputs(*args, **kwargs):
+        labels.write_text("{}")
+        detections.write_text("")
+        return evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(reviewed_centers, "evaluate_reviewed_centers", replace_inputs)
+    out = tmp_path / "report.json"
+    result = run(review_inputs, out)
+    assert result.exit_code == 0, result.output
+    report = json.loads(out.read_bytes())
+    assert report["labels_sha256"] == labels_digest
+    assert report["detections_sha256"] == detections_digest
+    assert (report["tp"], report["fp"], report["fn"]) == (1, 0, 1)
+
+
+@pytest.mark.parametrize("past_end", [False, True])
+@pytest.mark.parametrize("review_tail", [False, True])
+def test_underreported_header_uses_decoded_bounds(
+    review_inputs, tmp_path, monkeypatch, past_end, review_tail,
+):
+    video, detections, labels = review_inputs
+    original_init = VideoReader.__init__
+
+    def underreported_init(self, path):
+        original_init(self, path)
+        if str(path) == str(video):
+            self.info.frame_count = 3  # Four frames really decode.
+
+    monkeypatch.setattr(VideoReader, "__init__", underreported_init)
+    doc = json.loads(labels.read_text())
+    if not review_tail:
+        doc["frames"] = doc["frames"][:1]
+        labels.write_text(json.dumps(doc))
+    final = json.loads(labels.read_text())["frames"][-1]
+    idx = 4 if past_end else 3
+    save_detections_jsonl([Detection(frame_idx=idx, t=.1, x=.5, y=.5)], detections)
+    out = tmp_path / "report.json"
+    result = run(review_inputs, out)
+    assert result.exit_code == (2 if past_end else 0), result.output
+    assert out.exists() == (not past_end)
+    if past_end:
+        assert "frame 4" in " ".join(result.output.split())
+    else:
+        report = json.loads(out.read_text())
+        assert report["n_reviewed_frames"] == len(doc["frames"])
+        assert final["frame_idx"] == (3 if review_tail else 0)
+
+
+@pytest.mark.parametrize("alias", ["direct", "hardlink", "symlink"])
+def test_report_preserves_detector_sidecar(review_inputs, tmp_path, alias):
+    _, detections, _ = review_inputs
+    sidecar = detections.with_name("analysis.json")
+    original = '{"meta": {}}'
+    sidecar.write_text(original)
+    out = sidecar if alias == "direct" else tmp_path / "out.json"
+    if alias == "hardlink":
+        os.link(sidecar, out)
+    elif alias == "symlink":
+        out.symlink_to(sidecar)
+    result = run(review_inputs, out)
+    assert result.exit_code == 2, result.output
+    assert sidecar.read_text() == original

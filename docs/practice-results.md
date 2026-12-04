@@ -16,6 +16,41 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Synthetic fine-tuning on two real recordings
+
+A reviewer marked visible balls in six preselected frames from a home video
+and six from a portrait phone recording, before seeing predictions. The
+shipped detector located 5 of 11 known balls in the home video and 12 of 18
+on the phone. The real-only fine-tune located 0 and 8. The mixed real and
+synthetic fine-tune located 0 and 1. On the six fully reviewed phone frames,
+the three detectors also produced 36, 9 and 1 unmatched boxes respectively.
+Hidden and uncertain balls in the home recording prevented a comparable
+false-positive count there.
+
+Restoring the shipped detector's batch-normalization statistics to the mixed
+checkpoint recovered one additional phone ball. It still missed every known
+home-video ball. The shipped weights remain the baseline. Both recordings
+have been used in development. The next training comparison needs equal
+positive-example exposure across arms and replication on additional people.
+[Training comparison and contact results](synthetic-finetune-pilot-2026-11-26.md#transfer-on-two-real-recordings)
+
+### Independent video coverage
+
+We collected six more ball-practice and instructional recordings from four
+creator groups, including home practice, outdoor drills and a teacher's
+progression from one ball to three. We grouped these with an earlier
+unassigned multiplex demonstration before running a detector on any of them.
+Across both collection batches, the bank now has ten recordings from eight
+creator groups. Three groups are available for development, three for
+validation and two for a sealed release check. A group's related lessons and
+alternate encodes stay together.
+
+The bank broadens the people and settings we can test. Some lessons contain
+edits, zooms or repeated throws. Catch timing and warning latency require
+source-reviewed, uninterrupted passages with a usable clock. Genuine drops
+and quiet intervals still need labels. A separate staged performance,
+newsreel and published research visualization are available as controls.
+
 ## Pattern review on a selected passage
 
 We selected 13 passages in four development recordings before looking at the

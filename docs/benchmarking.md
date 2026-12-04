@@ -435,7 +435,16 @@ uv run pytest -q tests/test_reviewed_detection_cli.py
 
 The test builds its own synthetic recording and exercises the command. For a real comparison, set the pixel radius in advance from the displayed ball size and expected labeling uncertainty. Record detector weights, confidence, stride and inference settings with each saved prediction file. Include only frames the experiment intended to process. An explicit empty label list can incur false positives. A reviewed ball without a prediction incurs a miss. Unlisted frames contribute nothing to the scores.
 
-The command checks the source file digest, displayed dimensions and reviewed timestamps against the decoder, including frames containing zero predictions. Detections on a reviewed frame must match its timestamp within one millisecond. It records hashes of the source, labels, detections and scoring implementation. A saved file without an inference manifest still lacks proof of which source and weights generated it.
+The command checks the source file digest, displayed dimensions and reviewed timestamps against the decoder, including frames containing zero predictions. Detections on a reviewed frame must match its timestamp within one millisecond. It records hashes of the source, the label and detection bytes scored, and the scoring implementation.
+
+Keep the detector's sibling `analysis.json` with the saved stream. A matching
+sidecar binds the exact prediction bytes to the source video. The scorer
+rejects a bound stream for a different video. The report records
+`verified_detector_source` for a verified binding and `unbound` for legacy
+streams or unrelated sidecars. When a detection falls beyond the reported
+container length, the scorer decodes the video to check whether the frame
+exists. This lets a recording with an understated header be scored through
+its final displayed frame.
 
 Matching first maximizes the number of definite ball matches within the radius, then minimizes their total distance. A remaining prediction can match an ambiguous center once and be excluded from judged counts. Both definite airborne and held centers contribute to generic ball precision and recall. The separate airborne recall answers how often the detector located an airborne ball. It does not measure whether the detector can classify flight state. Missing denominators appear as `null`. Each reviewed frame includes counts for inspecting errors back on the recording. [Experiment and decision](research-plan.md#experiments-and-decisions)
 

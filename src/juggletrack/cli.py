@@ -1087,27 +1087,32 @@ def reviewed_detection_eval(
     conf: float = typer.Option(0.0, min=0, max=1, help="Filter saved predictions by confidence"),
 ) -> None:
     """Score ball centers and optional visible box extents on reviewed frames."""
+    import hashlib
+
     from juggletrack.eval.benchmark import _implementation_sha256, _sha256
     from juggletrack.eval.reviewed_centers import (
         ReviewedCenters,
         evaluate_reviewed_centers,
         same_frame_time,
     )
-    from juggletrack.pipeline.offline import load_detections_jsonl
     from juggletrack.video.reader import VideoReader
 
     try:
-        _check_report_output(out, [video, detections, labels])
-        review = ReviewedCenters.model_validate_json(labels.read_bytes())
+        inputs = [video, detections, labels]
+        sidecar = detections.with_name("analysis.json")
+        if sidecar.exists():
+            inputs.append(sidecar)
+        _check_report_output(out, inputs)
+        label_bytes = labels.read_bytes()
+        review = ReviewedCenters.model_validate_json(label_bytes)
         if _sha256(video) != review.source_sha256:
             raise ValueError("source video SHA-256 differs from the reviewed recording")
-        dets = load_detections_jsonl(detections)
+        provenance = {}
+        dets = _load_replay(detections, video, provenance=provenance, param_hint="detections")
         remaining = {frame.frame_idx: frame.t for frame in review.frames}
         with VideoReader(video) as reader:
             if (reader.info.width, reader.info.height) != (review.width, review.height):
                 raise ValueError("reviewed dimensions differ from the displayed video dimensions")
-            if any(d.frame_idx >= reader.info.frame_count for d in dets):
-                raise ValueError("detection frame index is outside the video")
             for idx, t, _ in reader.frames():
                 if idx in remaining:
                     if not same_frame_time(remaining.pop(idx), t):
@@ -1117,10 +1122,14 @@ def reviewed_detection_eval(
         if remaining:
             raise ValueError(f"video ended before reviewed frame {min(remaining)}")
         report = evaluate_reviewed_centers(dets, review, tolerance_px=tolerance_px, min_conf=conf)
-        report.update(labels_sha256=_sha256(labels), detections_sha256=_sha256(detections),
-                      implementation_sha256=_implementation_sha256())
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+        report.update(
+            labels_sha256=hashlib.sha256(label_bytes).hexdigest(),
+            detections_sha256=provenance["detections_sha256"],
+            detector_source_binding=provenance["detector_source_binding"],
+            implementation_sha256=_implementation_sha256(),
+        )
+        with _atomic_report(out) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     if "visible" in report["states"] or "box_localization" in report:
