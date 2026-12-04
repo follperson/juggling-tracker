@@ -362,20 +362,44 @@ def patterns(
         help="Show conditional steady-pattern ball candidates and flight/beat evidence"),
     window_seconds: float | None = typer.Option(None,
         help="Review occupied non-overlapping source-time windows within each run"),
+    from_s: float | None = typer.Option(None, help="Selected source-time start in seconds (requires --to-s)"),
+    to_s: float | None = typer.Option(None, help="Selected source-time end in seconds (requires --from-s)"),
 ) -> None:
     """Review a recorded run for cascade-like or asynchronous fountain-like throws."""
-    from juggletrack.practice.patterns import recognize_patterns
+    from juggletrack.practice.patterns import recognize_pattern_range, recognize_patterns
 
+    selection = None
     try:
         if out is not None:
             _check_report_output(out, [analysis_json])
-        evidence = recognize_patterns(_read_analysis(analysis_json), timeline=timeline,
-                                      ball_count=ball_count, window_seconds=window_seconds)
-        if out is not None:
-            _write_patterns(out, evidence)
+        if from_s is not None or to_s is not None:
+            if from_s is None or to_s is None:
+                raise ValueError("--from-s and --to-s must be supplied together")
+            if window_seconds is not None:
+                raise ValueError("selected ranges cannot be combined with --window-seconds")
+            selection = recognize_pattern_range(_read_analysis(analysis_json), from_s=from_s,
+                                                to_s=to_s, timeline=timeline, ball_count=ball_count)
+            evidence = [r.evidence for r in selection.runs]
+            if out is not None:
+                with _atomic_report(out) as path:
+                    path.write_text(selection.model_dump_json(indent=2) + "\n")
+        else:
+            evidence = recognize_patterns(_read_analysis(analysis_json), timeline=timeline,
+                                          ball_count=ball_count, window_seconds=window_seconds)
+            if out is not None:
+                _write_patterns(out, evidence)
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
-    if not evidence:
+    if selection is not None:
+        typer.echo(f"Selected source time {selection.start_t:.2f}–{selection.end_t:.2f}s")
+        for gap in selection.gaps:
+            typer.echo(f"  Gap {gap.start_t:.2f}–{gap.end_t:.2f}s: no detected run; pattern unknown.")
+        if details:
+            for run in selection.runs:
+                typer.echo(f"  Run {run.run_number} boundary exclusions: {run.boundary_excluded_arc_ids}; "
+                           f"observed spans crossing a boundary: {run.observed_boundary_arc_ids}; "
+                           f"unusable: {run.unusable_arc_ids}; unlocated: {run.unlocated_arc_ids}.")
+    if not evidence and selection is None:
         typer.echo("No run was detected.")
     for r in evidence:
         typer.echo(f"Run {r.run_number} ({max(0.0, r.start_t):.2f}–{r.end_t:.2f}s)  "
@@ -409,7 +433,8 @@ def patterns(
 
         if timeline:
             typer.echo("  Timeline of successive usable fitted flights; times are fitted, "
-                       "not observed contacts. Rhythm uses the whole-run beat; "
+                       "not observed contacts. Rhythm uses the "
+                       + ("selected-run" if selection is not None else "whole-run") + " beat; "
                        "these are evidence checks, not pattern change points. "
                        "Gaps may include missed or excluded flights.")
             if r.excluded_arc_ids:

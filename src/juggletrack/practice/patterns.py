@@ -130,6 +130,109 @@ class WindowedRunPatternTimelineBallCount(RunPatternTimelineBallCount):
     window_review: PatternWindowReview
 
 
+class PatternRangeGap(BaseModel):
+    start_t: float
+    end_t: float
+
+
+class PatternRangeRun(BaseModel):
+    run_number: int
+    start_t: float
+    end_t: float
+    source_start_t: float
+    source_end_t: float
+    assigned_arc_ids: list[int]
+    boundary_excluded_arc_ids: list[int]
+    observed_boundary_arc_ids: list[int]
+    unusable_arc_ids: list[int]
+    unlocated_arc_ids: list[int]
+    evidence: SerializeAsAny[RunPattern]
+
+
+class PatternRangeReview(BaseModel):
+    start_t: float
+    end_t: float
+    status: Literal["evidence", "insufficient-evidence", "no-runs"]
+    runs: list[PatternRangeRun]
+    gaps: list[PatternRangeGap]
+    gap_semantics: str = (
+        "Gaps have no intersecting detected run; pattern evidence there is unknown, "
+        "not verified inactivity. Each run is assessed separately using only fitted "
+        "flights and their complete recorded observation spans fully contained in its selected "
+        "extent. Observed-boundary IDs are a subset of boundary exclusions. Overlapping observed spans, "
+        "including unusable and boundary flights, remain in the local coverage denominator. "
+        "Unlocated run arc IDs may or may not belong to the selection; they are reported "
+        "separately and conservatively retained in the coverage denominator. "
+        "This reviews previously fitted arcs and the detected run's hand line; it does not rerun "
+        "detection, fit arcs to a clipped recording, or establish a counterfactual independent "
+        "of surrounding footage. Even a full-run selection can exclude observation spans beyond "
+        "the run edges that whole-run recognition accepts. No pattern is extrapolated through gaps."
+    )
+
+
+def recognize_pattern_range(session: SessionResult, *, from_s: float, to_s: float,
+                            timeline: bool = False,
+                            ball_count: bool = False) -> PatternRangeReview:
+    """Review an explicit source-time selection without changing whole-run recognition."""
+    if not (isfinite(from_s) and isfinite(to_s) and 0 <= from_s < to_s):
+        raise ValueError("range requires finite seconds with 0 <= --from-s < --to-s")
+    arcs = {arc.id: arc for arc in session.arcs}
+    reports = []
+    extents = []
+    for number, run in enumerate(session.runs, 1):
+        if not (isfinite(run.start_t) and isfinite(run.end_t) and run.start_t <= run.end_t):
+            raise ValueError("range review requires finite ordered run times")
+        left, right = max(from_s, run.start_t), min(to_s, run.end_t)
+        if left >= right:
+            continue
+        hand_y = run_hand_line(run, session.hand_line_y)
+        assigned, boundary, observed_boundary, unusable, unlocated = [], [], [], [], []
+        available = {}
+        for arc_id in sorted(set(run.arc_ids)):
+            arc = arcs.get(arc_id)
+            if arc is None or not (isfinite(arc.t_start) and isfinite(arc.t_end)
+                                   and arc.t_start <= arc.t_end):
+                unlocated.append(arc_id)
+                continue
+            flight = _flight(arc, run, hand_y)
+            observed_overlap = arc.t_start < right and arc.t_end > left
+            fitted_overlap = flight is not None and flight[0] < right and flight[0] + flight[1] > left
+            if not (observed_overlap or fitted_overlap):
+                continue
+            assigned.append(arc_id)
+            if not (left <= arc.t_start and arc.t_end <= right):
+                boundary.append(arc_id)
+                observed_boundary.append(arc_id)
+            elif flight is None:
+                unusable.append(arc_id)
+            elif not (left <= flight[0] and flight[0] + flight[1] <= right):
+                boundary.append(arc_id)
+            else:
+                available[arc_id] = arc
+        local = run.model_copy(update=dict(start_t=left, end_t=right,
+                                           arc_ids=assigned + unlocated))
+        evidence = _decorate(_run_pattern(number, local, available, hand_y),
+                             local, timeline, ball_count)
+        reports.append(PatternRangeRun(
+            run_number=number, start_t=left, end_t=right,
+            source_start_t=run.start_t, source_end_t=run.end_t,
+            assigned_arc_ids=assigned, boundary_excluded_arc_ids=boundary,
+            observed_boundary_arc_ids=observed_boundary,
+            unusable_arc_ids=unusable, unlocated_arc_ids=unlocated, evidence=evidence))
+        extents.append((left, right))
+    gaps = []
+    cursor = from_s
+    for left, right in sorted(extents):
+        if left > cursor:
+            gaps.append(PatternRangeGap(start_t=cursor, end_t=left))
+        cursor = max(cursor, right)
+    if cursor < to_s:
+        gaps.append(PatternRangeGap(start_t=cursor, end_t=to_s))
+    status = ("no-runs" if not reports else "evidence" if any(
+        r.evidence.family != "undetermined" for r in reports) else "insufficient-evidence")
+    return PatternRangeReview(start_t=from_s, end_t=to_s, status=status, runs=reports, gaps=gaps)
+
+
 def _decorate(result: RunPattern, run: Run, timeline: bool, ball_count: bool) -> RunPattern:
     if timeline:
         result = _timeline(result, run)

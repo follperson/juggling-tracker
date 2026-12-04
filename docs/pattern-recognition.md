@@ -171,6 +171,37 @@ single-digit recording labels. These additional filenames were unseen by this
 timing rule; detector training overlap was not audited. No thresholds changed
 after reading any of these results.
 
+## Review a selected passage
+
+When a recording changes tempo, switches pattern or includes a pause, use the
+two times you see in the recording. For example, to review the passage from
+71 to 82.5 seconds in a saved analysis, run:
+
+```sh
+juggletrack patterns practice-review/analysis.json --from-s 71 --to-s 82.5
+```
+
+The command shows the verdict and usable-flight count for each intersecting
+run. It also lists any portion of the selection with no detected run. Such
+a gap can contain juggling that the tracker missed. Use `--details` for
+excluded arc IDs, `--timeline` for adjacent flight pairs, or `--ball-count`
+for the existing conditional estimates. Add `--out selected.json` to save the
+selection, run-level evidence and gaps. Fixed-window review remains available
+as a separate mode.
+
+Each contributing flight must have both its observed samples and its fitted
+launch-to-landing interval inside the selected part of one run. Boundary
+flights, overlapping unusable fits and run-referenced IDs with unknown
+positions count against coverage. The recognizer estimates rhythm and
+alternation from the remaining flights. It reuses the saved analysis and
+estimated hand line. It does not redetect balls or fit new trajectories.
+Consequently a full-run selection can still exclude an observation that
+extends past the fitted run boundary. Times use the saved analysis clock in
+seconds from the start of the recording. The analysis alone cannot verify
+that a requested time outside the last detected run was recorded.
+
+[Source-checked examples and limits](practice-results.md#pattern-review-on-a-selected-passage)
+
 ## Review fixed source-time windows
 
 To see where a pattern holds within a run, choose a window length in seconds.
