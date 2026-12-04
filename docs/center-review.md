@@ -1242,6 +1242,37 @@ motion can join two separate balls or pieces of clothing. Use the raw images
 to judge what the regions belong to.
 [Measured seed accuracy and false joins](practice-results.md#starting-a-track-from-two-motion-fragments)
 
+### Inspect a changed region against its background
+
+A ball leaving a location can produce as much brightness change as a ball
+entering it. To see which location currently contains the stronger contrast,
+generate a bank of both lightening and darkening regions.
+
+```bash
+juggletrack balls propose-temporal practice.mp4 --occupancy-context --out review/contrast-bank.json
+juggletrack balls inspect-motion-seed practice.mp4 --kind occupancy --frame 198 --rank 1 --out review/contrast-198
+```
+
+Choose a frame from the bank and an `evidence_rank` on that frame. Ranks
+start at one. The inspection recomputes the selected region from the video.
+In `index.html`, four grayscale crops show the same rectangle on the previous,
+observed and next frames and in the temporal median. The score subtracts the
+median image’s local contrast from the observed image’s local contrast. Each
+contrast is the mean absolute difference between the pixels inside the box
+and the median of its own surrounding three-pixel ring at working resolution.
+A positive score means the region stands out more in the observed image.
+The previous and next crops help a reviewer see motion. The numerical score
+uses the unrounded median. The displayed PNG rounds it to an 8-bit gray level.
+
+The source menu includes the original color frames used for the median,
+at offsets −5, −3, +3 and +5. The earliest possible decision is five frames
+after the observation. The full candidate bank preserves low and negative
+scores. A smooth prop can hide textured background, and a face can have
+stronger local contrast than the ball. Inspect a lower rank to compare.
+Boxes too small for the tracker still open in the gallery.
+
+[Results on phones and on newly exposed background](practice-results.md#distinguishing-a-ball-from-the-background-it-uncovers)
+
 ## Label visible prop and hand pixels
 
 Use this review when a component follows a plausible center but may also

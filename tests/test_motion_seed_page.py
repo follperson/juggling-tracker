@@ -122,3 +122,21 @@ def test_template_has_one_json_binding_and_no_counter_or_seed_export_action():
     assert 'not confirmed ball identity' in page
     assert 'does not authorize a seed or add anything to the counter' in page
     assert 'download=' not in page
+
+
+def test_contrast_panel_names_reference_frames_and_links_each_working_crop():
+    data = report()
+    data['selection'].update(kind='occupancy', polarity='brightening',
+                             occupancy=dict(delta=.2, previous_contrast=.1, current_contrast=.3,
+                                            next_contrast=.2, background_contrast=.1))
+    data['contrast_crops'] = dict(images={k: f'contrast/{k}.png'
+                                         for k in ('previous', 'current', 'next', 'background')},
+                                  background_frames=[86, 88, 94, 96])
+    run_page(data, r"""
+assert(elements.contrast.hidden===false,'contrast visible');
+assert(elements.crops.children.length===4,'four working crops');
+assert(elements.crops.children[3].children[0].src==='contrast/background.png','background image');
+assert(elements['contrast-score'].textContent.includes('0.200'),'numeric signed delta');
+assert(elements['background-frames'].textContent.includes('86, 88, 94, 96'),'contributing frames');
+assert(!elements.overlays.checked,'source remains unmarked');
+""")
