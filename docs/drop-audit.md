@@ -114,3 +114,64 @@ raw stream. Interval timing requires native file presentation timestamps
 throughout the replay. The manifest records the supplied hashes, checked
 positions, sampled frames, lifecycle transitions and the reason each live
 event was selected. The exported images cover the requested frame range.
+
+## Measure when a signal reached the live tracker
+
+Use `drop-warning-eval` to compare what a reviewer saw with the time the live
+tracker first had a signal. It measures both the experimental candidate trace
+and the confirmed drop counter. The candidate trace is available for research;
+the counter is what a juggler could see in the live display.
+
+Before looking at the tracker output, review original frames and select
+disjoint trials. Each loss trial should contain one visible loss by the
+person being evaluated. Allow enough time before and after the loss to
+observe a possible early or late signal. Record the earliest plausible and
+latest definite frame of the loss. Mark quiet trials only where you can
+assess whether a loss occurred. Leave uncertain or unobserved intervals
+out of both groups.
+
+Save a JSON file in this form. Frame indices are zero-based and inclusive.
+Replace the example digest with the SHA-256 of the file being reviewed,
+and the frame numbers with your own reviewed bounds. Use `model_assisted`
+for a review carried out with model assistance.
+
+```json
+{
+  "schema_version": 1,
+  "source_sha256": "<SHA-256 of practice.mp4>",
+  "review_method": "human",
+  "trials": [
+    {"id": "loss-1", "kind": "loss", "first_frame": 100, "last_frame": 200,
+     "onset_first_frame": 128, "onset_last_frame": 131},
+    {"id": "collection", "kind": "no_loss", "first_frame": 260, "last_frame": 320}
+  ]
+}
+```
+
+Generate a timeline from the same source and saved detector stream, then
+score it against the review. The score requires a new output file.
+
+```sh
+juggletrack analyze practice.mp4 --save-intermediates --no-overlay --out review/detector
+juggletrack live practice.mp4 --detections review/detector/detections.jsonl \
+  --no-display --drop-timeline review/timeline.json --provisional-drops
+juggletrack drop-warning-eval practice.mp4 review/timeline.json \
+  review/detector/detections.jsonl trials.json --out review/warning-score.json
+```
+
+For example, an onset bracket from 10.0 to 10.1 seconds and a first signal
+issued at 10.3 seconds gives a delay of 0.2–0.3 seconds. A wholly negative
+delay is early. The estimate of when the fitted trajectory crossed the
+hand line is recorded separately. A confirmation generated at end of replay
+never appeared in the live display and contributes zero issues.
+
+The report gives each loss trial's first issue and counts additional
+issues. An issue inside a loss trial establishes temporal coincidence;
+identifying the same ball requires a look at the source. For no-loss trials,
+the denominator is the sum, in minutes, of the time between the first and
+last included frames of each scorable trial. It also shows how many issues
+during quiet time estimated an event outside that trial. A delayed counter
+update can have this signature. If the replay ends early or candidate
+sampling is missing, the affected signal and exposure are unscorable.
+
+[Field evidence on three recordings](practice-results.md#drop-signal-timing-on-reviewed-losses)

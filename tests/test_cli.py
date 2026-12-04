@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -147,6 +148,40 @@ def test_analyze_replay_without_overlay_decodes_no_frames(workspace, monkeypatch
 
 def flat(output: str) -> str:
     return " ".join(plain(output).replace("│", " ").split())
+
+
+@pytest.mark.parametrize("command", ["analyze", "live"])
+@pytest.mark.parametrize("past_end", [False, True])
+def test_replay_verifies_frames_past_an_underreported_header(
+    tmp_path, monkeypatch, command, past_end,
+):
+    from juggletrack.cli import app
+
+    video = tmp_path / "short.mp4"
+    write_test_video(video, n_frames=5, fps=30.0)
+    original_init = VideoReader.__init__
+
+    def underreported_init(self, path):
+        original_init(self, path)
+        if Path(path) == video:
+            self.info.frame_count = 4
+
+    monkeypatch.setattr(VideoReader, "__init__", underreported_init)
+    idx = 5 if past_end else 4
+    dets = tmp_path / "dets.jsonl"
+    save_detections_jsonl([Detection(frame_idx=idx, t=idx / 30, x=.5, y=.5)], dets)
+    out = tmp_path / "out"
+    args = [command, str(video), "--detections", str(dets), "--out", str(out)]
+    args.append("--no-display" if command == "live" else "--no-overlay")
+    result = runner.invoke(app, args)
+    assert result.exit_code == (2 if past_end else 0), result.output
+    if past_end:
+        assert "frame 5" in flat(result.output)
+        assert "5 frames" in flat(result.output)
+        assert not out.exists()
+    else:
+        report = "live_session.json" if command == "live" else "analysis.json"
+        assert (out / report).exists()
 
 
 @pytest.mark.parametrize("command", ["analyze", "live", "label", "coverage"])
