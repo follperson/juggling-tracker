@@ -52,6 +52,49 @@ initially specified confidence of 0.25, incoming-ID coverage was 5/9 and
 The ball remained at least partly visible in both windows. Recovery after
 complete occlusion still needs a separate test.
 
+### Testing color continuity through contact
+
+We tested whether a ball’s color across consecutive boxes helped preserve its
+incoming track ID. We fixed the method before scoring and compared it with the
+shipped motion tracker on identical detector boxes. On a freshly labeled
+16-frame passage from Moore, replaying from the start of the recording extended
+the original ID from two frames to eleven. The eleventh frame was the contact
+boundary. Both methods missed the ball at the first definite contact and lost
+its original ID after contact. On the nine-frame replay started just before
+the same catch, the color method fell from eight matched frames to four.
+
+On the earlier contacts with full replay history, Paule improved from 4/9 to
+5/9 while Moore fell from 5/9 to 3/9. On a new Paule passage, neither tracker
+could establish the incoming ID on the first labeled frame. The archival home
+and phone passages gave the same results at both detector sizes. On the phone,
+both methods followed a different ball in the 640-pixel replay started shortly
+before contact.
+
+Across the first 450 frames or less of 21 aligned Meschke recordings, the
+color method improved identity F1 on four clips and lowered it on seventeen.
+Pooled identity F1 fell from 0.402 to 0.342 across 9,115 frames. These clips
+were already used in development, and clips can share a performer. We kept
+the shipped tracker. The eight-group development, validation and audit split
+was preserved throughout this comparison.
+[Scoring reviewed empty frames](offline-track-ids.md#scoring-a-recording-with-reviewed-empty-frames)
+
+### Additional ball and hand labels
+
+We acquired 90 published frames and their source labels from three sequences
+in Rasmus Åkerlund’s *Balls and Hands in Videos of Juggling*. The sample has
+30 frames each from an outdoor doorway, seated juggling and a circus training
+space. Each image is 256 × 256 pixels, with positions for the three balls and
+both hands. The frames support localization checks. They have no native
+capture timestamps for measuring catch delays or warning lead time.
+
+We kept the three sequences together as one unassigned collection. Performer
+identity across sequences is undocumented. Six sampled views per sequence,
+including mirrored comparisons, raised no overlap flags against 424 archived
+source hashes. The files remain available for future experiments without any
+model having been scored on them in this evaluation.
+[Åkerlund dataset, version 4](https://www.kaggle.com/datasets/rasmuspeterakerlund/balls-and-hands-in-videos-of-juggling/versions/4) ·
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+
 ## Resuming a catch correction
 
 On two normal-speed phone recordings, we interrupted a review after marking

@@ -15,6 +15,7 @@ from juggletrack.types import Detection
 def score_track_identity(
     tracks: list[TrackPoint], labels: list[list[Detection]], *, width: int, height: int,
     tolerance_px: float = 10, dead_gap_s: float = .2,
+    reviewed_frame_span: tuple[int, int] | None = None,
 ) -> dict:
     """Report localization coverage alongside association errors and fragmentation.
 
@@ -24,11 +25,20 @@ def score_track_identity(
     predicted ID under that same rule. Visible matched segments break whenever
     a labelled sample is unmatched or its predicted ID changes; unlabelled
     intervals reset segment continuity. IDF1 uses a global one-to-one mapping
-    between output IDs and labelled balls and includes all output predictions.
+    between output IDs and labelled balls. ``reviewed_frame_span=(start, stop)``
+    asserts exhaustive visible-ball annotation on that half-open frame interval,
+    including empty frames; only predictions there enter its denominator.
+    Without that declaration, preserve the historical first-to-last visible
+    label span. Sparse trajectories alone cannot establish reviewed empty tails.
     """
     if (width <= 0 or height <= 0 or not isfinite(tolerance_px) or tolerance_px <= 0
             or not isfinite(dead_gap_s) or dead_gap_s <= 0):
         raise ValueError("dimensions, tolerance and dead gap must be finite and positive")
+    if reviewed_frame_span is not None:
+        if (not isinstance(reviewed_frame_span, tuple) or len(reviewed_frame_span) != 2
+                or any(type(v) is not int for v in reviewed_frame_span)
+                or not 0 <= reviewed_frame_span[0] < reviewed_frame_span[1]):
+            raise ValueError("reviewed_frame_span must be a nonempty half-open integer frame span")
     by_frame = defaultdict(list)
     gt_frame = defaultdict(list)
     seen_points = set()
@@ -43,6 +53,9 @@ def score_track_identity(
     for ball, trajectory in enumerate(labels):
         seen = set()
         for d in trajectory:
+            if (reviewed_frame_span is not None
+                    and not reviewed_frame_span[0] <= d.frame_idx < reviewed_frame_span[1]):
+                raise ValueError("label outside reviewed_frame_span")
             if not all(isfinite(v) for v in (d.x, d.y, d.t)):
                 raise ValueError("nonfinite label center")
             if d.frame_idx in seen:
@@ -81,7 +94,15 @@ def score_track_identity(
                 last_track[identity] = (ball, d.t)
                 counts[identity, ball] += 1
             previous_visible[ball] = (frame, identity)
-    ids = sorted({p.track_id for p in tracks})
+    span = reviewed_frame_span
+    if span is None and gt_frame:
+        span = (min(gt_frame), max(gt_frame) + 1)
+    scored_tracks = (
+        [p for p in tracks if span[0] <= p.detection.frame_idx < span[1]] if span else []
+    )
+    # Historical reports counted IDs across the input, even beyond the visible label extent.
+    tracks_for_ids = tracks if reviewed_frame_span is None else scored_tracks
+    ids = sorted({p.track_id for p in tracks_for_ids})
     matrix = np.zeros((len(ids), len(labels)), dtype=int)
     id_to_row = {identity: i for i, identity in enumerate(ids)}
     for (identity, ball), n in counts.items():
@@ -91,10 +112,7 @@ def score_track_identity(
         ii, jj = linear_sum_assignment(-matrix)
         correct = int(matrix[ii, jj].sum())
     targets = sum(len(track) for track in labels)
-    # Restrict the prediction denominator to the labelled frame span, including
-    # frames with no visible labels, rather than crediting unreviewed tails.
-    frames = sorted(gt_frame)
-    n_predictions = sum(frames[0] <= p.detection.frame_idx <= frames[-1] for p in tracks) if frames else 0
+    n_predictions = len(scored_tracks)
     return {
         "visible_targets": targets, "matched_targets": matched,
         "coverage": matched / targets if targets else None,
@@ -105,4 +123,7 @@ def score_track_identity(
         "id_true_positive": correct,
         "idf1": 2 * correct / (targets + n_predictions) if targets + n_predictions else None,
         "tolerance_px": tolerance_px, "dead_gap_s": dead_gap_s,
+        "prediction_frame_span": list(span) if span is not None else None,
+        "prediction_frame_span_basis": ("exhaustive_review" if reviewed_frame_span is not None
+                                        else "visible_label_extent"),
     }

@@ -188,3 +188,119 @@ def test_benchmark_script_compares_aligned_recording_and_records_rejections(tmp_
     assert arms["motion"]["coverage"] == arms["nearest"]["coverage"] == 1
     assert arms["motion"]["gt_id_changes"] == 0 < arms["nearest"]["gt_id_changes"]
     assert arms["motion"]["idf1"] > arms["nearest"]["idf1"]
+
+
+def test_reviewed_span_includes_empty_tails_without_inventing_unreviewed_negatives():
+    labels = [[detection(2, .3)]]
+    tracks = [TrackPoint(i, i, detection(i, .3)) for i in range(5)]
+    historical = score_track_identity(tracks, labels, width=100, height=100)
+    reviewed = score_track_identity(tracks, labels, width=100, height=100,
+                                    reviewed_frame_span=(0, 5))
+    bounded = score_track_identity(tracks, labels, width=100, height=100,
+                                   reviewed_frame_span=(1, 4))
+    assert historical['predictions'] == 1 and historical['idf1'] == 1
+    assert reviewed['predictions'] == 5 and reviewed['unmatched_predictions'] == 4
+    assert reviewed['idf1'] == pytest.approx(1 / 3)
+    assert bounded['predictions'] == 3
+    assert bounded['output_tracks'] == 3
+    assert historical['matched_targets'] == reviewed['matched_targets'] == 1
+
+
+def test_reviewed_all_idle_span_counts_predictions_and_empty_control():
+    tracks = [TrackPoint(0, 0, detection(0, .3))]
+    historical = score_track_identity(tracks, [[]], width=100, height=100)
+    reviewed = score_track_identity(tracks, [[]], width=100, height=100,
+                                    reviewed_frame_span=(0, 3))
+    empty = score_track_identity([], [[]], width=100, height=100,
+                                 reviewed_frame_span=(0, 3))
+    assert historical['predictions'] == 0 and historical['idf1'] is None
+    assert reviewed['predictions'] == reviewed['unmatched_predictions'] == 1
+    assert reviewed['idf1'] == 0 and reviewed['coverage'] is None
+    assert empty['predictions'] == 0 and empty['idf1'] is None
+
+
+@pytest.mark.parametrize('span', [(0, 0), (-1, 2), (3, 2), (0., 2), (False, 2),
+                                  (0,), [0, 2]])
+def test_refuses_ambiguous_reviewed_spans(span):
+    with pytest.raises(ValueError, match='reviewed_frame_span'):
+        score_track_identity([], [], width=100, height=100, reviewed_frame_span=span)
+
+
+def test_refuses_labels_outside_declared_reviewed_span():
+    with pytest.raises(ValueError, match='label outside'):
+        score_track_identity([], [[detection(2, .3)]], width=100, height=100,
+                             reviewed_frame_span=(0, 2))
+
+
+def test_benchmark_script_retains_explicit_empty_csv_frames_and_rejects_ambiguous_rows(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    saved, csv_dir, videos = (tmp_path / name for name in ('saved', 'csv', 'videos'))
+    csv_dir.mkdir()
+    videos.mkdir()
+    cases = {
+        'idle': ['0,0'] * 5,
+        'empty': ['0,0'] * 5,
+        'tails': ['0,0', '0,0', '30,30', '0,0', '0,0'],
+        'blank': ['0,0', '', '30,30', '0,0', '0,0'],
+        'shortrow': ['0,0', '0', '30,30', '0,0', '0,0'],
+        'longrow': ['0,0', '0,0,30,30', '30,30', '0,0', '0,0'],
+        'mismatch': ['0,0'] * 8,
+        'trim': ['0,0'] * 6,
+        'nan': ['0,0', 'nan,30', '30,30', '0,0', '0,0'],
+        'partialblank': ['0,0', ',30', '30,30', '0,0', '0,0'],
+    }
+    for clip, rows in cases.items():
+        directory = saved / clip
+        directory.mkdir(parents=True)
+        (directory / 'detections.jsonl').write_text(''.join(
+            detection(i, .3).model_dump_json() + '\n' for i in range(5) if clip != 'empty'))
+        (csv_dir / f'{clip}.csv').write_text('x,y\n' + '\n'.join(rows) + '\n')
+        # Original pixels agree with exhaustive labels: only tails frame 2
+        # contains a visible disk. Idle and empty controls are truly black.
+        import cv2
+        import numpy as np
+
+        writer = cv2.VideoWriter(str(videos / f'{clip}.MP4'),
+                                 cv2.VideoWriter_fourcc(*'mp4v'), 30, (100, 100))
+        assert writer.isOpened()
+        for i in range(5):
+            pixels = np.zeros((100, 100, 3), dtype=np.uint8)
+            if clip == 'tails' and i == 2:
+                cv2.circle(pixels, (30, 30), 5, (255, 255, 255), -1)
+            writer.write(pixels)
+        writer.release()
+    out = tmp_path / 'report.json'
+    proc = subprocess.run([
+        sys.executable, str(root / 'scripts/track_identity_score.py'), str(out),
+        '--root', str(saved), '--csv-dir', str(csv_dir), '--video-dir', str(videos),
+        '--exhaustive-labels',
+    ], capture_output=True, text=True, cwd=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    report = json.loads(out.read_text())
+    assert set(report['rejected']) == {'blank', 'shortrow', 'longrow', 'mismatch',
+                                      'nan', 'partialblank'}
+    for method in ('motion', 'nearest'):
+        idle = report['clips']['idle']['arms'][method]
+        tails = report['clips']['tails']['arms'][method]
+        assert idle['predictions'] == idle['unmatched_predictions'] == 5
+        assert idle['idf1'] == 0 and idle['coverage'] is None
+        assert tails['predictions'] == 5 and tails['unmatched_predictions'] == 4
+        assert tails['idf1'] == pytest.approx(1 / 3)
+        assert tails['prediction_frame_span'] == [0, 5]
+        assert tails['prediction_frame_span_basis'] == 'exhaustive_review'
+        empty = report['clips']['empty']['arms'][method]
+        assert empty['predictions'] == 0 and empty['idf1'] is None
+        trimmed = report['clips']['trim']
+        assert (trimmed['csv_frames'], trimmed['video_frames']) == (6, 5)
+        assert trimmed['arms'][method]['prediction_frame_span'] == [0, 5]
+    historical_out = tmp_path / 'historical.json'
+    historical_proc = subprocess.run([
+        sys.executable, str(root / 'scripts/track_identity_score.py'), str(historical_out),
+        '--root', str(saved), '--csv-dir', str(csv_dir), '--video-dir', str(videos),
+    ], capture_output=True, text=True, cwd=tmp_path)
+    assert historical_proc.returncode == 0, historical_proc.stderr
+    historical = json.loads(historical_out.read_text())
+    assert historical['meta']['exhaustive_labels_attested'] is False
+    assert historical['rejected'] == report['rejected']
+    assert historical['clips']['tails']['arms']['motion']['idf1'] == 1
+    assert historical['clips']['idle']['arms']['motion']['predictions'] == 0

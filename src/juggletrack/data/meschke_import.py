@@ -54,12 +54,16 @@ BALL_CATEGORY = {"id": 1, "name": "ball"}
 DEFAULT_BOX = 0.065
 
 
-def _read_csv_rows(csv_path: str | Path) -> list[list[int]]:
+def _read_csv_rows(csv_path: str | Path, *, require_frame_rows: bool = False) -> list[list[int]]:
     """Read a Meschke CSV, unconditionally skipping the inconsistent header line."""
     path = Path(csv_path)
     with path.open(newline="") as f:
         all_rows = list(csv.reader(f))
     data_rows = all_rows[1:]
+    if require_frame_rows:
+        columns = len(data_rows[0]) if data_rows else 0
+        if not columns or columns % 2 or any(len(row) != columns for row in data_rows):
+            raise ValueError("expected equal-width x,y pairs on every video frame")
     return [[int(round(float(v))) for v in row] for row in data_rows if row]
 
 
