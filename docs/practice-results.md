@@ -66,11 +66,21 @@ creator groups. Three groups are available for development, three for
 validation and two for a sealed release check. A group's related lessons and
 alternate encodes stay together.
 
-The bank broadens the people and settings we can test. Some lessons contain
-edits, zooms or repeated throws. Catch timing and warning latency require
-source-reviewed, uninterrupted passages with a usable clock. Genuine drops
-and quiet intervals still need labels. A separate staged performance,
-newsreel and published research visualization are available as controls.
+On December 5 a reviewer watched the original frames from three development
+videos by two creators. Seven fully inspected passages contained 15.38 seconds
+of footage without a loss, including a deliberate final collection. The next
+warning experiment needs continuous practice takes with genuine drops and
+pickups. A staged performance, newsreel and published research visualization
+are available as separate controls.
+
+We also acquired a 237-second school tutorial published under CC BY-SA 4.0.
+Its edited demonstrations and overlaid arrows require shot-by-shot selection.
+It remains outside the ten assigned recordings. [Andreas Maier and the Celtis-Gymnasium school project, via HubbS](https://hubbs.schule/mediathek/tutorial-jonglieren-mit-drei-baellen)
+
+The official UCF101 recognition file lists identify 121 distinct juggling-ball
+clips across 25 source groups. A group can share actors or scenery. Treat
+the collection as a source of candidate footage and check creator overlap
+and prior use before choosing evaluation sessions. [UCF101 and its split lists](https://www.crcv.ucf.edu/research/data-sets/ucf101/)
 
 ## Pattern review on a selected passage
 
