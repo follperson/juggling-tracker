@@ -38,8 +38,15 @@ for duplicates before writing a training/validation split. We rebuilt all
 12,772 historical v3 images from their 134 original source directories.
 Four tested split seeds kept the copies together, with no identical decoded
 image across either side. All emitted JPEGs and labels kept their original
-file hashes. Historical checkpoints and datasets remain available for
-comparison. [Source overlap investigation](https://github.com/follperson/juggling-tracker/issues/38)
+file hashes. We also rescored the shipped v3 weights on the original 818 validation images
+and on the 778 left after removing the entire duplicated recording. Detector
+mAP at 50% intersection-over-union fell from 81.96% to 81.09%, a difference
+of 0.87 percentage points. Across overlap thresholds from 50% to 95%, mAP
+fell from 61.26% to 60.26%. Predictions on every retained image were
+identical between the two batch-size-one runs. This measures the effect of
+excluding that recording from the historical evaluation. The smaller set
+still comes from the same corpus.
+[Source overlap investigation](https://github.com/follperson/juggling-tracker/issues/38)
 
 ## A run beginning at the recording boundary
 
