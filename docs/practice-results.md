@@ -16,6 +16,42 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## A run beginning at the recording boundary
+
+Color-based recovery discarded a complete six-catch run when fitting put
+its first launch a fraction of a picosecond before the start of the video.
+We reproduced the failure on macOS. The fix recognizes floating-point
+roundoff at the start of a recovery window. A landing at a cutoff shared
+with the next run remains excluded. A landing on the final decoded frame
+can still count.
+
+We rendered the same six-flight pattern at eight vertical positions and
+ran the public analysis command on each video with an enrolled ball color.
+The previous release recovered all six catches on four of the eight videos
+and zero on the other four. The fix recovered six on all eight. A delayed
+start still yielded six catches, and a descent-only control yielded zero.
+These deliberately constructed videos reproduce the numerical failure.
+On the original recordings, the long cascade remained at 177/177 and the
+indoor window at 5/5 at each resolution. Neither indoor recovery run
+started close enough to the boundary to reproduce the defect.
+
+## Tracking the same ball into a hand
+
+One reviewer marked the incoming ball on nine successive source frames for
+each of two development creators. With the shipped detector at 640 pixels
+and its default confidence of 0.05, a detection was within 10 native pixels
+of the ball on 7/9 frames for Michael Paule and 8/9 for Mike Moore. When we
+required the original incoming track ID, coverage fell to 5/9 and 7/9.
+Paule’s incoming track moved onto the receiving hand while a different
+track stayed near the ball. Moore’s incoming ID followed the contact, with
+duplicate detections near the held ball.
+
+The offline tracker started fresh in each nine-frame window. At the
+initially specified confidence of 0.25, incoming-ID coverage was 5/9 and
+6/9. We added the 0.05 comparison after checking the product default.
+The ball remained at least partly visible in both windows. Recovery after
+complete occlusion still needs a separate test.
+
 ## Resuming a catch correction
 
 On two normal-speed phone recordings, we interrupted a review after marking

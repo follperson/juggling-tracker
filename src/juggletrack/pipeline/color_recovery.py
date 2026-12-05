@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from math import inf, sqrt
+from math import inf, isclose, isfinite, nextafter, sqrt, ulp
 from pathlib import Path
 
 from juggletrack.analyze import AnalyzeConfig, _events_from_arcs
@@ -16,6 +16,15 @@ from juggletrack.video.reader import VideoInfo, VideoReader
 
 # Shorter gaps cannot accommodate a full independently verified recovery run.
 MIN_RUN_SPAN_S = 1.
+
+
+def _same_boundary_time(t: float, boundary: float) -> bool:
+    # The absolute floor covers fit arithmetic near zero; two ULPs cover
+    # adding a local quadratic root to a later source timestamp. No fraction
+    # of recording duration or observation/localization tolerance is allowed.
+    return isfinite(boundary) and isclose(
+        t, boundary, rel_tol=0., abs_tol=max(1e-12, 2 * ulp(boundary)),
+    )
 
 
 def uncovered_intervals(session: SessionResult, duration: float) -> list[tuple[float, float]]:
@@ -112,8 +121,16 @@ def add_color_runs(base: SessionResult, colors: list[Detection],
     extra_arcs = []
     extra_runs = []
     extra_catches = []
+    last_source_t = base.meta.get("decoded_last_t")
+    decoded_end = base.meta.get("decoded_end_exclusive_t")
+    # DecodedSpan uses nextafter specifically to include the final frame.
+    # Only this verified EOF marker has inclusive source-time semantics;
+    # an internal gap or an arbitrary caller cutoff remains exclusive.
+    has_decoded_end = (isinstance(last_source_t, (int, float)) and isfinite(last_source_t)
+                       and decoded_end == nextafter(last_source_t, inf))
     next_id = max((a.id for a in base.arcs), default=-1) + 1
     for lo, hi in gaps:
+        includes_final_frame = has_decoded_end and hi == decoded_end
         points = [d for d in colors if lo <= d.t < hi]
         if not points:
             continue
@@ -129,8 +146,17 @@ def add_color_runs(base: SessionResult, colors: list[Detection],
             if len(trial.runs) != 1 or trial.drops:
                 continue
             run = trial.runs[0]
+            # Fitting a witnessed launch exactly at the gap edge can put the
+            # quadratic root a few floating-point steps on either side. Keep
+            # this numerical correction far below any observation tolerance;
+            # a genuinely earlier launch still belongs outside this gap.
+            if _same_boundary_time(run.start_t, lo):
+                run = run.model_copy(update={"start_t": lo})
             if (run.catches != len(arcs) or run.end_t - run.start_t < MIN_RUN_SPAN_S
                     or run.start_t < lo or run.end_t >= hi
+                    # The upper edge is exclusive: uncertain equality must
+                    # not admit a flight belonging to the neighboring run.
+                    or (not includes_final_frame and _same_boundary_time(run.end_t, hi))
                     or any(run.start_t <= old.end_t and old.start_t <= run.end_t for old in extra_runs)):
                 continue
             if cfg.estimate_contact_times:
