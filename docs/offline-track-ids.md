@@ -73,6 +73,33 @@ the inputs to their common span; larger differences are explicitly rejected
 and recorded. `--only`, `--root`, `--csv-dir` and `--video-dir` select other input
 locations. Gates, match radius and dead-gap policy are in the report metadata.
 
+### Scoring a recording with reviewed empty frames
+
+Pass `--exhaustive-labels` when every visible ball in each selected recording
+has been labeled, including during setup and after the last throw. The scorer
+then counts predictions across the full interval shared by the CSV and the
+video. Without the flag it uses the interval from the first visible label to
+the last. The JSON report gives the half-open frame interval and how it was
+chosen. Library callers can pass `reviewed_frame_span=(start, stop)` to
+`score_track_identity` for a fully labeled excerpt. All supplied labels must
+belong to the excerpt.
+
+On a five-frame control, a ball appeared only on the middle frame and the
+tracker reported one ball on every frame. Scoring all five frames counted four
+extra predictions and lowered IDF1 from 1 to 1/3. A completely empty recording
+with five predictions scored zero. With zero predictions, IDF1 was undefined
+and the report recorded `null`.
+
+Check the original footage before treating an empty CSV row as proof of an
+empty scene. In four historical Meschke recordings, all coordinates on frame
+zero were `(0,0)`, yet balls were visible in each original image. Across the
+four frames there were 60 detector observations whose correctness cannot be
+judged from those rows. The scorer rejects blank, uneven or nonnumeric rows
+that could otherwise shift the frame index or lose a ball column. The dataset
+author describes the per-frame CSVs and tracking methods.
+[Data format](https://sites.google.com/view/jugglingdataset/data) ·
+[Tracking methods](https://sites.google.com/view/jugglingdataset/tracking)
+
 ## Development result, 2026-11-26
 
 Twenty-one aligned recordings have 187,885 visible labelled centers. Both arms
