@@ -1,4 +1,4 @@
-# Practice counter results through December 4, 2026
+# Practice counter results through December 5, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,27 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## Resuming a catch correction
+
+On two normal-speed phone recordings, we interrupted a review after marking
+the last frame where the ball was free. A fresh browser tab restored that
+mark, but the previous page opened at the first suggested catch with the
+guide on. The updated page reopened the selected catch at the exact source
+frame with the guide off in all four trials.
+
+| Development recording | Suggestions | Actions to find the saved place on the first catch | Actions to find the saved place on the last catch |
+| --- | ---: | ---: | ---: |
+| Paired detector runs | 11 | 6 → 0 | 7 → 0 |
+| Indoor fitted flights | 2 | 6 → 0 | 7 → 0 |
+
+Each trial saved a position five frame steps from the default. The earlier
+page needed those five steps and a guide toggle. The last catch also needed
+a selection. Both versions used the same import and final correction steps.
+Chromium reopened the downloaded reviews and verified the decisions, totals
+and original frame timestamps. These were scripted correction tasks on
+familiar footage. Catch accuracy and human review time were outside the
+measurement. [How to resume a review](center-review.md#review-a-suggested-catch-and-save-its-contact-interval)
 
 ## Synthetic fine-tuning on two real recordings
 
@@ -45,11 +66,21 @@ creator groups. Three groups are available for development, three for
 validation and two for a sealed release check. A group's related lessons and
 alternate encodes stay together.
 
-The bank broadens the people and settings we can test. Some lessons contain
-edits, zooms or repeated throws. Catch timing and warning latency require
-source-reviewed, uninterrupted passages with a usable clock. Genuine drops
-and quiet intervals still need labels. A separate staged performance,
-newsreel and published research visualization are available as controls.
+On December 5 a reviewer watched the original frames from three development
+videos by two creators. Seven fully inspected passages contained 15.38 seconds
+of footage without a loss, including a deliberate final collection. The next
+warning experiment needs continuous practice takes with genuine drops and
+pickups. A staged performance, newsreel and published research visualization
+are available as separate controls.
+
+We also acquired a 237-second school tutorial published under CC BY-SA 4.0.
+Its edited demonstrations and overlaid arrows require shot-by-shot selection.
+It remains outside the ten assigned recordings. [Andreas Maier and the Celtis-Gymnasium school project, via HubbS](https://hubbs.schule/mediathek/tutorial-jonglieren-mit-drei-baellen)
+
+The official UCF101 recognition file lists identify 121 distinct juggling-ball
+clips across 25 source groups. A group can share actors or scenery. Treat
+the collection as a source of candidate footage and check creator overlap
+and prior use before choosing evaluation sessions. [UCF101 and its split lists](https://www.crcv.ucf.edu/research/data-sets/ucf101/)
 
 ## Pattern review on a selected passage
 

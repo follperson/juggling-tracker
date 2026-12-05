@@ -812,11 +812,20 @@ for a miss or carry, and **Uncertain** when identity or retention is unclear.
 A contact interval can span several frames when blur hides first contact.
 
 Choose the review method and **Download review** before closing the page.
-Use **Open saved review** on the same page to resume. The file preserves
-decisions, pending marks, session-relative times, original frame timestamps
-and the identities of the inputs. Accepted additions contribute to the
-reviewed total. The primary count can still contain errors. Keep the HTML
-and its `frames` directory together. A new export requires a new directory.
+Use **Open saved review** to return to the same suggested catch and source
+frame, with the guide as you left it. The file also restores the review
+method, decisions and unfinished contact marks. You can step through frames
+and save your place before marking contact. **Next pending** takes you to
+the next undecided catch and wraps to the start of the list.
+
+Older files open at the first pending catch, or at the first catch when all
+have decisions. If you rebuild the gallery with a narrower frame range and
+only the saved viewing position falls outside it, the page shows the nearest
+available frame and tells you it moved. If a saved contact mark falls outside
+the gallery, reopen with the original frame range so the page can verify it.
+Accepted additions contribute to the reviewed total. The primary count can
+still contain errors. Keep the HTML and its `frames` directory together.
+A new export requires a new directory.
 
 ### Look for flights missed by both detector runs
 
