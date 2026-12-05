@@ -462,6 +462,7 @@ def patterns(
                            f"{'partial; ' if window.partial else ''}{e.family}: "
                            f"{e.usable_flights}/{e.run_arcs} usable. {e.reason}")
                 typer.echo(f"    Boundary exclusions: {window.boundary_excluded_arc_ids}; "
+                           f"observed spans crossing a boundary: {window.observed_boundary_arc_ids}; "
                            f"unusable evidence: {window.unusable_arc_ids}.")
                 if ball_count:
                     typer.echo(f"    Conditional ball candidates={e.ball_count.candidates}; "

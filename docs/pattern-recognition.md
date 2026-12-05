@@ -218,15 +218,17 @@ Windows start at the run's first source time, clipped to zero, and do not
 overlap. Each arc belongs to the window containing the midpoint of its observed
 span. An internal boundary belongs to the following window, and the final
 endpoint belongs to the last window. A flight contributes usable evidence only
-when it passes the usual flight checks and both fitted hand-line crossings lie
-within its assigned window. Flights cut by a boundary and other fragments
-remain in the denominator. Each window uses the run's hand height and estimates
+when its full recorded span and both fitted hand-line crossings lie inside
+that window and it passes the usual flight checks. Flights cut by a boundary
+and other fragments remain in the denominator. Each window uses the run's hand height and estimates
 its own beat and horizontal midpoint.
 
 In `window_review.windows`, each occupied window has source bounds, a
 zero-based index, the assigned arc IDs and an `evidence` report. The
 `partial` flag identifies a shortened final window. The report lists flights
-cut by a boundary separately from other unusable arcs. Missing IDs and arcs
+cut by a boundary in `boundary_excluded_arc_ids`. Its subset
+`observed_boundary_arc_ids` identifies arcs with recorded samples outside the
+window. Other unusable arcs have their own list. Missing IDs and arcs
 whose observed midpoint cannot be assigned appear in `unassigned_arc_ids`.
 A skipped index means there was no assignable midpoint there. The overlay
 shows the pattern as undetermined in that gap. On variable-frame-rate video,
@@ -248,7 +250,7 @@ contained one run. The whole-run reports agreed exactly with their baselines.
 | Review width | Occupied windows | Cascade-like | Alternating landings | Asynchronous fountain-like | Undetermined |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 4 seconds | 722 | 4 | 0 | 0 | 718 |
-| 12 seconds | 252 | 45 | 3 | 0 | 204 |
+| 12 seconds | 252 | 43 | 2 | 0 | 207 |
 
 Four seconds was selected before scoring. Only five of 722 occupied windows
 contained the six usable flights needed to attempt classification. That result
@@ -256,12 +258,17 @@ motivated a second pass at twelve seconds on all recordings. The rows use
 different windows and measure coverage. They do not estimate precision or
 locate exact transition times.
 
-Twelve-second review found cascade-like stretches in two recordings whose
-whole-run verdict was undetermined. In `ss5_id_412`, ten of fourteen
-assigned flights supported a local verdict at 26.26–38.26 seconds. Each of
-the ten fits followed one source-labeled ball through its observed span, with
-per-flight median center errors of 1.7–3.1 pixels on 480-pixel-wide video. In
-`ss51_id_163`, the window at 4.80–16.80 seconds covered a warm-up with
+An earlier version counted flights whose fitted crossings were inside a window
+even when some of the samples used to fit them came from outside it. Requiring
+both to fit removed 37 such contributions at four seconds and 32 at twelve
+seconds. Three twelve-second verdicts became undetermined. All 35 whole-run
+reports stayed identical.
+
+For example, in `ss5_id_412` at 26.26–38.26 seconds, ten fits tracked a
+source-labeled ball with median center errors of 1.7–3.1 pixels on 480-pixel-wide
+video. One fit drew on samples outside that passage. The nine remaining flights
+out of fourteen assigned fall below the required 65% coverage. In
+`ss51_id_163`, the window at 4.80–16.80 seconds still identified a cascade-like warm-up with
 ten similarly high observed apices. A higher throw was already rising at
 the right edge. A later twelve-second window was undetermined and showed
 alternating high and low throws in the original ball tracks. The recording's
