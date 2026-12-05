@@ -1,4 +1,4 @@
-# Practice counter results through December 4, 2026
+# Practice counter results through December 5, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,27 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## Resuming a catch correction
+
+On two normal-speed phone recordings, we interrupted a review after marking
+the last frame where the ball was free. A fresh browser tab restored that
+mark, but the previous page opened at the first suggested catch with the
+guide on. The updated page reopened the selected catch at the exact source
+frame with the guide off in all four trials.
+
+| Development recording | Suggestions | Actions to find the saved place on the first catch | Actions to find the saved place on the last catch |
+| --- | ---: | ---: | ---: |
+| Paired detector runs | 11 | 6 → 0 | 7 → 0 |
+| Indoor fitted flights | 2 | 6 → 0 | 7 → 0 |
+
+Each trial saved a position five frame steps from the default. The earlier
+page needed those five steps and a guide toggle. The last catch also needed
+a selection. Both versions used the same import and final correction steps.
+Chromium reopened the downloaded reviews and verified the decisions, totals
+and original frame timestamps. These were scripted correction tasks on
+familiar footage. Catch accuracy and human review time were outside the
+measurement. [How to resume a review](center-review.md#review-a-suggested-catch-and-save-its-contact-interval)
 
 ## Synthetic fine-tuning on two real recordings
 

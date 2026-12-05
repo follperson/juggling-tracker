@@ -183,6 +183,7 @@ button + span {
 <section aria-label="Catch decision">
 <p id="live-evidence" hidden></p>
 <label for="candidate"><b id="candidateLabel">Suggested catch</b></label><select id="candidate"></select>
+<button id="nextPending">Next pending</button>
 <p id="model"></p><p class="muted" id="neighbors"></p>
 <div class="block"><h2>Contact interval</h2><p>Follow the incoming ball. Mark the last frame where it is free and the first where the hand visibly retains it.</p>
 <div class="row"><button id="air">Mark last free</button><span id="airmark"></span></div>
@@ -260,6 +261,7 @@ function draw() {
   el('score').textContent = `${m.primary_count + count()} catches including accepted additions`;
   el('progress').textContent =
     `${m.primary_count} automatic + ${count()} accepted · ${rows.filter((r) => r.outcome === 'pending').length} pending · ${rows.filter((r) => r.outcome === 'uncertain').length} uncertain`;
+  el('nextPending').disabled = !rows.some((r, i) => r.outcome === 'pending' && i !== current);
   el('empty').hidden = rows.length !== 0;
   el('work').hidden = rows.length === 0;
   el('live-summary').hidden = !m.live_session;
@@ -336,18 +338,37 @@ function edit() {
   el('notice').textContent = '';
   draw();
 }
-el('candidate').onchange = (e) => selectCandidate(Number(e.target.value));
+el('candidate').onchange = (e) => {
+  dirty = true;
+  selectCandidate(Number(e.target.value));
+};
+el('nextPending').onclick = () => {
+  for (let offset = 1; offset < rows.length; offset++) {
+    const i = (current + offset) % rows.length;
+    if (rows[i].outcome === 'pending') {
+      dirty = true;
+      selectCandidate(i);
+      return;
+    }
+  }
+};
 el('slider').oninput = (e) => {
   pos = Number(e.target.value);
+  dirty = true;
   drawFrame();
 };
 function step(n) {
-  pos = Math.min(candidate().frames.length - 1, Math.max(0, pos + n));
+  const next = Math.min(candidate().frames.length - 1, Math.max(0, pos + n));
+  if (pos !== next) dirty = true;
+  pos = next;
   drawFrame();
 }
 el('prevFrame').onclick = () => step(-1);
 el('nextFrame').onclick = () => step(1);
-el('guide').onchange = drawFrame;
+el('guide').onchange = () => {
+  dirty = true;
+  drawFrame();
+};
 document.addEventListener('keydown', (e) => {
   if (!rows.length || ['SELECT', 'INPUT', 'BUTTON'].includes(e.target.tagName)) return;
   if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
@@ -396,6 +417,13 @@ function receipt() {
     pending: rows.filter((r) => r.outcome === 'pending').length,
     uncertain: rows.filter((r) => r.outcome === 'uncertain').length,
     count_after_review: m.primary_count + count(),
+    review_cursor: rows.length ? {
+      arc_id: candidate().arc.id,
+      search_stream: candidate().search_stream,
+      proposed_t: candidate().event.t,
+      frame: mark(fidx()),
+      show_guide: el('guide').checked,
+    } : null,
     decisions: rows.map((r, i) => ({
       arc_id: m.candidates[i].arc.id,
       search_stream: m.candidates[i].search_stream,
@@ -498,19 +526,53 @@ function restore(d) {
     d.count_after_review !== m.primary_count + additions
   )
     throw Error('Saved total disagrees with the decisions.');
+  // Navigation is optional receipt metadata, never evidence for a decision.
+  // Resolve it before mutating state, and use candidate identity rather than a
+  // gallery index so parent-report reordering and gallery range changes work.
+  let resume = Math.max(0, next.findIndex(r => r.outcome === 'pending'));
+  let resumePos = rows.length ? m.candidates[resume].frames.indexOf(m.candidates[resume].nearest) : 0;
+  let showGuide = true;
+  let notice = 'Saved decisions restored.';
+  if (d.review_cursor !== undefined && !(d.review_cursor === null && !rows.length)) {
+    const cursor = d.review_cursor;
+    const i = cursor && m.candidates.findIndex(c =>
+      cursor.arc_id === c.arc.id && (cursor.search_stream ?? null) === c.search_stream &&
+      cursor.proposed_t === c.event.t);
+    const f = cursor && cursor.frame;
+    if (!cursor || !Number.isInteger(i) || i < 0 || typeof cursor.show_guide !== 'boolean' ||
+        !f || !Number.isSafeInteger(f.frame_idx) || f.frame_idx < 0 ||
+        !Number.isFinite(f.t) || f.t < 0 || !Number.isFinite(f.source_pts_s) ||
+        (m.frames[f.frame_idx] && (f.t !== m.frames[f.frame_idx].t ||
+          f.source_pts_s !== m.frames[f.frame_idx].pts))) {
+      notice += ' Saved position is invalid; opened the first pending catch or the first catch.';
+    } else {
+      resume = i;
+      showGuide = cursor.show_guide;
+      const frames = m.candidates[i].frames;
+      resumePos = frames.indexOf(f.frame_idx);
+      if (resumePos < 0) {
+        resumePos = frames.reduce((best, frame, index) =>
+          Math.abs(frame - f.frame_idx) < Math.abs(frames[best] - f.frame_idx) ? index : best, 0);
+        notice += ' Saved frame is outside this gallery; showing the closest available frame.';
+      }
+    }
+  }
   rows = next;
+  current = resume;
+  pos = resumePos;
+  el('guide').checked = showGuide;
   el('method').value = d.review_method;
   dirty = false;
   draw();
+  el('notice').textContent = notice;
 }
 el('load').onchange = async (e) => {
   const f = e.target.files[0];
   if (!f) return;
   try {
     const parsed = JSON.parse(await f.text());
-    if (dirty && !confirm('Replace the current unsaved decisions?')) return;
+    if (dirty && !confirm('Replace the current unsaved review?')) return;
     restore(parsed);
-    el('notice').textContent = 'Saved decisions restored.';
   } catch (err) {
     el('notice').textContent = err.message;
   } finally {
