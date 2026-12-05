@@ -78,6 +78,23 @@ the shipped tracker. The eight-group development, validation and audit split
 was preserved throughout this comparison.
 [Scoring reviewed empty frames](offline-track-ids.md#scoring-a-recording-with-reviewed-empty-frames)
 
+### Additional ball and hand labels
+
+We acquired 90 published frames and their source labels from three sequences
+in Rasmus Åkerlund’s *Balls and Hands in Videos of Juggling*. The sample has
+30 frames each from an outdoor doorway, seated juggling and a circus training
+space. Each image is 256 × 256 pixels, with positions for the three balls and
+both hands. The frames support localization checks. They have no native
+capture timestamps for measuring catch delays or warning lead time.
+
+We kept the three sequences together as one unassigned collection. Performer
+identity across sequences is undocumented. Six sampled views per sequence,
+including mirrored comparisons, raised no overlap flags against 424 archived
+source hashes. The files remain available for future experiments without any
+model having been scored on them in this evaluation.
+[Åkerlund dataset, version 4](https://www.kaggle.com/datasets/rasmuspeterakerlund/balls-and-hands-in-videos-of-juggling/versions/4) ·
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+
 ## Resuming a catch correction
 
 On two normal-speed phone recordings, we interrupted a review after marking
