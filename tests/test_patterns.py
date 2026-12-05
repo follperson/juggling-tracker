@@ -348,6 +348,63 @@ def test_window_steady_controls(cross, family):
     assert all(w.evidence.family == family for w in report.window_review.windows[:2])
 
 
+@pytest.mark.parametrize('edge', ['leading', 'trailing', 'both'])
+def test_window_requires_complete_observed_support_without_changing_default(edge, tmp_path):
+    session = alternating(count=6)
+    session.runs[0].end_t = 9
+    if edge in ('trailing', 'both'):
+        session.arcs[0].t_end = 8
+    if edge in ('leading', 'both'):
+        arc = session.arcs[0]
+        # Translate the fit origin while keeping exactly the same fitted flight.
+        delta = -.1
+        arc.cy = arc.y_at(arc.t_start + delta)
+        arc.cx = arc.x_at(arc.t_start + delta)
+        arc.by += 2 * arc.ay * delta
+        arc.t_start += delta
+    before = session.model_dump_json()
+    plain, = recognize_patterns(session, timeline=True, ball_count=True)
+    reviewed, = recognize_patterns(session, window_seconds=4, timeline=True, ball_count=True)
+    assert reviewed.model_dump(exclude={'window_review'}) == plain.model_dump()
+    assert plain.family == 'cascade-like' and plain.usable_flights == 6
+    window, = reviewed.window_review.windows
+    assert window.start_t == 1 and window.end_t == 5
+    assert window.assigned_arc_ids == list(range(6))
+    assert window.boundary_excluded_arc_ids == window.observed_boundary_arc_ids == [0]
+    assert window.unusable_arc_ids == []
+    assert window.evidence.family == 'undetermined' and window.evidence.usable_flights == 5
+    assert window.evidence.run_arcs == 6 and window.evidence.excluded_arc_ids == [0]
+    assert window.evidence.ball_count.candidates is None
+    assert all(f.arc_id != 0 for f in window.evidence.flights)
+    assert session.model_dump_json() == before
+    source, output = tmp_path / 'analysis.json', tmp_path / 'windows.json'
+    source.write_text(before)
+    result = CliRunner().invoke(app, ['patterns', str(source), '--window-seconds', '4',
+                                      '--timeline', '--ball-count', '--out', str(output)])
+    assert result.exit_code == 0, result.output
+    assert '5/6 usable' in result.output
+    assert 'observed spans crossing a boundary: [0]' in result.output
+    saved = json.loads(output.read_text())[0]
+    assert saved['family'] == 'cascade-like'
+    assert saved['window_review']['windows'][0]['evidence']['family'] == 'undetermined'
+    assert source.read_text() == before
+
+
+def test_window_exact_observed_edges_remain_usable_and_empty_scope_stays_empty():
+    session = alternating(count=6)
+    # First observation starts exactly at the left bound; final lands at the right.
+    seconds = session.runs[0].end_t - session.runs[0].start_t
+    report, = recognize_patterns(session, window_seconds=seconds)
+    window, = report.window_review.windows
+    assert window.evidence.family == 'cascade-like' and window.evidence.usable_flights == 6
+    assert window.observed_boundary_arc_ids == window.boundary_excluded_arc_ids == []
+    session.runs[0].arc_ids = []
+    report, = recognize_patterns(session, window_seconds=seconds)
+    assert report.family == 'undetermined' and report.window_review.windows == []
+    session.runs = []
+    assert recognize_patterns(session, window_seconds=seconds) == []
+
+
 def test_window_sparse_fragments_missing_and_boundary_denominators():
     session = alternating(count=10)
     session.arcs[0].t_end -= .35
@@ -397,8 +454,8 @@ def test_window_midpoint_edge_and_final_endpoint_assignment():
     first, final = report.window_review.windows
     assert first.assigned_arc_ids == [0]
     assert final.assigned_arc_ids == [1, 2]
-    assert first.boundary_excluded_arc_ids == []
-    assert first.unusable_arc_ids == [0]  # crossing lies outside the original run
+    assert first.boundary_excluded_arc_ids == first.observed_boundary_arc_ids == [0]
+    assert first.unusable_arc_ids == []  # observed support crosses the selected window edge
     assert not first.partial and not final.partial
     assert all(w.evidence.family == 'undetermined' for w in (first, final))
 

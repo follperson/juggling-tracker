@@ -16,6 +16,35 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Pattern evidence at a window boundary
+
+Fixed-window review now requires the observations used to fit a flight to lie
+inside the displayed time window, along with its fitted launch and landing. On
+35 historical recordings, this removed 37 out-of-window flight contributions
+across 722 four-second windows and 32 across 252 twelve-second windows. Three
+twelve-second verdicts became undetermined, including one on a three-ball
+cascade. All whole-run reports matched the previous version. [Window coverage and individual changes](pattern-recognition.md#measured-window-coverage)
+
+An independent reviewer marked two changes in one six-ball recording, from
+alternating releases to paired releases at 21.70–22.80 seconds and back at
+36.90–38.50 seconds on the source playback clock. Neither change could be timed
+from the pattern reports. All 13 short reviewed passages across four recordings
+returned undetermined. In the six-ball example, each reviewed passage was 3.9
+seconds long. The median fitted flight took 5.05 playback seconds; replaying
+the published ball centers gave 5.11 seconds and the same six abstentions.
+These estimates use fitted crossings of a hand-height line. A second source-only
+reviewer followed an individual ball from release to reception in 3.83–4.13
+playback seconds. The capture-to-playback speed factor is unknown.
+
+The second reviewer also marked three longer, continuous six-ball passages.
+In order, the recognizer could use 5 of 15 assigned flights, 8 of 20 and 5 of
+16. It abstained on all three. In a separate four-ball alternating fountain,
+two of the three twelve-second windows contained entirely within the marked
+steady passage correctly named the fountain. The third abstained.
+The six-ball recording and the three-ball control also appear in the historical panel,
+one under another catalog ID. Results describe these takes from a single
+publisher. [Stephen Meschke, Juggling Data Set](https://sites.google.com/view/jugglingdataset)
+
 ## Training data and synthetic transfer
 
 On 16 labeled frames from four development sources, the shipped detector
@@ -1189,12 +1218,13 @@ On the original 25-recording panel, six whole runs were cascade-like, two
 showed alternating landings and 17 were undetermined. All five labeled
 three-ball cascades were in the cascade-like group.
 
-Pattern review can now locate regular throws inside a run whose overall
-pattern is undetermined. On 35 recordings, four-second windows yielded four
-cascade-like verdicts among 722 occupied windows. A follow-up using twelve
-seconds yielded 45 cascade-like and three alternating-landings verdicts among
-252 windows. Two recordings gained a local cascade-like verdict despite
-an undetermined whole-run result. In one, the original ball tracks showed a
+The December 1 version located regular throws inside a run whose overall
+pattern was undetermined. On 35 recordings, four-second windows yielded four
+cascade-like verdicts among 722 occupied windows. At twelve seconds, it
+reported 45 cascade-like and three alternating-landings verdicts among
+252 windows. The December 5 boundary correction revised those totals to 43
+and two. In the earlier version, two recordings gained a local cascade-like
+verdict despite an undetermined whole-run result. In one, the original ball tracks showed a
 steady warm-up followed by high and low throws. The real six-ball fountain
 still lacked enough release evidence for a fountain label. Recognition on
 new performers and advance drop-warning accuracy remain unmeasured.

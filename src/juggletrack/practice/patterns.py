@@ -96,6 +96,7 @@ class PatternWindow(BaseModel):
     partial: bool
     assigned_arc_ids: list[int]
     boundary_excluded_arc_ids: list[int]
+    observed_boundary_arc_ids: list[int] = Field(default_factory=list)
     unusable_arc_ids: list[int]
     evidence: SerializeAsAny[RunPattern]
 
@@ -110,6 +111,9 @@ class PatternWindowReview(BaseModel):
     gap_semantics: str = (
         "Only windows containing an assigned observed-span midpoint are listed. "
         "Skipped indices have unknown pattern evidence, not verified inactivity. "
+        "Usable flights require their complete recorded observation span and fitted "
+        "launch-to-landing interval inside the assigned window. Observed-boundary "
+        "IDs are a subset of boundary exclusions. "
         "Windows describe fitted evidence, not exact change points or verified ball counts."
     )
 
@@ -286,10 +290,14 @@ def _window_review(number: int, run: Run, arcs: dict[int, Arc], hand_y: float,
         if not (isfinite(left) and isfinite(right) and right > left):
             raise ValueError("window duration is below source-clock precision")
         local = run.model_copy(update=dict(start_t=left, end_t=right, arc_ids=ids))
-        available, boundary, unusable = {}, [], []
+        available, boundary, observed_boundary, unusable = {}, [], [], []
         for arc_id in ids:
-            flight = _flight(arcs[arc_id], run, hand_y)
-            if flight is None:
+            arc = arcs[arc_id]
+            flight = _flight(arc, run, hand_y)
+            if not (left <= arc.t_start and arc.t_end <= right):
+                boundary.append(arc_id)
+                observed_boundary.append(arc_id)
+            elif flight is None:
                 unusable.append(arc_id)
             elif not (left <= flight[0] and flight[0] + flight[1] <= right):
                 boundary.append(arc_id)
@@ -300,7 +308,8 @@ def _window_review(number: int, run: Run, arcs: dict[int, Arc], hand_y: float,
         windows.append(PatternWindow(
             window_index=index, start_t=left, end_t=right,
             partial=end < full_right, assigned_arc_ids=ids,
-            boundary_excluded_arc_ids=boundary, unusable_arc_ids=unusable,
+            boundary_excluded_arc_ids=boundary, observed_boundary_arc_ids=observed_boundary,
+            unusable_arc_ids=unusable,
             evidence=evidence))
     return PatternWindowReview(window_seconds=seconds, start_t=start, end_t=end,
                                windows=windows, unassigned_arc_ids=unassigned)
