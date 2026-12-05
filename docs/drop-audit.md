@@ -148,6 +148,20 @@ for a review carried out with model assistance.
 }
 ```
 
+To check whether a provisional signal followed the lost ball, add
+`source_marks` to its loss trial. Mark the **same ball** in multiple original
+frames before opening the replay. Enter the zero-based native frame index,
+the center in the displayed image at original resolution (after rotation),
+and the uncertainty radius in pixels. For example, a reviewer could add
+the following field to the loss trial above.
+
+```json
+"source_marks": [
+  {"frame_idx": 118, "x_px": 238, "y_px": 96, "radius_px": 6},
+  {"frame_idx": 121, "x_px": 245, "y_px": 108, "radius_px": 6}
+]
+```
+
 Generate a timeline from the same source and saved detector stream, then
 score it against the review. The score requires a new output file.
 
@@ -173,5 +187,21 @@ last included frames of each scorable trial. It also shows how many issues
 during quiet time estimated an event outside that trial. A delayed counter
 update can have this signature. If the replay ends early or candidate
 sampling is missing, the affected signal and exposure are unscorable.
+
+For each recorded provisional start in a marked loss trial, the JSON report
+gives the distance from its **first issued fit** to each mark. The fit can
+contribute evidence only over its observed time span and up to its issue
+frame. At least two supported marks inside their radii, with every supported
+mark inside, yield `compatible`. Any supported mark outside its radius yields
+`contradictory`. One matching mark or missing fit evidence yields
+`inconclusive`. Later updates to the same episode cannot improve its first
+fit. Nearby objects can share a position, so compatibility alone cannot
+identify the lost ball. The live counter has a separate timing report.
+
+For files with a nonzero first presentation timestamp, a newly recorded
+timeline retains the original frame timestamp alongside elapsed session time.
+If an older timeline fails the clock check, replay the same source and saved
+detections to regenerate it. Verified native timestamps are required for a
+file-timing score.
 
 [Field evidence on three recordings](practice-results.md#drop-signal-timing-on-reviewed-losses)

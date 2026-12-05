@@ -16,6 +16,43 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Did the drop diagnostic follow the lost ball?
+
+A timing match can come from a different ball. A loss trial can now include
+source-pixel marks on the ball the reviewer saw escape. The warning report
+compares those marks with the trajectory available when each provisional
+diagnostic first appeared. On the previously reviewed home recording, the
+1,280-pixel diagnostic arrived 0.10–0.33 seconds after the loss began. Its
+first fit missed all five marks by 18.3–161.7 pixels. Each mark had a six-pixel
+uncertainty radius. At 640 pixels there was no diagnostic in this trial.
+Neither replay issued a live counter confirmation for the loss.
+[How to supply and read source marks](drop-audit.md#measure-when-a-signal-reached-the-live-tracker)
+
+Five additional historical recordings supplied 61.39 seconds of reviewed
+footage with no definite loss. Model-assisted reviewers examined consecutive
+original frames before seeing predictions. Four recordings came from one
+owner's collection and one from another creator. The reviewed time included
+active juggling, a single-ball drill, idle setup and an intentional collection. At 640 pixels
+there were two provisional diagnostic starts and one visible counter
+confirmation in those intervals. The counter increment occurred during the
+single-ball drill. The other diagnostic occurred during collection. At 1,280
+pixels the same reviewed footage produced eight diagnostic starts and one
+counter increment, all during active juggling in one phone recording. Both
+resolutions therefore added one visible counter increment during the 61.39
+reviewed seconds. In a separate 640-pixel replay started halfway through a
+short collection clip, a delayed counter increment appeared during collection
+that had been absent when the full history was available. Ambiguous
+endings and escapes that left the camera view were excluded. These recordings
+measure false alarms over reviewed time. They supply no additional confirmed
+losses for estimating warning recall.
+
+A separate rotated, variable-frame-rate test exposed a clock error. The file
+started at 4.0 seconds, but OpenCV reported elapsed time from zero. The live
+timeline now records the native timestamp for the same decoded frame. In
+the test, the provisional signal at 4.893 seconds of elapsed time was
+correctly recorded at 8.893 seconds on the source clock. This lets the same
+marked-trial command score recordings with a nonzero first timestamp.
+
 ## Pattern evidence at a window boundary
 
 Fixed-window review now requires the observations used to fit a flight to lie

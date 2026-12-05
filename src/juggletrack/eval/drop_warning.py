@@ -162,7 +162,120 @@ def _diagnostic_receipts(timeline):
     return None
 
 
-def score_warning_trials(timeline: dict, pts: list[float], trials: list[dict]) -> dict:
+def _checked_source_marks(trials, source_size, frame_count):
+    marked = [trial for trial in trials if 'source_marks' in trial]
+    if not marked:
+        return
+    if (not isinstance(source_size, (tuple, list)) or len(source_size) != 2
+            or any(type(v) is not int or v <= 0 for v in source_size)):
+        raise ValueError('source marks require verified positive source dimensions')
+    width, height = source_size
+    for trial in marked:
+        marks = trial['source_marks']
+        if trial['kind'] != 'loss' or not isinstance(marks, list) or not marks:
+            raise ValueError('source_marks must be a nonempty list on a loss trial')
+        seen = set()
+        for mark in marks:
+            if not isinstance(mark, dict):
+                raise ValueError('source mark must be an object')
+            frame = mark.get('frame_idx')
+            values = [mark.get(k) for k in ('x_px', 'y_px', 'radius_px')]
+            if (type(frame) is not int or frame in seen
+                    or not 0 <= frame < frame_count
+                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in values)
+                    or not 0 <= values[0] < width or not 0 <= values[1] < height
+                    or values[2] <= 0):
+                raise ValueError('source marks require unique native frames and finite in-image centers/radii')
+            seen.add(frame)
+
+
+def _source_mark_evidence(starts, marks, pts, source_size, telemetry_reason):
+    """Compare the first issued fit only; spatial compatibility does not identify a ball."""
+    from juggletrack.types import Arc
+
+    width, height = source_size
+    results = []
+    for start in starts:
+        candidate = start.get('candidate') or {}
+        support = candidate.get('support')
+        arc = None
+        reason = 'first_issued_fitted_support_not_recorded'
+        if isinstance(support, dict):
+            fields = ('t_start', 't_end', 'ay', 'by', 'cy', 'bx', 'cx', 'rmse')
+            if (all(type(support.get(k)) in (int, float) and math.isfinite(support[k])
+                    for k in fields)
+                    and type(support.get('n_points')) is int and support['n_points'] > 0
+                    and support['rmse'] >= 0
+                    and 0 <= support['t_start'] <= support['t_end'] <= start['state_t'] + 1e-9):
+                arc = Arc(id=0, **{k: support[k] for k in (*fields, 'n_points')})
+                reason = None
+            else:
+                reason = 'first_issued_fitted_support_invalid_or_extends_after_issue'
+        rows = []
+        for mark in marks:
+            frame = mark['frame_idx']
+            t = pts[frame] - pts[0]
+            row = dict(mark, source_pts_s=pts[frame], state_t=t,
+                       fit_x_px=None, fit_y_px=None, distance_px=None,
+                       within_radius=None)
+            if frame > start['frame_idx']:
+                row['status'] = 'after_issue'
+            elif arc is None:
+                row['status'] = 'missing_fit_evidence'
+            elif not arc.t_start - 1e-9 <= t <= arc.t_end + 1e-9:
+                row['status'] = 'outside_observed_fit_support'
+            else:
+                x, y = arc.x_at(t) * width, arc.y_at(t) * height
+                distance = math.hypot(x - mark['x_px'], y - mark['y_px'])
+                if not all(math.isfinite(v) for v in (x, y, distance)):
+                    row['status'] = 'nonfinite_fit_projection'
+                else:
+                    row.update(status='supported', fit_x_px=x, fit_y_px=y,
+                               distance_px=distance, within_radius=distance <= mark['radius_px'])
+            rows.append(row)
+        supported = [row for row in rows if row['status'] == 'supported']
+        outside = sum(not row['within_radius'] for row in supported)
+        # A single coincidence cannot establish compatibility. One explicit
+        # contradiction is retained even if other marked frames lack evidence.
+        status = ('contradictory' if outside else
+                  'compatible' if len(supported) >= 2 else 'inconclusive')
+        results.append(dict(
+            episode_id=start['episode_id'], issue_frame_idx=start['frame_idx'],
+            issue_t=start['state_t'], status=status,
+            reason=reason or ('fewer_than_two_supported_distinct_frames'
+                              if status == 'inconclusive' else None),
+            first_issued_support=(dict(support) if arc is not None else None),
+            supported_mark_count=len(supported),
+            inside_radius_mark_count=len(supported)-outside,
+            outside_radius_mark_count=outside,
+            after_issue_mark_count=sum(r['status'] == 'after_issue' for r in rows),
+            outside_support_mark_count=sum(r['status'] == 'outside_observed_fit_support' for r in rows),
+            missing_evidence_mark_count=sum(r['status'] in
+                ('missing_fit_evidence', 'nonfinite_fit_projection') for r in rows),
+            marks=rows,
+        ))
+    return dict(
+        status='unscorable' if telemetry_reason else 'scorable', reason=telemetry_reason,
+        source_width_px=width, source_height_px=height,
+        coordinate_system='original_source_pixels_after_video_rotation',
+        rule='compatible_requires_at_least_two_distinct_supported_frames_all_within_reviewer_radii',
+        qualification=('Only the first saved fitted arc at each provisional start is compared. '
+                       'Marks after issue time or outside observed fit support are excluded. '
+                       'Compatibility is conditional on supplied marks and radii and does not establish physical ball identity; contradiction '
+                       'means a supported projection falls outside a reviewer uncertainty radius. '
+                       'Missing evidence is inconclusive. Confirmations have no fitted-arc attribution. '
+                       'No recorded starts does not establish that a physical loss was detected.'),
+        recorded_start_count=None if telemetry_reason else len(results),
+        saved_start_row_count=len(results),
+        status_counts=(None if telemetry_reason else
+                       {key: sum(r['status'] == key for r in results)
+                        for key in ('compatible', 'contradictory', 'inconclusive')}),
+        starts=results,
+    )
+
+
+def score_warning_trials(timeline: dict, pts: list[float], trials: list[dict], *,
+                         source_size: tuple[int, int] | None = None) -> dict:
     """Score native issue clocks against frozen reviewed trial/onset boundaries.
 
     The caller binds the source, detections and review hashes before calling.
@@ -171,6 +284,7 @@ def score_warning_trials(timeline: dict, pts: list[float], trials: list[dict]) -
     Only scorable no-loss trials contribute to each signal's exposure denominator.
     """
     ordered = _checked_trials(pts, trials)
+    _checked_source_marks(ordered, source_size, len(pts))
     validate_timeline_binding(timeline, timeline.get('source_sha256'),
                               timeline.get('detections_sha256'), require_all_file_clocks=True)
     # Validate all native positions once, then index issue frames independently of estimates.
@@ -212,6 +326,10 @@ def score_warning_trials(timeline: dict, pts: list[float], trials: list[dict]) -
                            bisect_right(confirmation_frames, last)], incomplete or counter_reason),
         ):
             item['signals'][signal] = _score_signal(rows, trial, pts, reason)
+        if 'source_marks' in trial:
+            item['provisional_source_evidence'] = _source_mark_evidence(
+                starts[bisect_left(start_frames, first):bisect_right(start_frames, last)],
+                trial['source_marks'], pts, source_size, diagnostic_reason)
         scored.append(item)
     summary = {}
     for signal, role in SIGNALS.items():

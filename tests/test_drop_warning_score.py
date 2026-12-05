@@ -269,3 +269,146 @@ def test_quiet_time_issue_can_be_delayed_from_an_estimate_outside_trial():
         assert total['no_loss_false_alarm_count'] == 2
         assert total['no_loss_exposure_s'] == pytest.approx(0.9)
         assert total['no_loss_false_alarms_per_minute'] == pytest.approx(2*60/0.9)
+
+
+def marked_timeline(starts=((7, 0.5),)):
+    data = timeline(starts=starts)
+    for index, row in enumerate(data['provisional']['transitions']):
+        support = dict(t_start=0.1, t_end=0.6, ay=0., by=0., cy=.25,
+                       bx=0., cx=.5 + index*.2, n_points=6, rmse=0.)
+        row['candidate']['support'] = support
+        data['provisional']['episodes'][index]['first'] = deepcopy(row['candidate'])
+        for snapshot in data['provisional']['snapshots']:
+            if snapshot['frame_idx'] == row['frame_idx']:
+                snapshot['candidates'] = [deepcopy(row['candidate'])]
+    return data
+
+
+def source_evidence(data=None, marks=None, pts=PTS):
+    marks = marks if marks is not None else [dict(frame_idx=f, x_px=100., y_px=25., radius_px=1.)
+                                            for f in (2, 5)]
+    result = score_warning_trials(data or marked_timeline(), pts,
+                                 [dict(LOSS, source_marks=marks)], source_size=(200, 100))
+    return result['trials'][0]['provisional_source_evidence']
+
+
+def test_source_marks_compare_original_pixels_using_rebased_time_and_first_fit():
+    data = marked_timeline()
+    # A later saved fit must never replace the first issued candidate.
+    data['provisional']['episodes'][0]['latest'] = dict(support=dict(cx=.9))
+    evidence = source_evidence(data)
+    first = evidence['starts'][0]
+    assert first['status'] == 'compatible'
+    assert first['supported_mark_count'] == 2
+    assert [row['distance_px'] for row in first['marks']] == [0., 0.]
+    assert first['marks'][0]['source_pts_s'] == PTS[2]
+    assert first['marks'][0]['state_t'] == pytest.approx(.2)
+
+
+def test_source_marks_compare_each_new_start_independently():
+    evidence = source_evidence(marked_timeline(starts=((7, .5), (9, .5))))
+    assert evidence['status_counts'] == dict(compatible=1, contradictory=1, inconclusive=0)
+    assert evidence['starts'][1]['outside_radius_mark_count'] == 2
+    assert evidence['starts'][1]['marks'][0]['distance_px'] == pytest.approx(40.)
+
+
+def test_source_marks_exclude_future_and_outside_support_and_need_multiple_frames():
+    marks = [dict(frame_idx=f, x_px=100., y_px=25., radius_px=1.) for f in (0, 2, 8)]
+    first = source_evidence(marks=marks)['starts'][0]
+    assert first['status'] == 'inconclusive'
+    assert first['supported_mark_count'] == 1
+    assert first['outside_support_mark_count'] == first['after_issue_mark_count'] == 1
+    assert first['marks'][0]['distance_px'] is None
+    assert first['marks'][-1]['distance_px'] is None
+    marks[1]['x_px'] = 110.
+    assert source_evidence(marks=marks)['starts'][0]['status'] == 'contradictory'
+
+
+@pytest.mark.parametrize('support', [None, {}, dict(t_start=0., t_end=9.),
+                                    dict(t_start=0., t_end=.5, ay=float('nan'))])
+def test_missing_or_invalid_first_fit_stays_inconclusive(support):
+    data = marked_timeline()
+    row = data['provisional']['transitions'][0]
+    row['candidate']['support'] = support
+    data['provisional']['episodes'][0]['first'] = deepcopy(row['candidate'])
+    for snapshot in data['provisional']['snapshots']:
+        if snapshot['frame_idx'] == 7:
+            snapshot['candidates'] = [deepcopy(row['candidate'])]
+    first = source_evidence(data)['starts'][0]
+    assert first['status'] == 'inconclusive'
+    assert first['missing_evidence_mark_count'] == 2
+    assert all(row['distance_px'] is None for row in first['marks'])
+
+
+def test_variable_native_pts_use_local_arc_time_not_frame_rate():
+    pts = [100 + i*i/1000 for i in range(21)]
+    data = marked_timeline()
+    for block in (data['provisional']['snapshots'], data['provisional']['transitions']):
+        for row in block:
+            row.update(state_t=pts[row['frame_idx']]-pts[0], source_pts_s=pts[row['frame_idx']])
+    row = data['provisional']['transitions'][0]
+    row['candidate']['support'].update(t_start=0., t_end=.04, bx=1.)
+    data['provisional']['episodes'][0].update(started_t=row['state_t'], first=deepcopy(row['candidate']))
+    for snapshot in data['provisional']['snapshots']:
+        if snapshot['frame_idx'] == 7:
+            snapshot['candidates'] = [deepcopy(row['candidate'])]
+    data['final_state_t'] = pts[-1]-pts[0]
+    marks = [dict(frame_idx=f, x_px=200*(.5 + pts[f]-pts[0]), y_px=25., radius_px=.001)
+             for f in (2, 5)]
+    assert source_evidence(data, marks, pts)['starts'][0]['status'] == 'compatible'
+
+
+@pytest.mark.parametrize('mark', [dict(frame_idx=True, x_px=1, y_px=1, radius_px=1),
+    dict(frame_idx=21, x_px=1, y_px=1, radius_px=1),
+    dict(frame_idx=1, x_px=200, y_px=1, radius_px=1),
+    dict(frame_idx=1, x_px=1, y_px=float('nan'), radius_px=1),
+    dict(frame_idx=1, x_px=1, y_px=1, radius_px=0)])
+def test_invalid_source_marks_rejected(mark):
+    with pytest.raises(ValueError, match='source marks'):
+        source_evidence(marks=[mark])
+
+
+@pytest.mark.parametrize('size', [None, (0, 100), (True, 100), (200., 100), (200,)])
+def test_marks_require_verified_dimensions(size):
+    with pytest.raises(ValueError, match='dimensions'):
+        score_warning_trials(timeline(), PTS, [dict(LOSS, source_marks=[
+            dict(frame_idx=1, x_px=1, y_px=1, radius_px=1)])], source_size=size)
+
+
+def test_optional_marks_preserve_timing_and_unmarked_schema():
+    data = marked_timeline()
+    plain = score_warning_trials(data, PTS, [LOSS])
+    marked = score_warning_trials(data, PTS, [dict(LOSS, source_marks=[
+        dict(frame_idx=2, x_px=100, y_px=25, radius_px=1)])], source_size=(200, 100))
+    assert 'provisional_source_evidence' not in plain['trials'][0]
+    assert marked['signals'] == plain['signals']
+    assert marked['trials'][0]['signals'] == plain['trials'][0]['signals']
+
+
+@pytest.mark.parametrize('missing', ['provisional', 'episodes', 'snapshots', 'transitions'])
+def test_missing_diagnostic_telemetry_preserves_unknown_source_counts(missing):
+    data = marked_timeline()
+    if missing == 'provisional':
+        del data['provisional']
+    else:
+        del data['provisional'][missing]
+    evidence = source_evidence(data)
+    assert evidence['status'] == 'unscorable'
+    assert evidence['recorded_start_count'] is evidence['status_counts'] is None
+
+
+def test_duplicate_frames_empty_marks_and_no_loss_marks_rejected():
+    mark = dict(frame_idx=2, x_px=100., y_px=25., radius_px=1.)
+    for marks in ([], [mark, mark]):
+        with pytest.raises(ValueError):
+            source_evidence(marks=marks)
+    with pytest.raises(ValueError, match='loss trial'):
+        score_warning_trials(timeline(), PTS, [dict(NO_LOSS, source_marks=[mark])],
+                             source_size=(200, 100))
+
+
+def test_absent_starts_are_not_identity_claims():
+    evidence = source_evidence(timeline())
+    assert evidence['recorded_start_count'] == 0
+    assert evidence['starts'] == []
+    assert evidence['status_counts'] == dict(compatible=0, contradictory=0, inconclusive=0)
