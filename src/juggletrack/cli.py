@@ -833,7 +833,19 @@ def drop_warning_eval(
         if labels.get("review_method") not in ("human", "model_assisted"):
             raise ValueError("review_method must be human or model_assisted")
         pts = _source_frame_pts(video)
-        result = score_warning_trials(recorded, pts, labels.get("trials"))
+        source_size = None
+        if (isinstance(labels.get("trials"), list)
+                and any(isinstance(t, dict) and "source_marks" in t for t in labels["trials"])):
+            from juggletrack.video.reader import VideoReader
+
+            with VideoReader(video) as reader:
+                # Decode the source rather than trusting review-provided dimensions.
+                decoded = next(reader.frames(), None)
+                if decoded is None:
+                    raise ValueError("source marks require a decodable source frame")
+                image = decoded[2]
+                source_size = (image.shape[1], image.shape[0])
+        result = score_warning_trials(recorded, pts, labels.get("trials"), source_size=source_size)
         if sha256_file(video) != source_hash:
             raise ValueError("video changed while reading source timestamps")
         result.update(source_sha256=source_hash, detections_sha256=stream_hash,
@@ -845,6 +857,18 @@ def drop_warning_eval(
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo(f"Scored {len(result['trials'])} reviewed trials. Report saved to {out}")
+    marked = [trial["provisional_source_evidence"] for trial in result["trials"]
+              if "provisional_source_evidence" in trial]
+    if marked:
+        scorable = [evidence for evidence in marked if evidence["status"] == "scorable"]
+        counts = {status: sum(evidence["status_counts"][status] for evidence in scorable)
+                  for status in ("compatible", "contradictory", "inconclusive")}
+        typer.echo(
+            f"Marked loss geometry: {len(scorable)} scorable trial(s), "
+            f"{len(marked)-len(scorable)} unscorable trial(s). "
+            f"Recorded starts in scorable trials: {counts['compatible']} compatible, "
+            f"{counts['contradictory']} contradictory, {counts['inconclusive']} inconclusive."
+        )
 
 
 @app.command()

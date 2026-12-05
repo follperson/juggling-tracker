@@ -146,13 +146,14 @@ def run_live(
     clock_mode = "file_pts" if is_file else "webcam_relative_monotonic"
     last_feed_t = 0.0
     phase = "feed"
-    if catch_events is not None:
+    native_pts = None
+    local_file = is_file and Path(source).is_file()
+    if catch_events is not None or drop_timeline is not None:
         # POS_MSEC can be rebased to zero even when the file's native PTS
         # starts elsewhere. Keep the engine clock intact and bind recordings
         # separately to exact decoded-frame PTS. Probing is optional: cameras,
         # streams and systems without ffprobe must still run the live loop.
-        native_pts = None
-        if is_file and Path(source).is_file():
+        if local_file:
             from juggletrack.data.review import _source_frame_pts
 
             try:
@@ -160,6 +161,7 @@ def run_live(
             except (OSError, ValueError):
                 pass
 
+    if catch_events is not None:
         def record_catch(event: CatchEvent, arc: Arc, hand_line: float) -> None:
             source_pts = (native_pts[last_frame_idx]
                           if native_pts is not None and last_frame_idx is not None
@@ -187,6 +189,22 @@ def run_live(
                 record_catch(event, arc, hand_line)
 
         analyzer.on_catch_confirmed = primary_catch
+    def drop_position(state_t: float) -> tuple[str, float | None]:
+        # Native PTS may have an epoch hidden by the capture backend. A source
+        # frame is verified only while its rebased clock agrees with the engine.
+        if not is_file or not pts_ok:
+            return clock_mode, None
+        # Nonlocal streams and injected captures retain their backend-clock
+        # receipts. A real local file must instead pass native verification.
+        if not local_file:
+            return clock_mode, (state_t + first_msec / 1000.0
+                                if last_frame_idx is not None else None)
+        if (native_pts is not None and last_frame_idx is not None
+                and last_frame_idx < len(native_pts)
+                and abs(state_t - (native_pts[last_frame_idx] - native_pts[0])) <= 1e-5):
+            return clock_mode, native_pts[last_frame_idx]
+        return "file_native_pts_unverified", None
+
     # File-source PTS health rule -- same algorithm as VideoReader.frames()
     # (video/reader.py): trust CAP_PROP_POS_MSEC until a frame with idx>0
     # reports a non-monotonic or zero value (a common "unsupported"
@@ -283,12 +301,13 @@ def run_live(
             if learner is not None:
                 state = learner.snapshot(state)
             if drop_timeline is not None:
+                drop_clock, drop_pts = drop_position(state.t)
                 drop_timeline.observe(
                     analyzer.confirmed_drop_times, state, frame_idx=idx,
-                    clock_mode=clock_mode, phase="feed",
+                    clock_mode=drop_clock, phase="feed",
                     candidate_snapshot=(analyzer.drop_candidate_snapshot
                                         if drop_timeline.provisional else None),
-                    source_pts_s=(t + first_msec / 1000.0) if is_file and pts_ok else None,
+                    source_pts_s=drop_pts,
                 )
 
             # Track completed-run catch counts for the HUD's run-history
@@ -401,13 +420,13 @@ def run_live(
             color_enrollment["primary_detector_calls"] = len(frame_ts)
             color_enrollment["separate_calibration_detector_calls"] = calibration_detector_calls
     if drop_timeline is not None:
+        drop_clock, drop_pts = drop_position(final.t)
         drop_timeline.observe(
             analyzer.confirmed_drop_times, final, frame_idx=last_frame_idx,
-            clock_mode=clock_mode, phase="finalize",
+            clock_mode=drop_clock, phase="finalize",
             candidate_snapshot=(analyzer.drop_candidate_snapshot
                                 if drop_timeline.provisional else None),
-            source_pts_s=(final.t + first_msec / 1000.0)
-            if is_file and pts_ok and last_frame_idx is not None else None,
+            source_pts_s=drop_pts,
         )
         if is_file and stream_ended and expected_frames > 0 and idx < 0.9 * expected_frames:
             stop_reason = "short_read"
