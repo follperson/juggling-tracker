@@ -11,9 +11,11 @@ epochs, batch eight, 320-pixel input, one CPU thread, seed 20261126 and SGD
 color, mosaic and flip augmentation were disabled. Each arm used its fixed
 last checkpoint, with no selection based on evaluation results.
 
-The real-only arm contained 202 boxes and zero empty images. The mixed arm
-contained 32 real frames and 32 synthetic frames, 135 boxes and sixteen empty
-images. Six seeded synthetic scenes covered cascade, held and negative modes.
+A December 5 recount of nonblank annotation rows found 201 boxes and one
+empty image in the original real-only arm. The mixed arm contained 32 real
+frames and 32 synthetic frames, 134 boxes and seventeen empty images.
+One empty annotation file contained a newline that the original tally counted
+as a box in each arm. Six seeded synthetic scenes covered cascade, held and negative modes.
 The sample and update budgets match; positive-instance exposure differs.
 This experiment cannot isolate texture realism from class balance.
 
@@ -77,3 +79,39 @@ Neither mixed checkpoint earned a replication run. The phone's reduction in
 unmatched boxes accompanied a large loss of real balls. These development
 samples give no estimate of performance on a new creator. Validation and
 final-audit groups stayed closed.
+
+## December 5 comparison with equal object exposure
+
+We ran two fresh fine-tunes from the shipped checkpoint. Both saw 64 frames,
+201 boxes and one empty frame per epoch. They processed identical per-image
+box counts in the same batch order over two epochs and 16 optimizer steps.
+The mixed arm replaced 32 real images per epoch with procedural images
+containing the same number of balls. The real-only arm kept those images.
+We used each arm’s final weights. The pretraining protocol’s prose repeated
+the earlier count of 202 boxes. Its per-image manifest and the recorded
+training batches both give 201.
+
+At 640 pixels and confidence 0.05, each model saw the same 16 source frames.
+A reviewer marked ball centers on the original footage before inference.
+
+| Development source | Known balls | Shipped matches | Real-only matches | Mixed matches |
+| --- | ---: | ---: | ---: | ---: |
+| Michele Logan, archival home video | 11 | 5 | 1 | 0 |
+| July phone practice | 18 | 12 | 9 | 3 |
+| Michael Paule, lesson | 2 | 2 | 2 | 1 |
+| Mike Moore, demonstration | 6 | 5 | 5 | 2 |
+
+The mixed arm lost matches against real-only on all four sources. Across
+the ten exhaustively labeled frames, unmatched boxes fell from 49 (shipped)
+to 19 (real-only) to one (mixed). The six Logan frames supplied positive
+centers only. Performer and camera exposure during pretraining is incompletely
+known. No held-out creator was used to pick a checkpoint.
+
+A separate full-file replay on an already reviewed indoor phone recording
+tested the effect on catch counting. At 640 pixels, the shipped, real-only and
+mixed arms respectively matched 5, 0 and 4 of the five manually tracked
+flights. There were zero extra catches in that window. Across its broader
+23-catch passage the same arms matched 11, 4 and 15 timed receptions within
+140 ms of their brackets. The 23 include the five. In an earlier 13-catch
+passage they matched 0, 4 and 0. Better counting on one passage did not repeat
+on the other. We retained the shipped detector.
