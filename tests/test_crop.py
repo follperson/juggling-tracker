@@ -201,3 +201,33 @@ def test_unreadable_image_raises_value_error_naming_it(tmp_path):
     (src / "images" / "frame_000000.jpg").write_bytes(b"not a jpeg")
     with pytest.raises(ValueError, match="frame_000000.jpg"):
         crop_coco_source(src, tmp_path / "out")
+
+
+def test_crop_retains_recording_provenance_across_renames_and_recropping(tmp_path):
+    from juggletrack.data.dataset import assemble_dataset
+
+    src = make_source(tmp_path, "meschke-trick_6btransition_id_109",
+                      [(128, 192, [(40.0, 60.0, 10.0, 10.0)])])
+    (src / "manifest.json").write_text(json.dumps({
+        "citation": "original attribution",
+        "source_video": "/archive/trick_6btransition_id_109.MP4",
+        "source_csv": "/archive/trick_6btransition_id_109.csv",
+        "video_sha256": "parent-media-sha",
+        "exposure_path": "/private/parent-exposure.json",
+        "width": 128, "height": 192, "n_boxes": 1,
+    }))
+    crop_coco_source(src, tmp_path / "arbitrary-name", crop=64)
+    crop_coco_source(tmp_path / "arbitrary-name", tmp_path / "recropped", crop=64)
+    for name in ("arbitrary-name", "recropped"):
+        manifest = json.loads((tmp_path / name / "manifest.json").read_text())
+        assert manifest["recording_id"] == "meschke-trick_6btransition_id_103"
+        assert manifest == {
+            "recording_id": "meschke-trick_6btransition_id_103",
+            "citation": "original attribution",
+            "source_video": "/archive/trick_6btransition_id_109.MP4",
+            "source_csv": "/archive/trick_6btransition_id_109.csv",
+        }
+    stats = assemble_dataset([src, tmp_path / "arbitrary-name", tmp_path / "recropped"],
+                             tmp_path / "ds")
+    assert len(stats["train_sources"]) == 3
+    assert stats["val_sources"] == []

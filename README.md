@@ -324,17 +324,23 @@ rerun both test tiers.
 
 For seeded cascades, drops, held balls and empty controls with visible masks, persistent ball IDs, training boxes and replay video, see the [synthetic dataset instructions](docs/synthetic-data.md).
 
-Dataset assembly requires an empty output directory and unique source names.
-Use a new versioned directory for each build. Split by independent recording;
-different crops/exports of the same recording must stay together. Pass
-`assemble_dataset(..., recordings={"labels-x": "x", "neg-x": "x", "crop-x": "x"})`
-to name each source's recording; a source left out counts as its own
-recording, and a key that names no source is an error. Validation recordings
-are chosen by a seeded hash of the recording id, so reordering sources moves
-none and adding one moves at most one. One recording, however many sources it
-has, gives no held-out split: its validation path reuses training images, so
-such a build exists only for smoke tests and must not be used to report
-accuracy.
+Build each dataset in a new, empty directory. `assemble_dataset` splits by
+recording and keeps all exports carrying the same recording ID together.
+Crops inherit their source’s ID. For older exports that lack this metadata,
+supply their common recording ID explicitly, for example
+`recordings={"labels-x": "x", "neg-x": "x", "crop-x": "x"}`.
+A source with no known ID or mapping uses its directory name. The two verified
+Meschke copies `trick_6btransition_id_103` and `trick_6btransition_id_109`
+share a recording ID even under their original directory names.
+
+Before writing a dataset with a validation split, the builder decodes the
+input images and checks for identical color pixels across the proposed split.
+If it finds a match, it reports both paths. Check their provenance and group
+related recordings or remove a redundant image before rebuilding. Cropping,
+rescaling and lossy re-encoding can conceal duplicates, so keep the original
+recording groups even when this check passes. The split uses the recording ID
+and seed, so reordering sources leaves their assignment intact. With only one
+recording, the validation path points to training for smoke tests.
 
 [Benchmarking and detector experiments](docs/benchmarking.md) describe the
 measurement workflow, and [the tuning record](docs/parameter-tuning.md) explains

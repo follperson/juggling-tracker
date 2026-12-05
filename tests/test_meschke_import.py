@@ -274,3 +274,15 @@ def test_float_coordinate_rows_parse(tmp_path):
     d2_0 = ball2[0]
     assert d2_0.x == pytest.approx(301 / 480)
     assert d2_0.y == pytest.approx(50 / 848)
+
+
+@pytest.mark.parametrize("ident", [103, 109])
+def test_export_records_verified_meschke_recording_identity(tmp_path, ident):
+    csv_path = tmp_path / f"trick_6btransition_id_{ident}.csv"
+    video_path = csv_path.with_suffix(".MP4")
+    _write_csv(csv_path, [(20, 20)] * 4)
+    write_test_video(video_path, n_frames=4, fps=30.0, size=(64, 48))
+    out = tmp_path / "renamed-source"
+    export_meschke_source(csv_path, video_path, out)
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["recording_id"] == "meschke-trick_6btransition_id_103"

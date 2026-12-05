@@ -16,6 +16,31 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Training data and synthetic transfer
+
+On 16 labeled frames from four development sources, the shipped detector
+found 24 of 37 known balls. A real-only fine-tune found 17. Replacing half
+of its training frames with synthetic images containing the same number of
+balls reduced that to six. The mixed model emitted fewer extra boxes, and
+it recovered more timed catches than the shipped model in one 23-catch
+phone passage. It still missed one of the five manually tracked flights that
+the shipped model recovered in that passage. We kept the shipped weights.
+[Training comparison by recording](synthetic-finetune-pilot-2026-11-26.md#december-5-comparison-with-equal-object-exposure)
+
+Two Meschke source IDs in the historical v3 detector training set contain the
+same performance. Training included 40 sampled images from one copy, and
+validation included 40 from the other. Five sampled JPEGs were byte-identical
+across the split. Their original movies contain 1,800 common frames, of which
+1,725 decode to identical pixels. The longer copy continues for 90 frames.
+
+Dataset assembly now keeps the two IDs together and checks decoded images
+for duplicates before writing a training/validation split. We rebuilt all
+12,772 historical v3 images from their 134 original source directories.
+Four tested split seeds kept the copies together, with no identical decoded
+image across either side. All emitted JPEGs and labels kept their original
+file hashes. Historical checkpoints and datasets remain available for
+comparison. [Source overlap investigation](https://github.com/follperson/juggling-tracker/issues/38)
+
 ## A run beginning at the recording boundary
 
 Color-based recovery discarded a complete six-catch run when fitting put

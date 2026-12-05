@@ -17,6 +17,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from juggletrack.data.dataset import source_recording_id
+
 MIN_EXPANSION_PX = 64.0
 JITTER_FRACTION = 0.15
 
@@ -130,6 +132,9 @@ def crop_coco_source(
     out = Path(out_dir)
     (out / "images").mkdir(parents=True, exist_ok=True)
 
+    manifest_path = src / "manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    recording_id = source_recording_id(src, manifest=manifest)
     coco = json.loads((src / "annotations.json").read_text())
     anns_by_image: dict[int, list[dict]] = {}
     for ann in coco["annotations"]:
@@ -207,6 +212,12 @@ def crop_coco_source(
         "annotations": out_annotations,
         "categories": coco["categories"],
     }))
+
+    (out / "manifest.json").write_text(json.dumps({
+        **{key: manifest[key] for key in ("citation", "source_video", "source_csv")
+           if key in manifest},
+        "recording_id": recording_id,
+    }, indent=2))
 
     def median(xs: list[float]) -> float:
         return float(np.median(xs)) if xs else 0.0

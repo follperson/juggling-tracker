@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from juggletrack.data.dataset import assemble_dataset
 
 
 def make_coco_source(root: Path, name: str, n_images: int, boxes_per_image: int = 1):
-    """Minimal valid COCO source dir with black 64x48 jpgs."""
+    """Minimal COCO source with distinct pixel content for each recording."""
     import cv2
 
     src = root / name
@@ -17,7 +18,9 @@ def make_coco_source(root: Path, name: str, n_images: int, boxes_per_image: int 
     images, annotations = [], []
     for i in range(n_images):
         fn = f"frame_{i:06d}.jpg"
-        cv2.imwrite(str(src / "images" / fn), np.zeros((48, 64, 3), dtype=np.uint8))
+        seed = int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big")
+        pixels = np.random.default_rng(seed + i).integers(0, 256, (48, 64, 3), dtype=np.uint8)
+        cv2.imwrite(str(src / "images" / fn), pixels)
         images.append({"id": i + 1, "file_name": fn, "width": 64, "height": 48})
         for b in range(boxes_per_image):
             annotations.append({
@@ -204,3 +207,147 @@ def test_recordings_key_that_is_not_a_string_is_rejected_with_the_keys(tmp_path)
         assemble_dataset(sources, out, recordings={sources[0]: "r", sources[1]: "r"})
     assert str(sources[0]) in str(err.value) and str(sources[1]) in str(err.value)
     assert not out.exists()
+
+
+@pytest.mark.parametrize("provenance", [None, "source_video", "source_csv", "recording_id"])
+def test_verified_meschke_pair_share_recording(tmp_path, provenance):
+    sources = []
+    for ident in (103, 109):
+        stem = f"trick_6btransition_id_{ident}"
+        name = f"meschke-{stem}" if provenance is None else f"renamed-{ident}"
+        src = make_coco_source(tmp_path, name, 1)
+        if provenance:
+            value = f"meschke-{stem}" if provenance == "recording_id" else f"/old/path/{stem}.MP4"
+            (src / "manifest.json").write_text(json.dumps({provenance: value}))
+        sources.append(src)
+    # Same numeric suffix alone must not group unrelated Meschke footage.
+    sources.append(make_coco_source(tmp_path, "meschke-ss6_id_109", 1))
+    for seed in range(4):
+        split = _split_of(assemble_dataset(sources, tmp_path / f"ds{seed}", seed=seed))
+        assert split[sources[0].name] == split[sources[1].name]
+        assert split[sources[0].name] != split[sources[2].name]
+
+
+def test_explicit_mapping_broadens_known_recording_group(tmp_path):
+    names = ["meschke-trick_6btransition_id_103", "meschke-trick_6btransition_id_109",
+             "negatives", "crops", "independent"]
+    sources = [make_coco_source(tmp_path, name, 1) for name in names]
+    split = _split_of(assemble_dataset(sources, tmp_path / "ds", recordings={
+        names[0]: "take", "negatives": "take", "crops": "take",
+    }))
+    assert len({split[n] for n in names[:-1]}) == 1
+    assert split[names[0]] != split["independent"]
+
+
+def test_conflicting_explicit_mappings_cannot_split_known_pair(tmp_path):
+    sources = [make_coco_source(tmp_path, f"meschke-trick_6btransition_id_{i}", 1)
+               for i in (103, 109)]
+    out = tmp_path / "ds"
+    with pytest.raises(ValueError, match="conflicting recordings"):
+        assemble_dataset(sources, out, recordings={s.name: s.name for s in sources})
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("value", [None, "", " ", 3, []])
+def test_invalid_explicit_recording_rejected_before_writing(tmp_path, value):
+    src = make_coco_source(tmp_path, "source", 1)
+    out = tmp_path / "ds"
+    with pytest.raises(ValueError, match="nonempty strings"):
+        assemble_dataset([src], out, recordings={src.name: value})
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("reencode", [False, True])
+def test_duplicate_decoded_pixels_fail_before_output(tmp_path, reencode):
+    import cv2
+
+    a, b = [make_coco_source(tmp_path, n, 1) for n in ("a", "b")]
+    original = a / "images" / "frame_000000.jpg"
+    coco_path = b / "annotations.json"
+    coco = json.loads(coco_path.read_text())
+    # A lossless PNG re-encoding of decoded JPEG pixels has different bytes
+    # and a different filename but the exact same decoded color image.
+    filename = "renamed.png" if reencode else "renamed.jpg"
+    target = b / "images" / filename
+    if reencode:
+        cv2.imwrite(str(target), cv2.imread(str(original)))
+    else:
+        target.write_bytes(original.read_bytes())
+    coco["images"][0]["file_name"] = filename
+    coco_path.write_text(json.dumps(coco))
+    out = tmp_path / "ds"
+    out.mkdir()  # Existing empty destinations also remain empty on failure.
+    with pytest.raises(ValueError, match="duplicate decoded image across train/val"):
+        assemble_dataset([a, b], out)
+    assert list(out.iterdir()) == []
+    stats = assemble_dataset([a, b], out, recordings={"a": "one-take", "b": "one-take"})
+    assert stats["n_train_images"] == 2
+    assert stats["n_val_images"] == 0
+
+
+def test_unreadable_image_fails_before_any_output(tmp_path):
+    src = make_coco_source(tmp_path, "broken", 1)
+    (src / "images" / "frame_000000.jpg").write_bytes(b"not an image")
+    out = tmp_path / "ds"
+    with pytest.raises(ValueError, match="cannot read image"):
+        assemble_dataset([src, make_coco_source(tmp_path, "healthy", 1)], out)
+    assert not out.exists()
+
+
+def test_manifest_cannot_override_known_duplicate_provenance(tmp_path):
+    src = make_coco_source(tmp_path, "renamed", 1)
+    (src / "manifest.json").write_text(json.dumps({
+        "source_video": "/archive/trick_6btransition_id_109.MP4",
+        "recording_id": "unrelated-take",
+    }))
+    out = tmp_path / "ds"
+    with pytest.raises(ValueError, match="conflicts with verified Meschke"):
+        assemble_dataset([src], out)
+    assert not out.exists()
+
+
+def test_conflicting_explicit_mapping_cannot_split_exported_recording(tmp_path):
+    sources = [make_coco_source(tmp_path, name, 1) for name in ("positives", "crop")]
+    for src in sources:
+        (src / "manifest.json").write_text(json.dumps({"recording_id": "same-take"}))
+    with pytest.raises(ValueError, match="conflicting recordings"):
+        assemble_dataset(sources, tmp_path / "ds", recordings={s.name: s.name for s in sources})
+    assert not (tmp_path / "ds").exists()
+
+
+@pytest.mark.parametrize("value", [None, {}, [], 42])
+def test_unrelated_optional_historical_provenance_does_not_break_assembly(tmp_path, value):
+    src = make_coco_source(tmp_path, "ordinary", 1)
+    (src / "manifest.json").write_text(json.dumps({"source_video": value, "source_csv": value}))
+    stats = assemble_dataset([src], tmp_path / "ds")
+    assert stats["n_train_images"] == 1
+
+
+def test_training_only_group_skips_duplicate_decoding(tmp_path, monkeypatch):
+    import cv2
+
+    sources = [make_coco_source(tmp_path, name, 1) for name in ("positive", "crop")]
+
+    def unexpected_decode(*args, **kwargs):
+        pytest.fail("no cross-split duplicates are possible for a training-only group")
+
+    monkeypatch.setattr(cv2, "imread", unexpected_decode)
+    stats = assemble_dataset(sources, tmp_path / "ds",
+                             recordings={src.name: "one-take" for src in sources})
+    assert stats["n_train_images"] == 2
+    assert stats["n_val_images"] == 0
+
+@pytest.mark.parametrize("broader_group", [False, True])
+@pytest.mark.parametrize("use_meschke_alias", [False, True])
+def test_legacy_crop_mapping_still_identifies_its_parent(tmp_path, broader_group, use_meschke_alias):
+    raw_name = "meschke-trick_6btransition_id_109" if use_meschke_alias else "old-directory-name"
+    raw = make_coco_source(tmp_path, raw_name, 1)
+    if not use_meschke_alias:
+        (raw / "manifest.json").write_text(json.dumps({"recording_id": "capture-001"}))
+    crop = make_coco_source(tmp_path, "old-crop", 1)
+    mapping = {crop.name: raw.name}
+    if broader_group:
+        mapping[raw.name] = "same-camera-session"
+    stats = assemble_dataset([raw, crop], tmp_path / "out", recordings=mapping)
+    assert stats["train_sources"] == [raw.name, crop.name]
+    assert stats["val_sources"] == []

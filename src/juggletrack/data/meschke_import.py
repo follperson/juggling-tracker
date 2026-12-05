@@ -30,6 +30,7 @@ import numpy as np
 
 from juggletrack.analyze import AnalyzeConfig, _events_from_arcs
 from juggletrack.arcs.extract import extract_arcs
+from juggletrack.data.dataset import meschke_recording_id
 from juggletrack.types import Detection, SessionResult
 
 CITATION = (
@@ -281,6 +282,7 @@ def export_meschke_source(
         "citation": CITATION,
         "source_csv": str(csv_path),
         "source_video": str(video_path),
+        "recording_id": meschke_recording_id(video_path),
         **stats,
     }, indent=2))
     return stats
