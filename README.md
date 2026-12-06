@@ -229,6 +229,7 @@ Use `--help` on any command for its options.
 | Command | Purpose |
 |---|---|
 | `source-review` | Mark one ball and its receiving palm on consecutive source frames. [Usage and timestamps](docs/center-review.md#inspect-a-suspected-catch-or-drop-without-an-event) |
+| `warning-review` | Mark a visible loss, its onset, or a quiet interval on original video frames, then export labels for `drop-warning-eval`. [Review a recording](docs/drop-audit.md#measure-when-a-signal-reached-the-live-tracker) |
 | `balls register` / `balls enroll-color` / `balls propose` | Sample a colored prop, save source-bound enrollment, and export moving candidates for review |
 | `balls propose-templates` | Find a moving prop from source-reviewed appearances in [both flight directions](docs/center-review.md#locate-a-familiar-moving-ball-from-reviewed-appearances) |
 | `balls review-receptions` | [Review extra receptions](docs/center-review.md#review-additional-receptions-outside-an-existing-run) outside the accepted runs |

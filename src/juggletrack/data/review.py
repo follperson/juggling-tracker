@@ -283,11 +283,15 @@ def export_source_review(video: Path, out: Path, *, at: float | None = None,
                          before: float | None = None, after: float | None = None, max_frames: int = 120,
                          frames: tuple[int, int] | None = None,
                          seed_track: Path | None = None,
-                         include_frames: tuple[int, ...] = ()) -> dict:
+                         include_frames: tuple[int, ...] = (),
+                         source_validator: Callable[[str, list[float], tuple[int, int]], None] | None = None,
+                         ) -> dict:
     """Export an event-independent consecutive window with strict original PTS.
 
     Native PNGs preserve every source pixel; HTML scales only the presentation.
     Source indices count decoded frames from zero, not an FPS-derived seek.
+    An optional validator receives source hash, native PTS and dimensions before
+    PNG writes; these are content-bound by the post-decode hash before return.
     """
     import math
     import shutil
@@ -329,6 +333,9 @@ def export_source_review(video: Path, out: Path, *, at: float | None = None,
         rows = []
         first_pts = last_pts = None
         with VideoReader(video) as reader:
+            if source_validator is not None:
+                source_validator(source_hash, pts, (reader.info.width, reader.info.height))
+
             def selected(index):
                 if not 0 <= index < len(pts):
                     return False

@@ -130,10 +130,36 @@ latest definite frame of the loss. Mark quiet trials only where you can
 assess whether a loss occurred. Leave uncertain or unobserved intervals
 out of both groups.
 
-Save a JSON file in this form. Frame indices are zero-based and inclusive.
-Replace the example digest with the SHA-256 of the file being reviewed,
-and the frame numbers with your own reviewed bounds. Use `model_assisted`
-for a review carried out with model assistance.
+Open a consecutive window of the original recording in the offline review page.
+For example, to inspect frames 100 through 200, run
+
+```sh
+juggletrack warning-review practice.mp4 --frames 100 200 --out review/first-window
+```
+
+Open `review/first-window/index.html`. Select the first and last frames of
+each trial. For a loss, mark its earliest and latest plausible onset. To
+identify the ball, click its center on multiple frames and set a radius in
+source pixels to record uncertainty. Save each trial and download the review
+JSON. The page fills in the source digest and records points at the decoded
+image resolution. It shows the original frames without tracker output.
+
+To add a second window to the same review, supply the downloaded JSON and
+a fresh output directory. Earlier trials outside the new window stay in
+the download.
+
+```sh
+juggletrack warning-review practice.mp4 --frames 260 320 \
+  --resume trials.json --out review/second-window
+```
+
+The default limit is 120 consecutive frames per export. Raise
+`--max-frames` explicitly for a longer window. Use
+`--review-method model_assisted` when model assistance informs the review.
+
+The scorer also accepts a hand-authored file. Frame indices are zero-based
+and inclusive. Replace the digest and frame bounds with values from the
+original recording.
 
 ```json
 {

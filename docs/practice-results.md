@@ -1,4 +1,4 @@
-# Practice counter results through December 5, 2026
+# Practice counter results through December 6, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,23 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## Reviewing a missed loss on the original recording
+
+The offline warning review page lets a reviewer select frames for a visible
+loss or a quiet interval and click the ball to record its position. It writes
+a review that the warning scorer can read directly. A second window can
+extend a saved review from the same recording.
+
+A scripted browser check recreated one previously labeled loss on a home
+recording. All four trial and onset bounds and all five ball centers and radii
+matched the hand-authored reference. On a second creator's recording, the
+reviewer added an intentional collection as a quiet interval and retained a
+previously reviewed active interval outside the open window. The warning
+scorer produced identical measurements for both pairs of reviews. These
+checks verify label entry and preservation. Human labeling time and warning
+accuracy on new performers remain unmeasured.
+[Review a recording and score the exported labels](drop-audit.md#measure-when-a-signal-reached-the-live-tracker)
 
 ## Did the drop diagnostic follow the lost ball?
 

@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Source trial review</title>
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    body {
+      font: 16px system-ui;
+      margin: 16px;
+      background: #161b22;
+      color: #e6edf3;
+    }
+    h1 {
+      font-size: 1.5rem;
+      margin: 0;
+    }
+    p {
+      line-height: 1.5;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      padding: 7px;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:disabled {
+      cursor: default;
+    }
+    label {
+      display: inline-block;
+      margin: 4px;
+    }
+    input[type="number"] {
+      width: 110px;
+    }
+    input[type="range"] {
+      width: 100%;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.6fr) minmax(290px, 1fr);
+      gap: 20px;
+    }
+    section {
+      min-width: 0;
+    }
+    fieldset {
+      border: 1px solid #546273;
+      margin: 12px 0;
+    }
+    #stage {
+      position: relative;
+      width: max-content;
+      max-width: 100%;
+      line-height: 0;
+      margin: auto;
+    }
+    #frame-image {
+      display: block;
+      max-width: 100%;
+      max-height: 64vh;
+      width: auto;
+      height: auto;
+      cursor: crosshair;
+    }
+    #stage.native {
+      max-width: none;
+    }
+    #stage.native #frame-image {
+      max-width: none;
+      max-height: none;
+    }
+    #viewport {
+      overflow: auto;
+      background: #080b10;
+    }
+    #mark-ring {
+      position: absolute;
+      border: 2px solid #ffdc5e;
+      border-radius: 50%;
+      box-sizing: border-box;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      box-shadow: 0 0 2px #000;
+    }
+    #position {
+      font-variant-numeric: tabular-nums;
+    }
+    #status {
+      min-height: 1.5em;
+      color: #ffdc5e;
+    }
+    #trial-list {
+      padding-left: 24px;
+    }
+    #trial-list li {
+      margin: 10px 0;
+    }
+    small {
+      color: #bac7d5;
+    }
+    #marks-list {
+      line-height: 1.8;
+    }
+    .actions {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    #recovery {
+      border: 1px solid #ffdc5e;
+      padding: 10px;
+    }
+    @media (max-width: 800px) {
+      .layout {
+        grid-template-columns: 1fr;
+      }
+      body {
+        margin: 10px;
+      }
+      #frame-image {
+        max-height: 55vh;
+      }
+    }
+  </style>
+  <h1>Source trial review</h1>
+  <p>
+    Review the original frames. Save disjoint windows with a visible loss or a reviewed no-loss period. Leave
+    ambiguous or unreviewed periods unused. Frame bounds are inclusive; onset is the earliest through latest
+    plausible loss frame.
+  </p>
+  <p id="status" role="status" aria-live="polite"></p>
+  <div id="recovery" hidden>
+    A local draft is available.
+    <button id="restore-draft">Restore local draft</button>
+    <button id="discard-draft">Keep embedded review</button>
+  </div>
+  <div class="layout">
+    <section aria-label="Source frames">
+      <div class="actions">
+        <button id="frame-prev">← Previous</button><button id="frame-next">Next →</button
+        ><label>Go to native frame <input id="frame-seek" type="number" step="1" /></label
+        ><button id="seek">Go</button
+        ><label><input id="native-size" type="checkbox" /> Native pixels (scroll)</label>
+      </div>
+      <p id="position" aria-live="polite"></p>
+      <input id="frame-slider" type="range" min="0" step="1" aria-label="Source frame position" />
+      <div id="viewport">
+        <div id="stage">
+          <img id="frame-image" alt="Original source frame" /><span id="mark-ring" hidden></span>
+        </div>
+      </div>
+      <p>
+        <small
+          >← / → step one native frame outside text fields. Click a lost ball to add or correct its center on
+          this frame. The yellow radius is uncertainty in source pixels; optional marks do not establish
+          identity.</small
+        >
+      </p>
+    </section>
+    <section aria-label="Trial editor">
+      <fieldset>
+        <legend id="editor-title">New trial</legend>
+        <label>Trial ID <input id="trial-id" maxlength="120" /></label
+        ><label
+          >Kind
+          <select id="trial-kind">
+            <option value="loss">Visible loss</option>
+            <option value="no_loss">Reviewed no loss</option>
+          </select></label
+        >
+        <p>
+          <label>First frame <input id="window-first" type="number" step="1" /></label
+          ><button data-set="window-first">Set current</button><br /><label
+            >Last frame <input id="window-last" type="number" step="1" /></label
+          ><button data-set="window-last">Set current</button>
+        </p>
+        <div id="loss-fields">
+          <p>
+            <label>Earliest onset <input id="onset-first" type="number" step="1" /></label
+            ><button data-set="onset-first">Set current</button><br /><label
+              >Latest onset <input id="onset-last" type="number" step="1" /></label
+            ><button data-set="onset-last">Set current</button>
+          </p>
+          <label
+            >Mark radius (source px)
+            <input id="mark-radius" type="number" min="0.1" step="0.5" value="12" /></label
+          ><button id="remove-mark">Remove current frame mark</button>
+          <p id="mark-readout"></p>
+          <div id="marks-list"></div>
+        </div>
+        <label>Condition (optional: idle, drill, collection…) <input id="trial-condition" /></label
+        ><label>Notes <input id="trial-notes" /></label>
+        <p class="actions">
+          <button id="save-trial">Save trial</button><button id="new-trial">New / clear draft</button>
+        </p>
+      </fieldset>
+      <label
+        >Review method
+        <select id="review-method">
+          <option value="human">Human</option>
+          <option value="model_assisted">Model assisted</option>
+        </select></label
+      >
+      <p><button id="download-review">Download evaluation JSON</button></p>
+      <small
+        >Save the trial before downloading. Downloaded JSON includes all previously resumed trials, including
+        windows outside this clip. Local draft recovery is best effort; download to retain a durable
+        copy.</small
+      >
+      <h2>Saved trials</h2>
+      <ol id="trial-list"></ol>
+    </section>
+  </div>
+  <script id="warning-review-data" type="application/json">
+    __WARNING_REVIEW_DATA__
+  </script>
+  <script>
+    "use strict";
+    const $ = (id) => document.getElementById(id),
+      clone = (value) => JSON.parse(JSON.stringify(value));
+    let manifest,
+      embeddedReview,
+      review,
+      frames,
+      index = 0,
+      editing = null,
+      marks = [],
+      extra = {},
+      dirty = false,
+      changed = false,
+      ready = false,
+      recovery = null;
+    const fields = [
+      "trial-id",
+      "trial-kind",
+      "window-first",
+      "window-last",
+      "onset-first",
+      "onset-last",
+      "mark-radius",
+      "trial-notes",
+      "trial-condition",
+    ];
+    let storageKey = "",
+      assisted = false;
+    function message(text) {
+      $("status").textContent = text;
+    }
+    function integer(id) {
+      const s = String($(id).value);
+      return s.trim() === "" ? NaN : Number(s);
+    }
+    function visibleTrial(t) {
+      return (
+        frames.some((f) => f.frame_idx === t.first_frame) && frames.some((f) => f.frame_idx === t.last_frame)
+      );
+    }
+    function validTrials(trials) {
+      if (!Array.isArray(trials)) throw Error("Trials must be a list.");
+      const ids = new Set();
+      for (const t of trials) {
+        if (!t || typeof t.id !== "string" || !t.id.trim() || ids.has(t.id))
+          throw Error("Trial IDs must be unique and nonempty.");
+        ids.add(t.id);
+        if (
+          !["loss", "no_loss"].includes(t.kind) ||
+          !Number.isInteger(t.first_frame) ||
+          !Number.isInteger(t.last_frame) ||
+          t.first_frame < 0 ||
+          t.first_frame >= t.last_frame ||
+          (manifest.source_frame_count && t.last_frame >= manifest.source_frame_count)
+        )
+          throw Error("Each trial needs first frame < last frame within the source.");
+        if (
+          t.kind === "loss" &&
+          (!Number.isInteger(t.onset_first_frame) ||
+            !Number.isInteger(t.onset_last_frame) ||
+            t.onset_first_frame < t.first_frame ||
+            t.onset_first_frame > t.onset_last_frame ||
+            t.onset_last_frame > t.last_frame)
+        )
+          throw Error("Loss onset must be chronological and inside the trial.");
+        if (
+          t.kind === "no_loss" &&
+          ("onset_first_frame" in t || "onset_last_frame" in t || "source_marks" in t)
+        )
+          throw Error("No-loss trials cannot have loss onset or ball marks.");
+        if ("source_marks" in t) {
+          if (!Array.isArray(t.source_marks) || !t.source_marks.length)
+            throw Error("Source marks must be a nonempty list.");
+          const seen = new Set();
+          for (const m of t.source_marks) {
+            if (
+              !Number.isInteger(m.frame_idx) ||
+              m.frame_idx < 0 ||
+              (manifest.source_frame_count && m.frame_idx >= manifest.source_frame_count) ||
+              seen.has(m.frame_idx) ||
+              ![m.x_px, m.y_px, m.radius_px].every(Number.isFinite) ||
+              m.x_px < 0 ||
+              m.x_px >= manifest.width ||
+              m.y_px < 0 ||
+              m.y_px >= manifest.height ||
+              m.radius_px <= 0
+            )
+              throw Error("Ball marks need unique source frames, in-image centers and a positive radius.");
+            seen.add(m.frame_idx);
+          }
+        }
+      }
+      const sorted = [...trials].sort((a, b) => a.first_frame - b.first_frame);
+      for (let i = 1; i < sorted.length; i++)
+        if (sorted[i - 1].last_frame >= sorted[i].first_frame)
+          throw Error("Trials overlap, including an endpoint frame.");
+      return sorted;
+    }
+    function persist() {
+      if (recovery && !$("recovery").hidden) return;
+      try {
+        localStorage.setItem(
+          storageKey,
+          JSON.stringify({
+            review,
+            index,
+            editing,
+            marks,
+            extra,
+            fields: Object.fromEntries(fields.map((id) => [id, $(id).value])),
+            dirty,
+            changed,
+          }),
+        );
+      } catch (e) {
+        message("Local recovery unavailable. Download your saved trials to retain them.");
+      }
+    }
+    function touch() {
+      dirty = true;
+      persist();
+    }
+    function drawMark() {
+      const m = marks.find((m) => m.frame_idx === frames[index].frame_idx),
+        ring = $("mark-ring");
+      ring.hidden = !m;
+      if (m) {
+        ring.style.left = (100 * m.x_px) / manifest.width + "%";
+        ring.style.top = (100 * m.y_px) / manifest.height + "%";
+        ring.style.width = (200 * m.radius_px) / manifest.width + "%";
+        ring.style.height = (200 * m.radius_px) / manifest.height + "%";
+      }
+      $("mark-readout").textContent = m
+        ? `Frame ${m.frame_idx}: (${m.x_px.toFixed(1)}, ${m.y_px.toFixed(1)}), radius ${m.radius_px} source px`
+        : "No mark on this frame.";
+      $("marks-list").textContent = marks.length
+        ? "Marked frames: " + marks.map((m) => m.frame_idx).join(", ")
+        : "No optional ball marks.";
+    }
+    function showFrame() {
+      const f = frames[index];
+      ready = false;
+      $("frame-image").src = f.image;
+      $("frame-slider").value = index;
+      $("frame-seek").value = f.frame_idx;
+      $("position").textContent =
+        `Native frame ${f.frame_idx} · PTS ${f.source_pts_s.toFixed(6)} s · source time ${f.t.toFixed(6)} s · ${index + 1}/${frames.length}`;
+      $("frame-prev").disabled = index === 0;
+      $("frame-next").disabled = index === frames.length - 1;
+      drawMark();
+      persist();
+    }
+    function go(i) {
+      index = Math.max(0, Math.min(frames.length - 1, i));
+      showFrame();
+    }
+    function kind() {
+      const loss = $("trial-kind").value === "loss";
+      $("loss-fields").hidden = !loss;
+      if (!loss) {
+        marks = [];
+        $("onset-first").value = "";
+        $("onset-last").value = "";
+      }
+      drawMark();
+    }
+    function reset(force = false) {
+      if (!force && dirty && !confirm("Discard the unsaved trial draft?")) return;
+      editing = null;
+      extra = {};
+      marks = [];
+      fields.forEach((id) => ($(id).value = ""));
+      $("trial-kind").value = "loss";
+      $("mark-radius").value = "12";
+      let n = 1;
+      while (review.trials.some((t) => t.id === `trial-${n}`)) n++;
+      $("trial-id").value = `trial-${n}`;
+      $("editor-title").textContent = "New trial";
+      dirty = false;
+      kind();
+      persist();
+    }
+    function renderTrials() {
+      const list = $("trial-list");
+      list.replaceChildren();
+      for (const t of [...review.trials].sort((a, b) => a.first_frame - b.first_frame)) {
+        const li = document.createElement("li"),
+          label = document.createElement("span");
+        label.textContent =
+          `${t.id}: ${t.kind === "loss" ? "loss" : "no loss"}, frames ${t.first_frame}–${t.last_frame}` +
+          (t.kind === "loss" ? `, onset ${t.onset_first_frame}–${t.onset_last_frame}` : "");
+        li.append(label);
+        if (visibleTrial(t)) {
+          const edit = document.createElement("button");
+          edit.textContent = "Edit";
+          edit.onclick = () => editTrial(t.id);
+          const del = document.createElement("button");
+          del.textContent = "Delete";
+          del.onclick = () => {
+            if (confirm(`Delete saved trial ${t.id}?`)) {
+              review.trials = review.trials.filter((row) => row.id !== t.id);
+              if (editing === t.id) reset(true);
+              changed = true;
+              renderTrials();
+              persist();
+            }
+          };
+          li.append(edit, del);
+        } else {
+          const note = document.createElement("small");
+          note.textContent = " · preserved outside this clip (read only)";
+          li.append(note);
+        }
+        list.append(li);
+      }
+    }
+    function editTrial(id) {
+      if (dirty && !confirm("Discard the unsaved trial draft?")) return;
+      const t = review.trials.find((t) => t.id === id);
+      if (!visibleTrial(t)) return;
+      editing = id;
+      extra = clone(t);
+      marks = clone(t.source_marks || []);
+      $("trial-id").value = t.id;
+      $("trial-kind").value = t.kind;
+      $("window-first").value = t.first_frame;
+      $("window-last").value = t.last_frame;
+      $("onset-first").value = t.onset_first_frame ?? "";
+      $("onset-last").value = t.onset_last_frame ?? "";
+      $("trial-notes").value = t.notes || "";
+      $("trial-condition").value = t.condition || "";
+      $("editor-title").textContent = "Editing " + id;
+      dirty = false;
+      kind();
+      go(frames.findIndex((f) => f.frame_idx === t.first_frame));
+    }
+    function saveTrial() {
+      try {
+        const t = {
+          ...extra,
+          id: $("trial-id").value.trim(),
+          kind: $("trial-kind").value,
+          first_frame: integer("window-first"),
+          last_frame: integer("window-last"),
+        };
+        if (!visibleTrial(t)) throw Error("Set both trial bounds on frames in this clip.");
+        delete t.onset_first_frame;
+        delete t.onset_last_frame;
+        delete t.source_marks;
+        if (t.kind === "loss") {
+          t.onset_first_frame = integer("onset-first");
+          t.onset_last_frame = integer("onset-last");
+          if (marks.length) t.source_marks = clone(marks);
+        }
+        if ($("trial-notes").value.trim()) t.notes = $("trial-notes").value.trim();
+        else delete t.notes;
+        if ($("trial-condition").value.trim()) t.condition = $("trial-condition").value.trim();
+        else delete t.condition;
+        const trials = validTrials([...review.trials.filter((row) => row.id !== editing), t]);
+        review.trials = trials;
+        changed = true;
+        dirty = false;
+        renderTrials();
+        reset(true);
+        message("Trial saved. Download evaluation JSON to keep a durable copy.");
+      } catch (e) {
+        message(e.message);
+      }
+    }
+    function download() {
+      try {
+        if (dirty) throw Error("Save your trial draft or clear it before downloading.");
+        validTrials(review.trials);
+        if (!review.trials.length) throw Error("Save at least one reviewed trial before downloading.");
+        review.review_method = assisted ? "model_assisted" : $("review-method").value;
+        assisted = review.review_method === "model_assisted";
+        $("review-method").value = review.review_method;
+        $("review-method").disabled = assisted;
+        const url = URL.createObjectURL(
+            new Blob([JSON.stringify(review, null, 2) + "\n"], {
+              type: "application/json",
+            }),
+          ),
+          a = document.createElement("a");
+        a.href = url;
+        a.download = "drop-warning-review.json";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        changed = false;
+        persist();
+        message("Review JSON downloaded. Unreviewed ranges remain unused.");
+      } catch (e) {
+        message(e.message);
+      }
+    }
+    function boot() {
+      try {
+        const data = JSON.parse($("warning-review-data").textContent);
+        manifest = data.manifest;
+        review = clone(data.review);
+        embeddedReview = clone(data.review);
+        assisted = review.review_method === "model_assisted";
+        $("review-method").disabled = assisted;
+        frames = manifest.frames;
+        if (
+          !/^[a-f0-9]{64}$/i.test(manifest.source_sha256) ||
+          review.source_sha256 !== manifest.source_sha256 ||
+          review.schema_version !== 1 ||
+          !Array.isArray(frames) ||
+          !frames.length ||
+          ![manifest.width, manifest.height].every((v) => Number.isInteger(v) && v > 0)
+        )
+          throw Error("Invalid source binding or dimensions.");
+        frames.forEach((f, i) => {
+          if (
+            !Number.isInteger(f.frame_idx) ||
+            f.frame_idx < 0 ||
+            ![f.t, f.source_pts_s].every(Number.isFinite) ||
+            (i &&
+              (f.frame_idx !== frames[i - 1].frame_idx + 1 ||
+                f.source_pts_s <= frames[i - 1].source_pts_s)) ||
+            typeof f.image !== "string" ||
+            !/^([a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_.-]+\.(png|jpg|jpeg|webp)$/i.test(f.image) ||
+            f.image.split("/").some((s) => s === ".." || s === ".")
+          )
+            throw Error("Invalid native frame sequence or image path.");
+        });
+        validTrials(review.trials);
+        storageKey =
+          "juggletrack-warning-review:" +
+          manifest.source_sha256 +
+          ":" +
+          frames[0].frame_idx +
+          ":" +
+          frames.at(-1).frame_idx +
+          ":" +
+          JSON.stringify(embeddedReview);
+        try {
+          recovery = JSON.parse(localStorage.getItem(storageKey));
+        } catch (e) {}
+        $("recovery").hidden = !recovery;
+        $("frame-slider").max = frames.length - 1;
+        $("review-method").value = review.review_method || "human";
+        reset(true);
+        renderTrials();
+        showFrame();
+        message("Review source frames, then explicitly save each trial.");
+      } catch (e) {
+        message("Cannot open this review: " + e.message);
+        document.querySelectorAll("button,input,select").forEach((el) => (el.disabled = true));
+      }
+    }
+    $("frame-image").onload = () => {
+      ready =
+        $("frame-image").naturalWidth === manifest.width &&
+        $("frame-image").naturalHeight === manifest.height;
+      if (!ready) message("Image dimensions differ from the source manifest. Marking is blocked.");
+    };
+    $("frame-image").onerror = () => {
+      ready = false;
+      message("Source image could not load. Marking is blocked.");
+    };
+    $("frame-prev").onclick = () => go(index - 1);
+    $("frame-next").onclick = () => go(index + 1);
+    $("frame-slider").oninput = () => go(Number($("frame-slider").value));
+    $("seek").onclick = () => {
+      const i = frames.findIndex((f) => f.frame_idx === integer("frame-seek"));
+      if (i < 0) message("That native frame is outside this clip.");
+      else go(i);
+    };
+    $("native-size").onchange = () => ($("stage").className = $("native-size").checked ? "native" : "");
+    document.querySelectorAll("[data-set]").forEach(
+      (button) =>
+        (button.onclick = () => {
+          $(button.dataset.set).value = frames[index].frame_idx;
+          touch();
+        }),
+    );
+    fields.forEach(
+      (id) =>
+        ($(id).oninput = () => {
+          if (id === "trial-kind") kind();
+          if (id === "mark-radius") {
+            const m = marks.find((m) => m.frame_idx === frames[index].frame_idx),
+              r = Number($("mark-radius").value);
+            if (m && Number.isFinite(r) && r > 0) m.radius_px = r;
+            drawMark();
+          }
+          touch();
+        }),
+    );
+    $("trial-kind").onchange = () => {
+      kind();
+      touch();
+    };
+    $("frame-image").onclick = (event) => {
+      if (!ready || $("trial-kind").value !== "loss") {
+        message("Load an original frame and choose visible loss before placing a ball mark.");
+        return;
+      }
+      const r = Number($("mark-radius").value);
+      if (!Number.isFinite(r) || r <= 0) {
+        message("Choose a positive uncertainty radius in source pixels.");
+        return;
+      }
+      const box = $("frame-image").getBoundingClientRect(),
+        x = ((event.clientX - box.left) * manifest.width) / box.width,
+        y = ((event.clientY - box.top) * manifest.height) / box.height;
+      if (x < 0 || x >= manifest.width || y < 0 || y >= manifest.height) return;
+      marks = marks.filter((m) => m.frame_idx !== frames[index].frame_idx);
+      marks.push({
+        frame_idx: frames[index].frame_idx,
+        // A browser can center a native-size image on a fractional CSS pixel.
+        x_px: $("native-size").checked ? Math.min(manifest.width - 1, Math.round(x)) : x,
+        y_px: $("native-size").checked ? Math.min(manifest.height - 1, Math.round(y)) : y,
+        radius_px: r,
+      });
+      marks.sort((a, b) => a.frame_idx - b.frame_idx);
+      touch();
+      drawMark();
+    };
+    $("remove-mark").onclick = () => {
+      marks = marks.filter((m) => m.frame_idx !== frames[index].frame_idx);
+      touch();
+      drawMark();
+    };
+    $("save-trial").onclick = saveTrial;
+    $("new-trial").onclick = () => reset();
+    $("download-review").onclick = download;
+    $("review-method").onchange = () => {
+      review.review_method = assisted ? "model_assisted" : $("review-method").value;
+      assisted = review.review_method === "model_assisted";
+      $("review-method").value = review.review_method;
+      $("review-method").disabled = assisted;
+      changed = true;
+      persist();
+    };
+    $("restore-draft").onclick = () => {
+      try {
+        if (!recovery || recovery.review.source_sha256 !== manifest.source_sha256)
+          throw Error("Draft source mismatch.");
+        // An older local draft must not replace resumed windows outside this clip.
+        const protectedTrials = review.trials.filter((t) => !visibleTrial(t));
+        const recoveredTrials = recovery.review.trials.filter(visibleTrial);
+        const restoredTrials = validTrials([...protectedTrials, ...recoveredTrials]);
+        if (recovery.editing && !recoveredTrials.some((t) => t.id === recovery.editing))
+          throw Error("Draft editing target is outside this clip or missing.");
+        review = {
+          ...clone(embeddedReview),
+          trials: restoredTrials,
+        };
+        assisted = assisted || recovery.review.review_method === "model_assisted";
+        if (assisted) review.review_method = "model_assisted";
+        $("review-method").disabled = assisted;
+        editing = recovery.editing;
+        marks = clone(recovery.marks || []);
+        extra = clone(recovery.extra || {});
+        fields.forEach((id) => ($(id).value = recovery.fields[id] ?? ""));
+        dirty = !!recovery.dirty;
+        changed = !!recovery.changed;
+        $("review-method").value = review.review_method;
+        $("loss-fields").hidden = $("trial-kind").value !== "loss";
+        $("editor-title").textContent = editing ? "Editing " + editing : "New trial";
+        $("recovery").hidden = true;
+        renderTrials();
+        go(recovery.index || 0);
+        message("Local draft restored.");
+      } catch (e) {
+        message("Cannot restore draft: " + e.message);
+      }
+    };
+    $("discard-draft").onclick = () => {
+      $("recovery").hidden = true;
+      recovery = null;
+      persist();
+    };
+    document.addEventListener("keydown", (event) => {
+      if (/INPUT|TEXTAREA|SELECT|BUTTON/.test(event.target.tagName)) return;
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault();
+        go(index + (event.key === "ArrowLeft" ? -1 : 1));
+      }
+    });
+    window.addEventListener("beforeunload", (event) => {
+      if (dirty || changed) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    });
+    boot();
+  </script>
+</html>
