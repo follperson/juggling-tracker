@@ -2399,11 +2399,32 @@ def focal_track_eval(
     except (ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     counts = report["counts"]
+    sensitivity = report["seed_sensitivity"]
+    candidates = sensitivity["candidates"]
     if report["seed"]["status"] == "matched":
-        typer.echo(f"{counts['matched']} fixed-ID matches in {counts['post_seed_visible']} "
-                   f"subsequent visible frames -> {out}")
+        qualifier = "Conditional nearest-seed primary: " if len(candidates) > 1 else ""
+        if report["fixed_id_coverage"] is None:
+            typer.echo(f"{qualifier}no subsequent definite visible frames; "
+                       f"fixed-ID coverage unavailable -> {out}")
+        else:
+            typer.echo(f"{qualifier}{counts['matched']} fixed-ID matches in "
+                       f"{counts['post_seed_visible']} subsequent visible frames -> {out}")
     else:
         typer.echo(f"Seed {report['seed']['status']}. Fixed-ID coverage unavailable -> {out}")
+    if len(candidates) > 1:
+        typer.echo(f"Seed identity ambiguous: {len(candidates)} IDs within the global "
+                   f"{sensitivity['radius_px']:g}px radius; later matches do not choose an ID.")
+        for candidate in candidates:
+            c = candidate["counts"]
+            typer.echo(f"  ID {candidate['track_id']}: seed distance {candidate['distance_px']:.3f}px; "
+                       f"{c['matched']}/{sensitivity['post_seed_visible']} post-seed matches, "
+                       f"{c['outside_radius']} outside, {c['missing']} missing")
+        if sensitivity["coverage_min"] is None:
+            typer.echo("Seed sensitivity coverage unavailable: no subsequent definite visible frames.")
+        else:
+            typer.echo(f"Seed sensitivity coverage range: {sensitivity['coverage_min']:.1%} "
+                       f"to {sensitivity['coverage_max']:.1%}.")
+
 
 
 @app.command()

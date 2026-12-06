@@ -33,6 +33,21 @@ checks verify label entry and preservation. Human labeling time and warning
 accuracy on new performers remain unmeasured.
 [Review a recording and score the exported labels](drop-audit.md#measure-when-a-signal-reached-the-live-tracker)
 
+## How certain is the starting track at hand contact?
+
+On one historical reception, two track IDs fell inside the six-pixel
+radius of the first marked ball. The nearest ID matched only **1 of 14**
+later visible centers. The other matched **13 of 14**. Moving the starting
+mark one pixel as a sensitivity check changed which ID was nearest. The
+evaluator now reports both outcomes alongside its existing nearest-ID score.
+A shorter replay had one possible starting ID and matched 6 of 7 later
+centers. A second creator's recording had no ID inside the starting radius
+in either replay, so its fixed-ID coverage remains unavailable.
+
+This measures uncertainty in scoring the hand contact. No tracker change
+or improvement on new performers was established.
+[Scoring a ball through contact](offline-track-ids.md#follow-a-reviewed-ball-through-contact)
+
 ## Did the drop diagnostic follow the lost ball?
 
 A timing match can come from a different ball. A loss trial can now include
