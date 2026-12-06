@@ -1017,6 +1017,27 @@ def live_catch_review(
 
 
 @app.command()
+def warning_review(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    frames: tuple[int, int] = typer.Option(..., help="Inclusive native decoded indices FIRST LAST"),
+    out: Path = typer.Option(..., help="New private directory for source-only trial review"),
+    resume: Path | None = typer.Option(None, exists=True, dir_okay=False,
+                                      help="Existing full-source reviewed trial JSON"),
+    max_frames: int = typer.Option(120, min=1, help="Reject larger windows; never subsample"),
+    review_method: str = typer.Option("human", help="human or model_assisted"),
+) -> None:
+    """Review physical loss/no-loss trials using consecutive unmodified source frames."""
+    from juggletrack.data.warning_review import export_warning_review
+
+    try:
+        result = export_warning_review(video, out, frames=frames, resume=resume,
+                                       max_frames=max_frames, review_method=review_method)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"{len(result['frames'])} source frames exported -> {out / 'index.html'}")
+
+
+@app.command()
 def source_review(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     out: Path = typer.Option(..., help="New private directory for HTML, native PNGs and manifest"),
