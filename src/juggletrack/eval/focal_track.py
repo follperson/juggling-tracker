@@ -278,6 +278,7 @@ def score_focal_track(
     elif seed_frame not in frames or frames[seed_frame].state not in VISIBLE_STATES:
         raise ValueError("seed frame must have a definite reviewed center")
 
+    seed_candidates = []
     rows = []
     seed_id = None
     seed_status = "no_visible_center"
@@ -310,6 +311,13 @@ def score_focal_track(
             nearest_distance_px=nearest, nearest_track_ids=nearest_ids, any_center_match=inside
         )
         if mark.frame_idx == seed_frame:
+            # Freeze every admissible ID here, before observing its later coverage.
+            for track_id, distance in sorted(distances.items(), key=lambda pair: (pair[1], pair[0])):
+                if distance <= radius_px:
+                    seed_candidates.append({
+                        "track_id": track_id, "distance_px": distance,
+                        "counts": {"matched": 0, "outside_radius": 0, "missing": 0},
+                    })
             seed_status = "no_match"
             if inside:
                 seed_status = "ambiguous" if len(nearest_ids) > 1 else "matched"
@@ -319,6 +327,13 @@ def score_focal_track(
                     row["fixed_id_center"] = {"x": fixed.x, "y": fixed.y}
             row["seed_status"] = seed_status
         elif mark.frame_idx > seed_frame:
+            for candidate in seed_candidates:
+                candidate_distance = distances.get(candidate["track_id"])
+                candidate_status = (
+                    "missing" if candidate_distance is None else
+                    "matched" if candidate_distance <= radius_px else "outside_radius"
+                )
+                candidate["counts"][candidate_status] += 1
             distance = distances.get(seed_id)
             if seed_id is None:
                 status = "unseeded"
@@ -349,7 +364,25 @@ def score_focal_track(
     }
     denominator = totals["post_seed_visible"]
     coverage = totals["matched"] / denominator if seed_id is not None and denominator else None
+    for candidate in seed_candidates:
+        candidate["fixed_id_coverage"] = (
+            candidate["counts"]["matched"] / denominator if denominator else None
+        )
+    coverages = [c["fixed_id_coverage"] for c in seed_candidates] if denominator else []
+    seed_sensitivity = {
+        "status": (
+            "no_visible_center" if seed_frame is None else
+            "no_candidates" if not seed_candidates else
+            "multiple_candidates" if len(seed_candidates) > 1 else "unique_candidate"
+        ),
+        "radius_px": radius_px,
+        "post_seed_visible": denominator,
+        "candidates": seed_candidates,
+        "coverage_min": min(coverages, default=None),
+        "coverage_max": max(coverages, default=None),
+    }
     return {
+        "seed_sensitivity": seed_sensitivity,
         "source_binding": "video_and_clock_checked" if source else "unbound_source",
         "fixed_id_coverage": coverage,
         "schema_version": 1,

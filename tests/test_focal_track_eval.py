@@ -205,3 +205,136 @@ def test_bound_export_checks_native_source_clock_and_refuses_other_video(tmp_pat
     invalid = CliRunner().invoke(app, args)
     assert invalid.exit_code == 2 and "outside decoded source" in invalid.output
     assert not tracks.exists()
+
+
+def test_seed_sensitivity_scores_all_candidates_without_changing_nearest_primary(tmp_path):
+    m, r, t = files(tmp_path)
+    tracks = json.loads(t.read_text())
+    # A farther seed candidate wins more later frames; it must never become primary.
+    tracks['points'].append(dict(frame_idx=11, t=.05, track_id=8, x=.52, y=.5))
+    # Outside the inclusive seed radius is not a candidate, even if it matches later.
+    tracks['points'].append(dict(frame_idx=11, t=.05, track_id=9, x=.56, y=.5))
+    t.write_text(json.dumps(tracks))
+    report = score_focal_track(m, r, t, radius_px=10)
+    sensitivity = report['seed_sensitivity']
+    assert report['seed']['track_id'] == 4
+    assert report['fixed_id_coverage'] == 1 / 3
+    assert sensitivity['status'] == 'multiple_candidates'
+    assert sensitivity['radius_px'] == 10
+    assert sensitivity['post_seed_visible'] == 3
+    a, b = sensitivity['candidates']
+    assert a['track_id'] == 4 and a['distance_px'] == 0
+    assert b['track_id'] == 8 and b['distance_px'] == pytest.approx(4)
+    assert a['counts'] == dict(matched=1, outside_radius=1, missing=1)
+    assert b['counts'] == dict(matched=2, outside_radius=0, missing=1)
+    assert a['fixed_id_coverage'] == 1 / 3 and b['fixed_id_coverage'] == 2 / 3
+    assert (sensitivity['coverage_min'], sensitivity['coverage_max']) == (1 / 3, 2 / 3)
+    result = CliRunner().invoke(app, [
+        'focal-track-eval', *map(str, (m, r, t)), '--radius-px', '10',
+        '--out', str(tmp_path / 'out.json'),
+    ])
+    assert result.exit_code == 0, result.output
+    assert 'Conditional nearest-seed primary' in result.output
+    assert 'Seed identity ambiguous: 2 IDs' in result.output
+    assert '33.3% to 66.7%' in result.output
+
+
+@pytest.mark.parametrize('seed_points,status', [
+    ((3, 4), 'multiple_candidates'), ((), 'no_candidates'), ((4,), 'unique_candidate'),
+])
+def test_seed_sensitivity_preserves_exact_tie_and_no_match(tmp_path, seed_points, status):
+    report = score_focal_track(*files(tmp_path, seed_points), radius_px=10)
+    sensitivity = report['seed_sensitivity']
+    assert sensitivity['status'] == status
+    assert len(sensitivity['candidates']) == len(seed_points)
+    assert sensitivity['post_seed_visible'] == 3
+    if seed_points == (3, 4):
+        assert report['seed'] == dict(frame_idx=11, track_id=None, status='ambiguous')
+        assert report['fixed_id_coverage'] is None
+        assert sensitivity['coverage_min'] == 0 and sensitivity['coverage_max'] == 1 / 3
+    elif not seed_points:
+        assert sensitivity['coverage_min'] is sensitivity['coverage_max'] is None
+    else:
+        assert sensitivity['coverage_min'] == sensitivity['coverage_max'] == 1 / 3
+
+
+@pytest.mark.parametrize('multiple', [False, True])
+def test_seed_sensitivity_zero_post_seed_frames_is_unavailable(tmp_path, multiple):
+    paths = files(tmp_path)
+    m, r, t = paths
+    if multiple:
+        tracks = json.loads(t.read_text())
+        tracks['points'].append(dict(frame_idx=15, t=.25, track_id=9, x=.5, y=.51))
+        t.write_text(json.dumps(tracks))
+    out = tmp_path / 'out.json'
+    result = CliRunner().invoke(app, [
+        'focal-track-eval', *map(str, paths), '--radius-px', '10', '--seed-frame', '15',
+        '--out', str(out),
+    ])
+    assert result.exit_code == 0, result.output
+    report = json.loads(out.read_text())
+    assert report['fixed_id_coverage'] is None
+    sensitivity = report['seed_sensitivity']
+    assert sensitivity['post_seed_visible'] == 0
+    assert sensitivity['coverage_min'] is sensitivity['coverage_max'] is None
+    for candidate in sensitivity['candidates']:
+        assert candidate['counts'] == dict(matched=0, outside_radius=0, missing=0)
+        assert candidate['fixed_id_coverage'] is None
+    assert 'coverage unavailable' in result.output
+    if multiple:
+        assert 'Conditional nearest-seed primary' in result.output
+        assert 'Seed sensitivity coverage unavailable' in result.output
+
+
+def test_sensitivity_uses_declared_seed_and_excludes_preseed_and_hidden_frames(tmp_path):
+    paths = files(tmp_path)
+    report = score_focal_track(*paths, radius_px=10, seed_frame=14)
+    sensitivity = report['seed_sensitivity']
+    assert sensitivity['status'] == 'unique_candidate'
+    assert sensitivity['post_seed_visible'] == 1
+    candidate, = sensitivity['candidates']
+    assert candidate['track_id'] == 8
+    assert candidate['counts'] == dict(matched=1, outside_radius=0, missing=0)
+    assert candidate['fixed_id_coverage'] == 1
+
+
+def test_sensitivity_no_definite_seed_has_no_candidates_or_range(tmp_path):
+    m, r, t = files(tmp_path)
+    review = json.loads(r.read_text())
+    for mark in review['frames']:
+        mark.update(state='uncertain')
+    r.write_text(json.dumps(review))
+    report = score_focal_track(m, r, t, radius_px=10)
+    assert report['seed_sensitivity'] == dict(
+        status='no_visible_center', radius_px=10, post_seed_visible=0,
+        candidates=[], coverage_min=None, coverage_max=None,
+    )
+
+
+@pytest.mark.parametrize('distance,radius,expected_ids', [
+    (8., 8., [8, 4]), (8., 7., [8]),
+])
+def test_declared_seed_candidate_radius_is_inclusive_and_ignores_preseed(
+    tmp_path, distance, radius, expected_ids,
+):
+    m, r, t = files(tmp_path)
+    tracks = json.loads(t.read_text())
+    # Exact binary coordinates: 0.125 * 64 = 8 pixels on y.
+    for p in (m, r):
+        data = json.loads(p.read_text())
+        data['height'] = 64
+        p.write_text(json.dumps(data))
+    for point in tracks['points']:
+        if point['frame_idx'] == 14 and point['track_id'] == 4:
+            point.update(x=.5, y=.625)
+    t.write_text(json.dumps(tracks))
+    report = score_focal_track(m, r, t, radius_px=radius, seed_frame=14)
+    candidates = report['seed_sensitivity']['candidates']
+    assert [c['track_id'] for c in candidates] == expected_ids
+    assert report['seed']['track_id'] == 8
+    assert report['seed_sensitivity']['post_seed_visible'] == 1
+    for candidate in candidates:
+        assert sum(candidate['counts'].values()) == 1
+    if len(candidates) == 2:
+        assert candidates[1]['distance_px'] == distance
+        assert candidates[1]['counts'] == dict(matched=0, outside_radius=0, missing=1)

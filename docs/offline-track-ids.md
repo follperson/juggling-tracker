@@ -179,6 +179,15 @@ uv run juggletrack focal-track-eval gallery/manifest.json focal-flight-review.js
   motion-tracks.json --radius-px 15 --out focal-score.json
 ```
 
+Check `seed_sensitivity` when two tracks pass near the ball on the starting
+frame. It lists each ID inside the chosen pixel radius and scores that same
+ID across the later frames where the ball has a definite marked center.
+The minimum and maximum show how much the result depends on the starting
+identity. For example, two plausible IDs on a six-pixel mark can yield one
+and thirteen matches over the same fourteen later frames. The nearest-ID
+score is still available as `fixed_id_coverage`. An exact tie leaves that
+primary score undefined. The range gives neither ID a preference.
+
 With `--video`, the track export records the supplied recording's digest and
 upright dimensions and checks each detection's frame index and session time
 against the decoded source. The evaluator checks that identity against the
