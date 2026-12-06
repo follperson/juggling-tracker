@@ -11,6 +11,12 @@ from typing import TYPE_CHECKING
 
 import typer
 
+from juggletrack.data.practice_intake import (
+    PracticeAllowedUse,
+    PracticeContinuity,
+    PracticeSourceKind,
+)
+
 if TYPE_CHECKING:
     from juggletrack.practice.patterns import RunPattern
     from juggletrack.types import Detection, SessionResult
@@ -2626,6 +2632,36 @@ def inspect_seed_track_command(
         preview = report.get('merged_seed_preview', {})
         count = sum(row['status'] == 'proposed' for row in preview.get('frames', ()))
         typer.echo(f"{count} unconfirmed foreground positions available for review.")
+
+
+@app.command("practice-intake")
+def practice_intake_command(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    out: Path = typer.Option(..., "--out", help="New private intake directory"),
+    creator_group: str = typer.Option(..., "--creator-group", help="Pseudonymous creator group"),
+    session_group: str = typer.Option(..., "--session-group", help="Pseudonymous session group"),
+    source_kind: PracticeSourceKind = typer.Option(..., "--source-kind"),
+    continuity: PracticeContinuity = typer.Option(..., "--continuity"),
+    allowed_use: list[PracticeAllowedUse] = typer.Option(
+        ..., "--allowed-use", help="Explicit permitted use; repeat for multiple uses"),
+    permission_note: str | None = typer.Option(
+        None, "--permission-note", help="Optional brief note on how permission was obtained"),
+) -> None:
+    """Privately copy a practice video with explicit use and source metadata."""
+    from juggletrack.data.practice_intake import intake_practice_video
+
+    try:
+        manifest = intake_practice_video(
+            video, out, creator_group=creator_group, session_group=session_group,
+            source_kind=source_kind.value, continuity=continuity.value,
+            allowed_use=[use.value for use in allowed_use], permission_note=permission_note)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    pts = manifest["video"]["native_pts_clock"]
+    clock_label = (f"{pts['span_seconds']:.3f}s native PTS span" if pts["available"]
+                   else "native PTS unavailable")
+    typer.echo(f"Privately copied {manifest['video']['decoded_frame_count']} decoded frames; "
+               f"{clock_label} -> {out}")
 
 
 if __name__ == "__main__":

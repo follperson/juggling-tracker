@@ -33,6 +33,49 @@ Choose the shortest of the other available normal-speed recordings by duration b
 
 On the same 876 saved detections, main at `c772c28` counted four catches in one run and the extraction candidate at `5d08359` counted seven in one run. Both reported zero drops. Their run boundaries overlapped the reviewers' representative interval by 0.924 and 0.923 temporal IoU respectively. The candidate found the run and understated its count by half. This is why the recorded-review milestone tests both streak length and boundaries, and asks the juggler to settle ambiguous endings. [Candidate change](https://github.com/follperson/juggling-tracker/pull/47)
 
+## Package a contributed recording
+
+For a volunteer session, ask what the contributor permits and keep their grant
+with your private study records. Use a stable creator alias across that person's
+sessions. Use the same session alias for different views or edits of one take.
+For example, if the contributor permits private source review, run
+
+```sh
+juggletrack practice-intake practice.mov --out private/session-a \
+  --creator-group person-01 --session-group morning-session \
+  --source-kind camera-original --continuity continuous \
+  --allowed-use private-review
+```
+
+The new directory contains a byte-for-byte copy named `original.mov` and a
+`manifest.json`. The manifest records the SHA-256 digest, displayed dimensions,
+decoded frame count and first-to-last native playback timestamp span. The span
+excludes the last frame's display duration. A missing or inconsistent native
+clock is recorded as unavailable. Use capture timestamps when an experiment
+requires confirmation that playback matches real-world elapsed time.
+
+Choose `published-copy` for a publisher's encode, or `unknown` when the source
+is unclear. Continuity can be `continuous`, `edited` or `unknown`. Repeat
+`--allowed-use` for each expressly permitted use among `private-review`,
+`private-evaluation` and `training`. An optional `--permission-note`
+can reference the grant. These fields record the collector's declarations.
+They confer no additional rights. The private copy retains embedded metadata.
+Identify duplicates and group related takes before assigning a study split.
+
+Open a window of the packaged recording for source-only review, for example
+
+```sh
+juggletrack warning-review private/session-a/original.mov \
+  --frames 30 90 --out private/session-a-review
+```
+
+A December 6 workflow check used two previously reviewed phone files from
+one owner. After moving each package to a new directory, source review
+opened the same native frames with the same digest. The recordings contained
+506 and 1,102 frames with first-to-last playback spans of 16.80 and 36.63
+seconds. They remain two historical sessions from one creator. Neither
+package added a new permission or an independent evaluation participant.
+
 ## Collect and label
 
 1. **Start with recordings already available.** Register source hash, acquisition session, performer alias, setup, device/orientation, displayed dimensions, source clock, ball count, pattern, framing, lighting and permission for research, training and publication separately. Leave unknowns explicit. Group crops, re-encodes, near duplicates and clips from one take together. Existing clips whose results influenced an experiment remain diagnostics. [Previously observed split leakage](https://github.com/follperson/juggling-tracker/issues/38)

@@ -228,6 +228,7 @@ Use `--help` on any command for its options.
 
 | Command | Purpose |
 |---|---|
+| `practice-intake` | Package an original recording with creator and session aliases, its playback clock, and permitted uses. [Recording intake](docs/research-plan.md#package-a-contributed-recording) |
 | `source-review` | Mark one ball and its receiving palm on consecutive source frames. [Usage and timestamps](docs/center-review.md#inspect-a-suspected-catch-or-drop-without-an-event) |
 | `warning-review` | Mark a visible loss, its onset, or a quiet interval on original video frames, then export labels for `drop-warning-eval`. [Review a recording](docs/drop-audit.md#measure-when-a-signal-reached-the-live-tracker) |
 | `balls register` / `balls enroll-color` / `balls propose` | Sample a colored prop, save source-bound enrollment, and export moving candidates for review |
