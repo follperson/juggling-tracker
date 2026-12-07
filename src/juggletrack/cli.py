@@ -1184,7 +1184,18 @@ def reviewed_detection_eval(
             path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
-    if "visible" in report["states"] or "box_localization" in report:
+    complete = report["exhaustive_frames"]
+    partial = report["n_reviewed_frames"] - complete["n_frames"]
+    if partial:
+        typer.echo(f"Known centers matched {report['tp']}/{report['tp'] + report['fn']}. "
+                   f"{report['n_unjudged_predictions']} unmatched predictions left unjudged "
+                   f"on {partial} partially labeled frames.")
+        if complete["n_frames"]:
+            typer.echo(f"Extra predictions: {complete['fp']} across "
+                       f"{complete['n_frames']} exhaustively labeled frame(s).")
+        else:
+            typer.echo("No exhaustively labeled frames to assess extra predictions.")
+    elif "visible" in report["states"] or "box_localization" in report:
         typer.echo(f"Definite centers matched {report['tp']}/{report['tp'] + report['fn']}")
     if "box_localization" in report:
         boxes = report["box_localization"]

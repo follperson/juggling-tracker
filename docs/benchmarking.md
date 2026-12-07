@@ -401,7 +401,7 @@ the first comparison on existing development footage.
 
 ## Reviewed frames from practice recordings
 
-Use `reviewed-detection-eval` with a local source video, saved `Detection` rows in JSONL, and a sparse frame review. It works without model weights. Preselect the frames and match radius, then review the raw video with detection overlays hidden. Use the image as displayed after rotation. Coordinates run from zero to one across its width and height. Use zero-based decode indices and seconds on the source frame clock relative to the first frame. Record each visible ball in the frame. Use `visible` for a definite ball whose airborne or held state is unclear. Use `ambiguous` when even its identity as a ball is uncertain. Omit a frame if a full review of that frame is impossible.
+Use `reviewed-detection-eval` with a local source video, saved `Detection` rows in JSONL, and a sparse frame review. It works without model weights. Preselect the frames and match radius, then review the raw video with detection overlays hidden. Use the image as displayed after rotation. Coordinates run from zero to one across its width and height. Use zero-based decode indices and seconds on the source frame clock relative to the first frame. Record each visible ball in the frame. Use `visible` for a definite ball whose airborne or held state is unclear. Use `ambiguous` when even its identity as a ball is uncertain. When visibility prevents a complete inventory, mark the identifiable centers and set `exhaustive` to `false` on that frame. Omit frames you did not review.
 
 ```json
 {
@@ -433,7 +433,14 @@ uv run juggletrack reviewed-detection-eval practice.mp4 detections.jsonl centers
 uv run pytest -q tests/test_reviewed_detection_cli.py
 ```
 
-The test builds its own synthetic recording and exercises the command. For a real comparison, set the pixel radius in advance from the displayed ball size and expected labeling uncertainty. Record detector weights, confidence, stride and inference settings with each saved prediction file. Include only frames the experiment intended to process. An explicit empty label list can incur false positives. A reviewed ball without a prediction incurs a miss. Unlisted frames contribute nothing to the scores.
+The test builds its own synthetic recording and exercises the command. For a real comparison, set the pixel radius in advance from the displayed ball size and expected labeling uncertainty. Record detector weights, confidence, stride and inference settings with each saved prediction file. Include only frames the experiment intended to process. Frames default to exhaustive for compatibility with earlier reviews. An empty exhaustive frame can incur false positives. A reviewed ball without a prediction incurs a miss. Unlisted frames contribute nothing to the scores.
+
+Partial frames contribute matches and misses for marked centers. Residual
+predictions on those frames are recorded in `n_unjudged_predictions` after
+matching ambiguous centers. When a review includes any partial frames, the
+overall `fp` and `precision` are null. Use `exhaustive_frames` for the
+number of complete frames and their own matched, extra and precision totals.
+Recall across all frames describes coverage of the marked targets.
 
 The command checks the source file digest, displayed dimensions and reviewed timestamps against the decoder, including frames containing zero predictions. Detections on a reviewed frame must match its timestamp within one millisecond. It records hashes of the source, the label and detection bytes scored, and the scoring implementation.
 

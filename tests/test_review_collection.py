@@ -45,7 +45,7 @@ def test_writer_to_unchanged_reviewed_detection_eval(tmp_path):
 
     def decide(frame, idx, t):
         assert frame.shape == (60, 80, 3)
-        return {0: FrameDecision('empty'), 2: FrameDecision('confirm', centers),
+        return {0: FrameDecision('empty'), 2: FrameDecision('partial', centers),
                 4: FrameDecision('skip')}[idx]
 
     result = _collect(video, out, decide, stride=2)
@@ -53,6 +53,7 @@ def test_writer_to_unchanged_reviewed_detection_eval(tmp_path):
     assert result['pending'] == 1
     assert review.review_method == 'synthetic'
     assert [f.frame_idx for f in review.frames] == [0, 2]
+    assert [f.exhaustive for f in review.frames] == [True, False]
     assert [f.t for f in review.frames] == pytest.approx([0, .2])
     assert review.frames[0].centers == []
     plan = json.loads(Path(result['plan']).read_bytes())
@@ -69,10 +70,13 @@ def test_writer_to_unchanged_reviewed_detection_eval(tmp_path):
                                          str(out), '--tolerance-px', '3', '--out', str(report)])
     assert evaluated.exit_code == 0, evaluated.output
     scored = json.loads(report.read_bytes())
-    assert (scored['tp'], scored['fp'], scored['fn']) == (1, 1, 0)
+    assert (scored['tp'], scored['fp'], scored['fn']) == (1, None, 0)
     assert scored['n_ignored_predictions'] == 1
     assert scored['n_reviewed_frames'] == 2
     assert scored['review_method'] == 'synthetic'
+    assert scored['fp'] is None and scored['n_unjudged_predictions'] == 0
+    assert 'Known centers matched 1/1' in evaluated.output
+    assert 'Extra predictions: 1 across 1 exhaustively labeled frame(s).' in evaluated.output
 
 
 def test_failure_checkpoints_only_confirmed_frames_and_resume_preserves_them(tmp_path):
@@ -101,6 +105,30 @@ def test_failure_checkpoints_only_confirmed_frames_and_resume_preserves_them(tmp
     before = out.read_bytes()
     _collect(video, out, lambda *args: pytest.fail('already confirmed'), stride=1, max_frames=3)
     assert out.read_bytes() == before
+
+
+def test_partial_marks_checkpoint_and_resume_keeps_completeness(tmp_path):
+    video, out = _clip(tmp_path), tmp_path / 'review.json'
+
+    def partial_then_interrupt(frame, idx, t):
+        if idx == 0:
+            return FrameDecision('partial', [ReviewedCenter(x=.5, y=.5, state='airborne')])
+        raise RuntimeError('review interrupted')
+
+    with pytest.raises(RuntimeError, match='interrupted'):
+        _collect(video, out, partial_then_interrupt, stride=1, max_frames=2)
+    saved = ReviewedCenters.model_validate_json(out.read_bytes())
+    assert saved.frames[0].exhaustive is False
+    seen = []
+
+    def finish(frame, idx, t):
+        seen.append(idx)
+        return FrameDecision('empty')
+
+    _collect(video, out, finish, stride=1, max_frames=2)
+    resumed = ReviewedCenters.model_validate_json(out.read_bytes())
+    assert seen == [1]
+    assert [frame.exhaustive for frame in resumed.frames] == [False, True]
 
 
 def test_quit_and_skip_do_not_create_false_empty_labels(tmp_path):
@@ -184,3 +212,29 @@ def test_opencv_editor_keyboard_mouse_state_and_explicit_empty(monkeypatch):
     assert (unzoomed.x, unzoomed.y) == pytest.approx((30/80, 20/60))
     events = iter([13, ord('e')])  # Enter with no points must not confirm empty.
     assert opencv_review_frame(np.zeros((60, 80, 3), dtype=np.uint8), 0, 0).action == 'empty'
+
+
+def test_opencv_p_saves_partial_marks(monkeypatch):
+    callback = None
+    events = iter(['click', ord('p')])
+
+    def register(title, handler):
+        nonlocal callback
+        callback = handler
+
+    def next_key(ms):
+        value = next(events)
+        if value == 'click':
+            callback(cv2.EVENT_LBUTTONDOWN, 30, 20, 0, None)
+            return 255
+        return value
+
+    monkeypatch.setattr(cv2, 'namedWindow', lambda *args: None)
+    monkeypatch.setattr(cv2, 'setMouseCallback', register)
+    monkeypatch.setattr(cv2, 'imshow', lambda *args: None)
+    monkeypatch.setattr(cv2, 'waitKey', next_key)
+    monkeypatch.setattr(cv2, 'getWindowProperty', lambda *args: 1.)
+    monkeypatch.setattr(cv2, 'destroyWindow', lambda *args: None)
+    decision = opencv_review_frame(np.zeros((60, 80, 3), dtype=np.uint8), 0, 0)
+    assert decision.action == 'partial'
+    assert len(decision.centers) == 1

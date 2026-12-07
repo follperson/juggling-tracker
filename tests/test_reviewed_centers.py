@@ -72,6 +72,44 @@ def test_confidence_threshold_preserves_label_counts():
     assert (result["tp"], result["fp"], result["fn"]) == (0, 0, 1)
 
 
+def test_partial_frame_recall_and_exhaustive_frame_precision_denominators():
+    partial = labels((0, [center(.5), center(.8, "ambiguous")])).frames[0].model_copy(
+        update={"exhaustive": False})
+    exhaustive = labels((1, [center(.25)])).frames[0]
+    reviewed = labels((0, [center(.5)]))
+    reviewed = reviewed.model_copy(update={"frames": [partial, exhaustive]})
+    result = score([pred(.5), pred(.2), pred(.8), pred(.9, 1), pred(.25, 1)], reviewed)
+    assert (result["tp"], result["fp"], result["fn"]) == (2, None, 0)
+    assert result["precision"] is None and result["recall"] == 1
+    assert result["n_unjudged_predictions"] == 1
+    assert result["n_ignored_predictions"] == 1
+    assert result["exhaustive_frames"] == {
+        "n_frames": 1, "tp": 1, "fp": 1, "precision": .5,
+    }
+    assert result["frames"][0]["fp"] is None
+    assert result["frames"][0]["n_unjudged_predictions"] == 1
+
+
+def test_empty_partial_frame_does_not_identify_false_positives():
+    document = labels((0, [])).model_dump()
+    document["frames"][0]["exhaustive"] = False
+    result = score([pred(.5)], ReviewedCenters.model_validate(document))
+    assert result["fp"] is None and result["precision"] is None and result["recall"] is None
+    assert result["n_unjudged_predictions"] == 1
+    assert result["exhaustive_frames"] == {"n_frames": 0, "tp": 0, "fp": None, "precision": None}
+
+
+def test_exhaustive_flag_legacy_default_and_strict_validation():
+    old_contract = labels((0, [center(.5)])).model_dump()
+    del old_contract["frames"][0]["exhaustive"]
+    assert ReviewedCenters.model_validate(old_contract).frames[0].exhaustive is True
+    for value in (0, 1, "false", None):
+        document = copy.deepcopy(old_contract)
+        document["frames"][0]["exhaustive"] = value
+        with pytest.raises(ValidationError):
+            ReviewedCenters.model_validate(document)
+
+
 @pytest.mark.parametrize("confidence", [0, 1])
 def test_pts_validation_runs_before_confidence_filter(confidence):
     with pytest.raises(ValueError, match="PTS"):
