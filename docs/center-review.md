@@ -2,8 +2,9 @@
 
 `review-centers` opens raw video frames in an OpenCV window. It shows no
 predictions. Select frames before reviewing detector output, inspect the
-whole displayed image, and confirm a frame only after marking every visible
-ball. Start with a small sparse set or a short consecutive window.
+whole displayed image, and press Enter after marking every visible ball.
+If you can identify some balls but cannot account for the whole frame, press
+P to save the centers you can mark. Start with a small sparse set or a short consecutive window.
 
 ```bash
 # Sparse: source frames 30, 90, 150, 210, 270, 330.
@@ -32,6 +33,7 @@ Use these controls in the image window:
 | Z | Magnify the area under the pointer four times, or return to the full frame |
 | Right click or U | Undo the last provisional center |
 | Enter | Confirm a complete frame containing the marked points |
+| P | Save the marked points as a partial review; requires at least one point |
 | E | Explicitly confirm a reviewed empty frame; requires zero provisional points |
 | S | Skip an incomplete frame; its points are discarded and it remains unreviewed |
 | Q, Escape or close window | Quit; confirmed frames remain saved |
@@ -57,7 +59,8 @@ times and has a documented fallback for unusable backend PTS. Confirmed empty
 frames have `centers: []`; skipped and abandoned frames are absent.
 
 Run the exact same command to resume. Completed frames are checked against
-decoded timestamps and skipped; incomplete frames are presented again. The
+decoded timestamps. The reviewer resumes at frames without a saved decision.
+Both complete and partial confirmations persist. The
 source, review method and selection must match. Previously confirmed points
 are preserved. Use a new output for a changed selection or a separate reader's
 independent annotations. This entry point deliberately does not edit completed
@@ -76,7 +79,8 @@ uv run juggletrack reviewed-detection-eval /path/to/recording.mp4 \
 
 Freeze the matching radius before reading predictions. Source hashes,
 dimensions and reviewed-frame timestamps must agree. Unlisted frames are
-unreviewed, not negative evidence. These labels support frame-level detection
+unreviewed. Partial frames count toward recall of marked centers. Only complete
+frames supply a false-positive count or a precision estimate. These labels support frame-level detection
 diagnostics; they do not establish catch counts. Keep recordings, review JSON,
 selection sidecars and reports outside git and outside shared asset links.
 Follow the [research plan](research-plan.md#collect-and-label) for independent

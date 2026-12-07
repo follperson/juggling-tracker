@@ -1,4 +1,4 @@
-# Practice counter results through December 6, 2026
+# Practice counter results through December 7, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,22 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## Can local contrast recover a ball near the hand?
+
+At 640 pixels, local contrast enhancement reduced near-hand matches from 4/5
+to 3/5 on one development recording and from 2/10 to 0/10 on another. Both
+comparisons used the same frames, detector weights and confidence. The
+production detector retains its existing preprocessing. These two performers
+have appeared in earlier experiments.
+
+The frame reviewer now lets someone save the centers they can identify when a
+complete inventory is uncertain. On eight frames from the same recordings,
+a prediction-blind reviewer marked 17 visible centers. The current detector
+matched 14. Four fully labeled frames had 20 extra detections. The other four
+had 14 unmatched detections whose status the review could not establish.
+The evaluator now reports those two quantities separately.
+[Collect and score partial frame reviews](center-review.md)
 
 ## Reviewing a missed loss on the original recording
 

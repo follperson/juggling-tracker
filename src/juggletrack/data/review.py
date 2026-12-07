@@ -24,7 +24,7 @@ from juggletrack.video.reader import VideoReader
 
 @dataclass
 class FrameDecision:
-    action: Literal["confirm", "empty", "skip", "quit"]
+    action: Literal["confirm", "partial", "empty", "skip", "quit"]
     centers: list[ReviewedCenter] = field(default_factory=list)
 
 
@@ -68,7 +68,7 @@ def opencv_review_frame(frame: np.ndarray, idx: int, t: float) -> FrameDecision:
     base = cv2.resize(frame, (shown_width, shown_height))
     points: list[ReviewedCenter] = []
     active = 'visible'
-    message = 'Review the entire frame. Uncertain ball? Use B (ambiguous).'
+    message = 'Enter after marking every ball. P saves a partial review. B marks an uncertain ball.'
     colors = {'airborne': (80, 240, 80), 'held': (240, 180, 60),
               'visible': (60, 240, 240), 'ambiguous': (230, 100, 230)}
 
@@ -104,7 +104,7 @@ def opencv_review_frame(frame: np.ndarray, idx: int, t: float) -> FrameDecision:
             lines = [f'Frame {idx} | decoded t={t:.6f}s | next click: {active} | {len(points)} points',
                      'A airborne | H held | V visible | B ambiguous | left click adds',
                      'Z zoom at pointer / full frame | U undo | Enter confirm | E empty',
-                     'S skip incomplete frame | Q quit (confirmed frames are saved)', message]
+                     'P save partial marks | S skip frame | Q quit and keep saved frames', message]
             for i, line in enumerate(lines):
                 cv2.putText(canvas, line, (8, shown_height + 19 + i * 23),
                             cv2.FONT_HERSHEY_SIMPLEX, .48, (240, 240, 240), 1)
@@ -128,9 +128,9 @@ def opencv_review_frame(frame: np.ndarray, idx: int, t: float) -> FrameDecision:
                 base = cv2.resize(crop, (shown_width, shown_height))
             elif key in (ord('u'), 8, 127) and points:
                 points.pop()
-            elif key in (10, 13):
+            elif key in (10, 13, ord('p')):
                 if points:
-                    return FrameDecision('confirm', points)
+                    return FrameDecision('partial' if key == ord('p') else 'confirm', points)
                 message = 'No points: use E to explicitly confirm an empty frame, or S to skip.'
             elif key == ord('e'):
                 if not points:
@@ -229,10 +229,11 @@ def _collect_locked(video, out, plan_path, *, start, stop, stride, max_frames,
                 if decision.action == 'skip':
                     skipped += 1
                 else:
-                    if (decision.action not in {'confirm', 'empty'}
-                            or bool(decision.centers) != (decision.action == 'confirm')):
-                        raise ValueError('confirm requires points; empty requires zero points')
-                    new_frame = ReviewedFrame(frame_idx=idx, t=t, centers=decision.centers)
+                    marked = decision.action in {'confirm', 'partial'}
+                    if not (marked or decision.action == 'empty') or bool(decision.centers) != marked:
+                        raise ValueError('confirm requires points, as does partial; empty requires zero points')
+                    new_frame = ReviewedFrame(frame_idx=idx, t=t, centers=decision.centers,
+                                              exhaustive=decision.action != 'partial')
                     candidate = {**confirmed, idx: new_frame}
                     review = ReviewedCenters(schema_version=1, review_method=review_method,
                                              source_sha256=source_hash, width=info.width,
@@ -240,7 +241,7 @@ def _collect_locked(video, out, plan_path, *, start, stop, stride, max_frames,
                                              frames=[candidate[i] for i in sorted(candidate)])
                     if signature() != source_stat:
                         raise ValueError('source changed during review')
-                    content = (review.model_dump_json(indent=2) + '\n').encode()
+                    content = (review.model_dump_json(indent=2, exclude_defaults=True) + '\n').encode()
                     _atomic_write(out, content, revision)
                     revision, confirmed = content, candidate
                     saved += 1

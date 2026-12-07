@@ -54,7 +54,8 @@ class ReviewedCenter(_StrictModel):
 class ReviewedFrame(_StrictModel):
     frame_idx: int = Field(ge=0)
     t: float = Field(ge=0)
-    # Required: an empty list explicitly records a reviewed empty frame.
+    # Earlier reviews explicitly enumerated every visible ball on each listed frame.
+    exhaustive: bool = True
     centers: list[ReviewedCenter]
 
 
@@ -119,7 +120,8 @@ def evaluate_reviewed_centers(
 
     Unlisted frames are unreviewed, never empty ground truth. Every input row
     is validated before confidence filtering, including reviewed-frame PTS.
-    Ambiguous coverage is reported separately from judged precision/recall.
+    Partially labeled frames contribute known positives. Only exhaustive frames
+    can judge residual predictions as false positives.
     """
     if (isinstance(tolerance_px, bool) or not math.isfinite(tolerance_px)
             or tolerance_px <= 0):
@@ -185,24 +187,40 @@ def evaluate_reviewed_centers(
         absorbed = match_centers([pred[i] for i in residual], coords(ambiguous), tolerance_px)
         matched_targets.update(ambiguous[gi] for _, gi, _ in absorbed)
         tp, ignored = len(matches), len(absorbed)
-        fp, fn = len(pred) - tp - ignored, len(definite) - tp
+        unmatched = len(pred) - tp - ignored
+        fp = unmatched if frame.exhaustive else None
+        fn = len(definite) - tp
         frames.append({
             "frame_idx": frame.frame_idx, "t": frame.t, "n_predictions": len(pred),
             "tp": tp, "fp": fp, "fn": fn, "n_ignored_predictions": ignored,
-            "precision": tp / (tp + fp) if tp + fp else None,
+            "exhaustive": frame.exhaustive,
+            "n_unjudged_predictions": 0 if frame.exhaustive else unmatched,
+            "precision": tp / (tp + fp) if fp is not None and tp + fp else None,
             "recall": tp / (tp + fn) if tp + fn else None,
             "states": _state_counts(frame.centers, matched_targets),
         })
         all_matched.update(len(all_centers) + i for i in matched_targets)
         all_centers.extend(frame.centers)
-    tp, fp, fn = (sum(frame[key] for frame in frames) for key in ("tp", "fp", "fn"))
+    tp = sum(frame["tp"] for frame in frames)
+    fn = sum(frame["fn"] for frame in frames)
+    complete = [frame for frame in frames if frame["exhaustive"]]
+    complete_tp = sum(frame["tp"] for frame in complete)
+    complete_fp = sum(frame["fp"] for frame in complete)
+    precision_denominator = complete_tp + complete_fp
+    complete_precision = complete_tp / precision_denominator if precision_denominator else None
+    all_complete = len(complete) == len(frames)
     report = {
         "metric": "reviewed_ball_center_distance", "schema_version": 1,
         "source_sha256": labels.source_sha256, "review_method": labels.review_method,
         "width": labels.width, "height": labels.height,
         "tolerance_px": tolerance_px, "min_conf": min_conf,
-        "n_reviewed_frames": len(frames), "tp": tp, "fp": fp, "fn": fn,
-        "precision": tp / (tp + fp) if tp + fp else None,
+        "n_reviewed_frames": len(frames), "tp": tp, "fp": complete_fp if all_complete else None,
+        "fn": fn, "precision": complete_precision if all_complete else None,
+        "exhaustive_frames": {
+            "n_frames": len(complete), "tp": complete_tp, "fp": complete_fp if complete else None,
+            "precision": complete_precision,
+        },
+        "n_unjudged_predictions": sum(frame["n_unjudged_predictions"] for frame in frames),
         "recall": tp / (tp + fn) if tp + fn else None,
         "states": _state_counts(all_centers, all_matched),
         "n_ignored_predictions": sum(frame["n_ignored_predictions"] for frame in frames),
