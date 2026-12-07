@@ -783,6 +783,17 @@ report. The page checks the recording, analysis, report digest, candidate
 identities and marked source frames before restoring decisions in the new
 order. Downloading again saves the decisions against the replay-linked report.
 
+You can move the recording, saved analysis and live ledger together and rerun
+the two export commands in the new location. Open the downloaded review in the
+new page to restore decisions, unfinished marks and the viewing position. The
+page verifies the contents of the replay-linked report, including the ledger
+digest. A change to the ledger's folder alone is safe.
+
+For decisions downloaded with an older version, keep the original fitted
+report JSON. Use the current `catch-review-page` command with that exact report,
+open the old decisions there, and download them again. That download can be
+opened on a page regenerated after the move.
+
 This requires the original source-bound detector stream and at least three
 distinct observations on each side of a witnessed apex, with 2% of the shorter
 image dimension of vertical excursion per side. It preserves fitted coefficients

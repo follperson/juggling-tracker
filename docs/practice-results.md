@@ -16,6 +16,23 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Resuming a catch review after moving a session
+
+On two previously studied phone recordings, moving the files and regenerating
+the replay-linked review caused the page to reject saved decisions. The path
+to the live ledger was the only reported difference. In each browser test,
+recreating one unfinished contact mark and the viewing position took seven
+actions.
+
+The updated page restored the mark, suggested catch, exact source frame and
+guide setting in both recordings with zero repair actions after import. A
+third test repeated one recording with a differently named file and folder.
+A changed ledger still triggered a rejection. Older downloads can be carried
+forward by reopening them with the original report and downloading them again.
+These scripted tasks measure recovery effort for the review workflow. The
+recordings came from the same owner's collection.
+[Move a replay-linked review](center-review.md#review-uncounted-fitted-flights)
+
 ## Can local contrast recover a ball near the hand?
 
 At 640 pixels, local contrast enhancement reduced near-hand matches from 4/5
