@@ -410,6 +410,7 @@ function receipt() {
     schema_version: 1,
     source_sha256: m.source_sha256,
     report_sha256: m.report_sha256,
+    ...(m.review_content_sha256 ? { review_content_sha256: m.review_content_sha256 } : {}),
     analysis_sha256: m.analysis_sha256,
     review_method: el('method').value,
     primary_count: m.primary_count,
@@ -452,13 +453,15 @@ el('save').onclick = () => {
 };
 function restore(d) {
   const parent = m.unaugmented_report;
-  const importingParent = d.report_sha256 !== m.report_sha256 && parent &&
+  const sameContent = typeof m.review_content_sha256 === 'string' &&
+    d.review_content_sha256 === m.review_content_sha256;
+  const importingParent = d.report_sha256 !== m.report_sha256 && !sameContent && parent &&
     d.report_sha256 === parent.sha256;
   if (
     d.kind !== 'catch_review_decisions' ||
     d.schema_version !== 1 ||
     d.source_sha256 !== m.source_sha256 ||
-    (!importingParent && d.report_sha256 !== m.report_sha256) ||
+    (!importingParent && !sameContent && d.report_sha256 !== m.report_sha256) ||
     d.analysis_sha256 !== m.analysis_sha256 ||
     d.primary_count !== m.primary_count ||
     !['human', 'model_assisted', 'synthetic'].includes(d.review_method) ||

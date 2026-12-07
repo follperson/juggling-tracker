@@ -128,6 +128,95 @@ def test_live_exact_geometry_ignores_local_id_preserves_multiplicity_and_page(in
     assert 'Ambiguous repeated exact fit.' in page and 'never live HUD' in page
 
 
+def test_moved_live_report_reopens_downloaded_decisions(inputs, tmp_path):
+    import shutil
+    import subprocess
+
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('decision roundtrip requires Node')
+    video, times, points, directory, _ = inputs
+    write_run(directory, video, times, SessionResult(arcs=[flight()]), points)
+    ledger = tmp_path / 'live.json'
+    live_ledger(ledger, video, times)
+
+    def page(root, source, analysis, live):
+        report = root / 'report.json'
+        gallery = root / 'page'
+        for args in [
+            ['balls', 'review-fitted-receptions', str(source), '--analysis', str(analysis),
+             '--live-session', str(live), '--out', str(report)],
+            ['catch-review-page', str(source), str(report), '--primary-analysis',
+             str(analysis / 'analysis.json'), '--out', str(gallery)],
+        ]:
+            result = CliRunner().invoke(app, args)
+            assert result.exit_code == 0, result.output
+        html = (gallery / 'index.html').read_text()
+        manifest = json.loads(html.split('<script id="data" type="application/json">')[1]
+                              .split('</script>')[0])
+        return manifest, html.split('<script>')[1].split('</script>')[0]
+
+    original, script = page(tmp_path, video, directory, ledger)
+    moved = tmp_path / 'relocated'
+    moved.mkdir()
+    for path in [video, directory, ledger]:
+        shutil.move(path, moved / path.name)
+    relocated, _ = page(moved, moved / video.name, moved / directory.name, moved / ledger.name)
+    assert original['report_sha256'] != relocated['report_sha256']
+    assert original['review_content_sha256'] == relocated['review_content_sha256']
+    # A ledger with the same name and geometry but different configuration is
+    # valid input, yet must not inherit the earlier review's content identity.
+    changed = json.loads((moved / ledger.name).read_text())
+    changed['catch_events']['config']['min_arc_points'] = 99
+    (moved / ledger.name).write_text(json.dumps(changed))
+    other = tmp_path / 'different-ledger'
+    other.mkdir()
+    different, _ = page(other, moved / video.name, moved / directory.name, moved / ledger.name)
+    assert original['review_content_sha256'] != different['review_content_sha256']
+
+    program = tmp_path / 'relocation.cjs'
+    program.write_text("""
+const assert = require('node:assert/strict'), vm = require('node:vm');
+const script = SCRIPT;
+function open(manifest) {
+  const elements = {};
+  const context = vm.createContext({Option: function() {},
+    document: {getElementById(id) {
+      return elements[id] ??= {textContent: id === 'data' ? JSON.stringify(manifest) : '',
+        value: '', checked: true, style: {}, parentElement: {style: {}},
+        complete: true, naturalWidth: 100, getAttribute(k) {return this[k];},
+        replaceChildren() {}, setAttribute() {}};
+    }, addEventListener() {}}, window: {addEventListener() {}}});
+  vm.runInContext(script, context);
+  return code => vm.runInContext(code, context);
+}
+const old = open(ORIGINAL), moved = open(RELOCATED), changed = open(DIFFERENT);
+old("el('method').value = 'synthetic'; el('air').onclick(); step(1); el('held').onclick(); el('accept').onclick()");
+const saved = JSON.parse(JSON.stringify(old('receipt()')));
+assert.equal(saved.accepted_additions, 1);
+// Existing downloads migrate by reopening on the unchanged original report.
+const legacy = {...saved}; delete legacy.review_content_sha256;
+old('restore(' + JSON.stringify(legacy) + ')');
+assert.equal(old('receipt().review_content_sha256'), saved.review_content_sha256);
+assert.throws(() => moved('restore(' + JSON.stringify(legacy) + ')'));
+moved('restore(' + JSON.stringify(saved) + ')');
+moved('restore(' + JSON.stringify(saved) + ')');
+assert.equal(moved('receipt().accepted_additions'), 1);
+assert.equal(moved('receipt().count_after_review'), saved.count_after_review);
+assert.deepEqual(JSON.parse(JSON.stringify(moved('receipt().decisions'))), saved.decisions);
+const before = JSON.stringify(changed('receipt()'));
+assert.throws(() => changed('restore(' + JSON.stringify(saved) + ')'));
+assert.equal(JSON.stringify(changed('receipt()')), before);
+for (const field of ['source_sha256', 'analysis_sha256', 'review_content_sha256']) {
+  const wrong = {...saved, [field]: 'wrong'};
+  assert.throws(() => moved('restore(' + JSON.stringify(wrong) + ')'));
+}
+""".replace('SCRIPT', json.dumps(script)).replace('ORIGINAL', json.dumps(original))
+       .replace('RELOCATED', json.dumps(relocated)).replace('DIFFERENT', json.dumps(different)))
+    result = subprocess.run([node, str(program)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
 def test_same_id_different_geometry_and_missing_fit_are_not_witnesses(inputs, tmp_path):
     video, times, points, directory, _ = inputs
     write_run(directory, video, times, SessionResult(arcs=[flight()]), points)

@@ -249,6 +249,15 @@ def export_catch_review(
         manifest["live_session"] = report.live_session.model_dump()
         _verify_original_report(data, report.unaugmented_report)
         manifest["unaugmented_report"] = report.unaugmented_report
+        # The ledger location is provenance for display, not the recording or fit
+        # identity. Regenerating a page after moving an unchanged session must not
+        # invalidate downloaded decisions. Bind every other report field, including
+        # the ledger digest, and retain the exact report digest above for old receipts.
+        content = json.loads(data)
+        content["live_session"].pop("path")
+        manifest["review_content_sha256"] = hashlib.sha256(
+            json.dumps(content, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        ).hexdigest()
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     try:
         with VideoReader(video) as reader:
