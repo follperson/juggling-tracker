@@ -31,7 +31,7 @@ A changed ledger still triggered a rejection. Older downloads can be carried
 forward by reopening them with the original report and downloading them again.
 These scripted tasks measure recovery effort for the review workflow. The
 recordings came from the same owner's collection.
-[Move a replay-linked review](center-review.md#review-uncounted-fitted-flights)
+[Move a replay-linked review](center-review.md#review-a-suggested-catch-and-save-its-contact-interval)
 
 ## Can local contrast recover a ball near the hand?
 
