@@ -36,6 +36,22 @@ Live webcam demo (press `q` to quit; prints the session summary):
 uv run juggletrack live 0 --model models/juggletrack-v3/best.pt --display
 ```
 
+To record a practice take on macOS, run the capture helper in a terminal with
+camera access. It uses FFmpeg's AVFoundation input and `ffprobe`. Choose a new
+directory for each take.
+
+```bash
+python3 scripts/record_webcam.py --out ~/Movies/practice/take-01 \
+  --seconds 30 --camera 0 --note "Three-ball cascade, evening light"
+```
+
+The helper requests 720p at 30 fps and saves a silent, unannotated `raw.mp4`.
+The video retains gaps in the camera timestamps. `capture.json` records the
+note, start time, requested duration, and the finished video's dimensions,
+duration and frame count. If capture fails, any partial output stays in that
+take's directory. Use the MP4 directly with `analyze` or package it for review
+with [`practice-intake`](docs/research-plan.md#package-a-contributed-recording).
+
 To try automatic color enrollment during one live pass, add
 `--learn-colors-for 12 --catch-events --out /tmp/practice-session`. The primary
 detector starts immediately. Compact appearance samples from its first twelve

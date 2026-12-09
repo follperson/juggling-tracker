@@ -1,0 +1,77 @@
+"""Record an unannotated, video-only practice take from a macOS webcam."""
+
+import argparse
+import json
+import math
+import shutil
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def record(out: Path, camera: int, seconds: float, note: str) -> Path:
+    for tool in ("ffmpeg", "ffprobe"):
+        if shutil.which(tool) is None:
+            raise ValueError(f"{tool} is required on PATH")
+    # Claim this take before opening the camera. Concurrent recordings must use separate folders.
+    out.mkdir(mode=0o700, parents=True, exist_ok=False)
+    partial = out / "capture.partial.mp4"
+    started = datetime.now(timezone.utc)
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "warning", "-nostdin", "-n",
+        "-f", "avfoundation", "-framerate", "30", "-video_size", "1280x720",
+        "-i", f"{camera}:none", "-t", str(seconds), "-an", "-c:v", "libx264",
+        "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-enc_time_base", "1:1000000",
+        "-abort_on", "empty_output", str(partial.resolve()),
+    ], check=True)
+    result = subprocess.run([
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+        "stream=width,height,nb_frames,duration", "-of", "json", str(partial.resolve()),
+    ], check=True, stdout=subprocess.PIPE, text=True)
+    streams = json.loads(result.stdout)["streams"]
+    if not streams or int(streams[0].get("nb_frames", 0)) < 1:
+        raise ValueError("the captured MP4 has no video frames")
+    stream = streams[0]
+    video = out / "raw.mp4"
+    metadata = {
+        "video": video.name,
+        "started_at": started.isoformat(),
+        "camera_index": camera,
+        "requested_seconds": seconds,
+        "duration_seconds": float(stream["duration"]),
+        "frame_count": int(stream["nb_frames"]),
+        "width": int(stream["width"]),
+        "height": int(stream["height"]),
+        "note": note,
+    }
+    pending = out / "capture.partial.json"
+    pending.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    partial.rename(video)
+    pending.rename(out / "capture.json")
+    return video
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", required=True, type=Path, help="new directory for this take")
+    parser.add_argument("--seconds", type=float, default=30, help="recording duration (default 30)")
+    parser.add_argument("--camera", type=int, default=0, help="AVFoundation video device index")
+    parser.add_argument("--note", default="", help="optional practice note")
+    args = parser.parse_args()
+    if not math.isfinite(args.seconds) or args.seconds <= 0:
+        parser.error("--seconds must be finite and positive")
+    if args.camera < 0:
+        parser.error("--camera must be a nonnegative device index")
+    try:
+        video = record(args.out, args.camera, args.seconds, args.note)
+    except KeyboardInterrupt:
+        parser.exit(130, f"Capture interrupted. Check {args.out} for partial output.\n")
+    except FileExistsError:
+        parser.exit(1, f"Choose a new directory for this take: {args.out}\n")
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+        parser.exit(1, f"Capture failed for {args.out}: {exc}\n")
+    print(f"Saved {video}")
+
+
+if __name__ == "__main__":
+    main()
