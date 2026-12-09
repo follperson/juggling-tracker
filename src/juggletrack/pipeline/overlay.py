@@ -3,10 +3,18 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import defaultdict
+from contextlib import contextmanager, suppress
+import math
+import os
 from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
 from typing import TYPE_CHECKING
 
 import cv2
+import numpy as np
 
 from juggletrack.arcs.extract import assign_detections
 from juggletrack.events.catches import reported_catches
@@ -41,6 +49,76 @@ def _pattern_label(pattern: RunPattern, t: float, window_starts: list[float]) ->
     return "window: undetermined (no assigned flight evidence)"
 
 
+@contextmanager
+def _timestamp_writer(out_path: str | Path, fps: float, source_path: str | Path):
+    """Atomically publish a flushed overlay; isolate PyAV from OpenCV's libraries."""
+    out_path = Path(out_path)
+    fd, name = tempfile.mkstemp(
+        prefix=f".{out_path.stem}-", suffix=out_path.suffix or ".mp4", dir=out_path.parent,
+    )
+    os.close(fd)
+    temporary = Path(name)
+    try:
+        if out_path.suffix.lower() not in ("", ".mp4"):
+            writer = None
+            try:
+                def write(image, t):
+                    nonlocal writer
+                    if writer is None:
+                        h, w = image.shape[:2]
+                        writer = cv2.VideoWriter(str(temporary), cv2.VideoWriter_fourcc(*"mp4v"),
+                                                 fps, (w, h))
+                        if not writer.isOpened():
+                            raise RuntimeError(f"OpenCV could not encode overlay: {out_path}")
+                    writer.write(image)
+
+                yield write
+                if writer is None:
+                    raise ValueError("overlay source contained no decoded frames")
+            finally:
+                if writer is not None:
+                    writer.release()
+        else:
+            # A file for stderr prevents a blocked encoder if its error output
+            # exceeds a pipe buffer. Rendered frames are only streamed over stdin.
+            with tempfile.TemporaryFile() as errors:
+                process = subprocess.Popen(
+                    [sys.executable, "-m", "juggletrack.video.encode_overlay",
+                     str(temporary), str(fps), str(Path(source_path).resolve())],
+                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors,
+                )
+                try:
+                    def write(image, t):
+                        if not math.isfinite(t) or t < 0:
+                            raise ValueError("overlay requires finite nonnegative frame times")
+                        h, w = image.shape[:2]
+                        if image.shape != (h, w, 3) or image.dtype.name != "uint8":
+                            raise ValueError("overlay requires uint8 BGR frames")
+                        process.stdin.write(struct.pack("!IId", w, h, t))
+                        process.stdin.write(np.ascontiguousarray(image).data)
+
+                    pipe_failed = False
+                    try:
+                        yield write
+                        process.stdin.close()
+                    except BrokenPipeError:
+                        pipe_failed = True
+                    process.wait(timeout=60)
+                    if pipe_failed or process.returncode != 0:
+                        errors.seek(0)
+                        detail = errors.read().decode("utf-8", errors="replace").strip()
+                        raise RuntimeError(f"Overlay encoder failed: {detail or process.returncode}")
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+                    with suppress(BrokenPipeError):
+                        process.stdin.close()
+        os.replace(temporary, out_path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def render_overlay(
     video_path: str | Path,
     session: SessionResult,
@@ -60,6 +138,8 @@ def render_overlay(
     alarming the user with dots that don't affect the result. "all" draws
     every detection (the old, unfiltered behavior). "none" draws no dots.
     """
+    if Path(video_path).resolve() == Path(out_path).resolve():
+        raise ValueError("overlay output must differ from the source video")
     if dots not in ("verified", "all", "none"):
         raise ValueError(f"dots must be 'verified', 'all', or 'none' (got {dots!r})")
 
@@ -86,14 +166,9 @@ def render_overlay(
         for p in patterns or [] if hasattr(p, "window_review")
     }
 
-    with VideoReader(video_path) as reader:
-        w, h = reader.info.width, reader.info.height
-        writer = cv2.VideoWriter(
-            str(out_path), cv2.VideoWriter_fourcc(*"mp4v"), reader.info.fps, (w, h)
-        )
-        if not writer.isOpened():
-            raise RuntimeError(f"cv2.VideoWriter failed to open: {out_path}")
-
+    with VideoReader(video_path) as reader, _timestamp_writer(
+        out_path, reader.info.fps, video_path,
+    ) as write:
         for idx, t, frame in reader.frames():
             active = next(
                 (i for i, r in enumerate(session.runs) if r.start_t - 0.5 <= t <= r.end_t + 0.5),
@@ -131,5 +206,4 @@ def render_overlay(
                     y_frac = drop_arc.y_at(drop.t) if drop_arc is not None else session.hand_line_y
                     draw_drop_marker(frame, drop.x, y_frac)
 
-            writer.write(frame)
-        writer.release()
+            write(frame, t)

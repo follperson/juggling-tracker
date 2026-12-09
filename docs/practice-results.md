@@ -16,6 +16,20 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Seeking to the reported moment on a variable-rate phone
+
+On two familiar portrait recordings from one juggler, the old MP4 overlay
+placed frames up to 1.114 seconds and 0.327 seconds away from their original
+playback times. The analyzer had read the camera timestamps correctly. The
+overlay writer spread frames evenly across each video.
+
+The updated overlay preserved the measured playback times of all 1,500 and
+1,225 frames to the nearest microsecond. The analysis and pattern reports
+matched their originals byte for byte. On a control with a two-second camera
+stall, the frame after the stall first appeared at 2.600 seconds in the source
+and updated overlay. It had appeared at 1.600 seconds in the old overlay.
+A constant-rate control kept its original timing throughout.
+
 ## Finishing a recording after a mistake
 
 Pressing Ctrl-C during webcam capture now finishes the take and writes its
