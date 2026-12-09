@@ -46,9 +46,12 @@ python3 scripts/record_webcam.py --out ~/Movies/practice/take-01 \
 ```
 
 The helper requests 720p at 30 fps and saves a silent, unannotated `raw.mp4`.
+Press Ctrl-C once to finish a take early. Let the recorder check the video
+and print its saved path before starting the next take.
 The video retains gaps in the camera timestamps. `capture.json` records the
 note, start time, requested duration, and the finished video's dimensions,
-duration and frame count. If capture fails, any partial output stays in that
+duration and frame count. The `stopped_early` field records whether you
+pressed Ctrl-C during capture. If capture fails, any partial output stays in that
 take's directory. Use the MP4 directly with `analyze` or package it for review
 with [`practice-intake`](docs/research-plan.md#package-a-contributed-recording).
 

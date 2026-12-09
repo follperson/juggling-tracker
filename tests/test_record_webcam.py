@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
+import time
 
 import cv2
 import pytest
@@ -36,7 +38,7 @@ def fake_capture(tmp_path):
     wrapper = bin_dir / "ffmpeg"
     wrapper.write_text(
         f"#!{sys.executable}\n"
-        "import json, os, sys\n"
+        "import json, os, signal, subprocess, sys\n"
         "from pathlib import Path\n"
         "args = sys.argv[1:]\n"
         "Path(os.environ['CAPTURE_CALL']).write_text(json.dumps(args))\n"
@@ -46,12 +48,30 @@ def fake_capture(tmp_path):
         "assert args[args.index('-i') + 1] == '2:none'\n"
         "assert float(args[args.index('-t') + 1]) == 0.5\n"
         "assert '-n' in args\n"
-        "if os.environ.get('CAPTURE_FAIL'):\n"
-        "    sys.exit(23)\n"
         "for flag in ('-framerate', '-video_size'):\n"
         "    i = args.index(flag); del args[i:i + 2]\n"
         "args[args.index('-f') + 1] = 'lavfi'\n"
         "args[args.index('-i') + 1] = 'testsrc2=size=1280x720:rate=30:duration=0.4,select=not(eq(n\\,2))'\n"
+        "mode = os.environ.get('CAPTURE_MODE')\n"
+        "if mode or os.environ.get('CAPTURE_FAIL'):\n"
+        f"    subprocess.run([{ffmpeg!r}, *args], check=True)\n"
+        "    if os.environ.get('CAPTURE_FAIL'):\n"
+        "        sys.exit(int(os.environ['CAPTURE_FAIL']))\n"
+        "    output = Path(args[-1])\n"
+        "    if mode == 'interrupt-empty':\n"
+        "        output.write_bytes(b'')\n"
+        "    if mode == 'interrupt-corrupt':\n"
+        "        data = output.read_bytes()\n"
+        "        tag = data.index(b'mdat')\n"
+        "        size = int.from_bytes(data[tag - 4:tag], 'big')\n"
+        "        assert 8 < size <= len(data) - tag + 4\n"
+        "        with output.open('r+b') as video:\n"
+        "            video.seek(tag + 4)\n"
+        "            video.write(bytes(size - 8))\n"
+        "    signal.signal(signal.SIGINT, lambda *_: sys.exit(255))\n"
+        "    signal.alarm(15)\n"
+        "    Path(os.environ['CAPTURE_READY']).write_text('ready')\n"
+        "    signal.pause()\n"
         f"os.execv({ffmpeg!r}, [{ffmpeg!r}, *args])\n"
     )
     wrapper.chmod(0o755)
@@ -69,6 +89,7 @@ def test_synthetic_capture_preserves_video_clock_and_packages_for_review(tmp_pat
     assert result.returncode == 0, result.stdout + result.stderr
     receipt = json.loads((out / "capture.json").read_text())
     assert receipt["video"] == "raw.mp4"
+    assert receipt["stopped_early"] is False
     assert receipt["note"] == note
     assert receipt["requested_seconds"] == 0.5
     assert receipt["camera_index"] == 2
@@ -144,11 +165,66 @@ def test_existing_destination_and_invalid_arguments_never_open_camera(tmp_path, 
     assert list(existing.iterdir()) == [sentinel]
 
 
-def test_encoder_failure_has_no_success_receipt(tmp_path, fake_capture):
+@pytest.mark.parametrize("returncode", [23, 255])
+def test_encoder_failure_has_no_success_receipt(tmp_path, fake_capture, returncode):
     env, _ = fake_capture
-    env["CAPTURE_FAIL"] = "1"
+    env["CAPTURE_FAIL"] = str(returncode)
     out = tmp_path / "failed"
     result = _run("--out", out, "--seconds", "0.5", "--camera", "2", env=env)
     assert result.returncode != 0
     assert Path(env["CAPTURE_CALL"]).exists()
+    partial = out / "capture.partial.mp4"
+    assert partial.is_file() and partial.stat().st_size > 0
     assert not (out / "capture.json").exists()
+    assert not (out / "raw.mp4").exists()
+
+
+def _interrupt_capture(tmp_path, fake_capture, mode):
+    env, _ = fake_capture
+    env["CAPTURE_MODE"] = mode
+    ready = tmp_path / "encoder-ready"
+    env["CAPTURE_READY"] = str(ready)
+    out = tmp_path / mode
+    proc = subprocess.Popen(
+        [sys.executable, str(SCRIPT), "--out", str(out), "--seconds", "0.5", "--camera", "2"],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    deadline = time.monotonic() + 20
+    while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    if not ready.exists():
+        proc.kill()
+        stdout, stderr = proc.communicate(timeout=5)
+        pytest.fail(f"synthetic encoder did not become ready: {stdout}{stderr}")
+    proc.send_signal(signal.SIGINT)
+    stdout, stderr = proc.communicate(timeout=20)
+    return out, proc.returncode, stdout, stderr
+
+
+def test_interrupted_usable_video_is_finalized_with_accurate_receipt(tmp_path, fake_capture):
+    out, returncode, stdout, stderr = _interrupt_capture(tmp_path, fake_capture, "interrupt")
+    assert returncode == 0, stdout + stderr
+    receipt = json.loads((out / "capture.json").read_text())
+    video = out / "raw.mp4"
+    assert video.is_file() and video.stat().st_size > 0
+    assert receipt["video"] == "raw.mp4"
+    assert receipt["stopped_early"] is True
+    assert receipt["frame_count"] > 0
+    assert receipt["width"] == 1280
+    assert receipt["height"] == 720
+    probe = subprocess.run(
+        [shutil.which("ffprobe"), "-v", "error", "-count_frames", "-select_streams", "v:0",
+         "-show_entries", "stream=nb_frames,nb_read_frames,width,height", "-of", "json", str(video)],
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    stream = json.loads(probe.stdout)["streams"][0]
+    assert int(stream["nb_frames"]) == int(stream["nb_read_frames"]) == receipt["frame_count"]
+    assert (int(stream["width"]), int(stream["height"])) == (receipt["width"], receipt["height"])
+
+
+@pytest.mark.parametrize("mode", ["interrupt-empty", "interrupt-corrupt"])
+def test_interrupted_unusable_video_is_not_finalized(tmp_path, fake_capture, mode):
+    out, returncode, stdout, stderr = _interrupt_capture(tmp_path, fake_capture, mode)
+    assert returncode != 0, stdout + stderr
+    assert not (out / "capture.json").exists()
+    assert not (out / "raw.mp4").exists()

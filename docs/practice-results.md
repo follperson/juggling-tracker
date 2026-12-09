@@ -1,4 +1,4 @@
-# Practice counter results through December 7, 2026
+# Practice counter results through December 9, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,23 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## Finishing a recording after a mistake
+
+Pressing Ctrl-C during webcam capture now finishes the take and writes its
+measured duration and frame count to `capture.json`. In a paired replay of
+two familiar phone recordings from one person, the previous recorder left
+two readable partial files. Both could be submitted directly to practice
+intake, but neither had a capture receipt. The updated recorder saved both
+takes under the usual filename with accurate receipts. Both passed through
+practice intake with their bytes and native playback timestamps intact.
+
+The comparison sent a terminal interrupt at the same encoder-progress
+threshold using FFmpeg with recorded video in place of a webcam. The stopped
+takes differed from the baseline by one frame apiece, in opposite directions.
+A timed take completed normally with byte-identical video, and interrupting
+before the first frame produced no finished take. Physical webcam operation
+and catch accuracy on new performers were outside this workflow test.
 
 ## Resuming a catch review after moving a session
 
