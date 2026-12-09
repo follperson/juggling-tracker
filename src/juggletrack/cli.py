@@ -2415,6 +2415,12 @@ def focal_track_eval(
     except (ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     counts = report["counts"]
+    candidate_counts = report["post_seed_candidate_counts"]
+    typer.echo(
+        f"Of {counts['post_seed_visible']} visible frames after the seed, "
+        f"{candidate_counts['none']} had no track in range, {candidate_counts['one']} had one, "
+        f"and {candidate_counts['multiple']} had multiple."
+    )
     sensitivity = report["seed_sensitivity"]
     candidates = sensitivity["candidates"]
     if report["seed"]["status"] == "matched":

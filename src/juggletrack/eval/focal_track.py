@@ -283,6 +283,7 @@ def score_focal_track(
     seed_id = None
     seed_status = "no_visible_center"
     totals = Counter()
+    post_seed_candidate_counts = Counter()
     by_state = {state: Counter() for state in VISIBLE_STATES}
     for mark in review.frames:
         fixed = observed[mark.frame_idx].get(seed_id)
@@ -302,6 +303,11 @@ def score_focal_track(
             )
             for i, p in observed[mark.frame_idx].items()
         }
+        within_radius_track_ids = sorted(
+            (i for i, distance in distances.items() if distance <= radius_px),
+            key=lambda i: (distances[i], i),
+        )
+        row["within_radius_track_ids"] = within_radius_track_ids
         nearest = min(distances.values(), default=None)
         inside = nearest is not None and nearest <= radius_px
         totals["visible"] += 1
@@ -312,12 +318,10 @@ def score_focal_track(
         )
         if mark.frame_idx == seed_frame:
             # Freeze every admissible ID here, before observing its later coverage.
-            for track_id, distance in sorted(distances.items(), key=lambda pair: (pair[1], pair[0])):
-                if distance <= radius_px:
-                    seed_candidates.append({
-                        "track_id": track_id, "distance_px": distance,
-                        "counts": {"matched": 0, "outside_radius": 0, "missing": 0},
-                    })
+            seed_candidates.extend({
+                "track_id": track_id, "distance_px": distances[track_id],
+                "counts": {"matched": 0, "outside_radius": 0, "missing": 0},
+            } for track_id in within_radius_track_ids)
             seed_status = "no_match"
             if inside:
                 seed_status = "ambiguous" if len(nearest_ids) > 1 else "matched"
@@ -327,6 +331,10 @@ def score_focal_track(
                     row["fixed_id_center"] = {"x": fixed.x, "y": fixed.y}
             row["seed_status"] = seed_status
         elif mark.frame_idx > seed_frame:
+            post_seed_candidate_counts[
+                "none" if not within_radius_track_ids else
+                "one" if len(within_radius_track_ids) == 1 else "multiple"
+            ] += 1
             for candidate in seed_candidates:
                 candidate_distance = distances.get(candidate["track_id"])
                 candidate_status = (
@@ -395,6 +403,9 @@ def score_focal_track(
         "radius_px": radius_px,
         "seed": {"frame_idx": seed_frame, "track_id": seed_id, "status": seed_status},
         "counts": counts,
+        "post_seed_candidate_counts": {
+            key: post_seed_candidate_counts[key] for key in ("none", "one", "multiple")
+        },
         "post_seed_by_state": by_state,
         "frames": rows,
     }

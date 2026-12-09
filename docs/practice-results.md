@@ -16,6 +16,25 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Following a ball through hand contact
+
+On a familiar recording, two tracks fell within six pixels of the reviewed
+ball on consecutive frames while it was held. The previous per-frame report
+showed only the nearest ID on both frames. The updated report lists both,
+so a reviewer can inspect the competing tracks directly. In a full-history
+replay it surfaced all three frames with competing tracks, up from one.
+Replaying from a later start surfaced both such frames, up from one. The
+two replays overlap on the same recording. On a second creator’s recording,
+the tracker still had no ID on the starting mark.
+
+On a third person’s phone recording, a reviewer marked the ball entering
+the hand, six frames of occlusion and its visible return. At 640 pixels the
+old report showed one nearby track just before contact. The new report
+showed all three. All three centers were within 11 original pixels of the
+mark. At both 640 and 1,280 pixels the tracker missed the starting mark and
+all five visible marks after the ball reappeared.
+[Reviewing a track across contact](offline-track-ids.md#follow-a-reviewed-ball-through-contact)
+
 ## Scoring conflicting drop reviews
 
 A constructed review marked the same trial both `loss` and `no_loss`.
