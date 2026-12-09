@@ -98,9 +98,17 @@ def test_cli_freezes_one_identity_and_keeps_unknowns_unscored(tmp_path):
         unseeded=0,
     )
     assert "fixed_id_status" not in report["frames"][3]
+    assert "within_radius_track_ids" not in report["frames"][0]
+    assert report["frames"][1]["within_radius_track_ids"] == [4]
+    assert report["frames"][2]["within_radius_track_ids"] == [4]
     assert report["frames"][3]["reviewed_center"] is None
     assert report["frames"][3]["fixed_id_center"] == {"x": 0.5, "y": 0.5}
+    assert "within_radius_track_ids" not in report["frames"][3]
     assert report["frames"][4]["nearest_track_ids"] == [8]
+    assert report["frames"][2]["within_radius_track_ids"] == [4]
+    assert report["frames"][4]["within_radius_track_ids"] == [8]
+    assert report["frames"][5]["within_radius_track_ids"] == [8]
+    assert report["post_seed_candidate_counts"] == dict(none=0, one=3, multiple=0)
     assert report["post_seed_by_state"]["held"] == {"outside_radius": 1}
     assert report["post_seed_by_state"]["falling"] == {"missing": 1}
     assert len(report["tracks_sha256"]) == 64
@@ -120,6 +128,11 @@ def test_declared_seed_restricts_evaluation_to_future_observations(tmp_path):
     report = score_focal_track(*paths, radius_px=10, seed_frame=14)
     assert report["seed"]["track_id"] == 8
     assert report["counts"]["post_seed_visible"] == report["counts"]["matched"] == 1
+    assert report["frames"][1]["within_radius_track_ids"] == [4]
+    assert report["frames"][2]["within_radius_track_ids"] == [4]
+    assert report["frames"][4]["within_radius_track_ids"] == [8]
+    assert report["frames"][5]["within_radius_track_ids"] == [8]
+    assert report["post_seed_candidate_counts"] == dict(none=0, one=1, multiple=0)
     with pytest.raises(ValueError, match="definite reviewed center"):
         score_focal_track(*paths, radius_px=10, seed_frame=13)
 
@@ -237,6 +250,53 @@ def test_seed_sensitivity_scores_all_candidates_without_changing_nearest_primary
     assert 'Conditional nearest-seed primary' in result.output
     assert 'Seed identity ambiguous: 2 IDs' in result.output
     assert '33.3% to 66.7%' in result.output
+
+
+def test_post_seed_candidates_sort_by_native_distance_then_id_and_include_radius_edge(tmp_path):
+    m, r, t = files(tmp_path)
+    tracks = json.loads(t.read_text())
+    # At frame 14, ID 8 is centered, IDs 2 and 10 tie at 4px, and ID 12 is
+    # exactly on the inclusive 10px edge. The lower ID wins an exact tie.
+    tracks['points'].extend([
+        dict(frame_idx=14, t=.2, track_id=10, x=.52, y=.5),
+        dict(frame_idx=14, t=.2, track_id=2, x=.52, y=.5),
+        dict(frame_idx=14, t=.2, track_id=12, x=.5, y=.6),
+    ])
+    t.write_text(json.dumps(tracks))
+    report = score_focal_track(m, r, t, radius_px=10)
+    row = report['frames'][4]
+    assert row['within_radius_track_ids'] == [8, 2, 10, 12]
+    assert report['post_seed_candidate_counts'] == dict(none=0, one=2, multiple=1)
+    assert sum(report['post_seed_candidate_counts'].values()) == report['counts']['post_seed_visible']
+
+
+def test_post_seed_empty_candidate_rows_and_failed_seed_are_counted(tmp_path):
+    m, r, t = files(tmp_path, seed_points=())
+    tracks = json.loads(t.read_text())
+    tracks['points'] = [p for p in tracks['points'] if p['frame_idx'] <= 11]
+    t.write_text(json.dumps(tracks))
+    report = score_focal_track(m, r, t, radius_px=10)
+    assert report['seed']['status'] == 'no_match'
+    assert [report['frames'][i]['within_radius_track_ids'] for i in (2, 4, 5)] == [
+        [], [], [],
+    ]
+    assert report['post_seed_candidate_counts'] == dict(none=3, one=0, multiple=0)
+    assert sum(report['post_seed_candidate_counts'].values()) == report['counts']['post_seed_visible']
+
+
+def test_post_seed_candidate_counts_include_unseeded_frames_but_no_seed_has_no_rows(tmp_path):
+    m, r, t = files(tmp_path, seed_points=())
+    report = score_focal_track(m, r, t, radius_px=10)
+    assert report['seed']['status'] == 'no_match'
+    assert report['post_seed_candidate_counts'] == dict(none=0, one=3, multiple=0)
+    m, r, t = files(tmp_path)
+    review = json.loads(r.read_text())
+    for mark in review['frames']:
+        mark.update(state='uncertain')
+    r.write_text(json.dumps(review))
+    report = score_focal_track(m, r, t, radius_px=10)
+    assert report['post_seed_candidate_counts'] == dict(none=0, one=0, multiple=0)
+    assert all('within_radius_track_ids' not in row for row in report['frames'])
 
 
 @pytest.mark.parametrize('seed_points,status', [

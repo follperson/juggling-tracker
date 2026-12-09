@@ -188,6 +188,15 @@ and thirteen matches over the same fourteen later frames. The nearest-ID
 score is still available as `fixed_id_coverage`. An exact tie leaves that
 primary score undefined. The range gives neither ID a preference.
 
+When a ball is visible again after hand contact, look up its frame in the
+report. `within_radius_track_ids` lists every track inside the chosen radius,
+nearest first. An empty list means the tracker supplied no center close
+enough to the mark. Multiple IDs mean the position alone cannot establish
+which track followed the ball. Compare those IDs with the seed and inspect
+the original frames. The CLI counts visible frames after the seed with zero,
+one or multiple nearby tracks. Occluded, uncertain and unreviewed frames are
+excluded from those counts.
+
 With `--video`, the track export records the supplied recording's digest and
 upright dimensions and checks each detection's frame index and session time
 against the decoded source. The evaluator checks that identity against the
