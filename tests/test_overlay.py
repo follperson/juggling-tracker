@@ -1,3 +1,6 @@
+import shutil
+import subprocess
+
 import numpy as np
 import pytest
 
@@ -29,6 +32,60 @@ def test_overlay_writes_decodable_video(tmp_path, setup):
         assert (reader.info.width, reader.info.height) == (320, 240)
         # decoding must actually work, not just headers
         assert sum(1 for _ in reader.frames()) == n_frames
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+                    reason="encoded frame timestamps require FFmpeg")
+def test_overlay_playback_preserves_a_camera_stall(tmp_path):
+    from juggletrack.data.review import _source_frame_pts
+    from juggletrack.types import SessionResult
+
+    # A nonzero source epoch and a two-second hold before frame 6.
+    video = tmp_path / "practice.mp4"
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+        "testsrc2=s=96x64:r=10:d=1.2", "-vf",
+        "settb=1/1000,setpts=3000+N*100+floor(N/6)*2000",
+        "-fps_mode", "passthrough", "-enc_time_base", "1/1000", "-c:v", "libx264", str(video),
+    ], check=True)
+    source = _source_frame_pts(video)
+    assert len(source) == 12
+    assert source[0] == pytest.approx(3)
+    assert source[6] - source[0] == pytest.approx(2.6)
+    overlay = tmp_path / "overlay.mp4"
+    render_overlay(video, SessionResult(), overlay)
+    assert _source_frame_pts(overlay) == pytest.approx([t - source[0] for t in source], abs=1e-5)
+    # At 10 fps the last frame lasts 0.1 s. Using the average FPS would
+    # lengthen that final hold because the camera stalled earlier.
+    def stream_duration(path):
+        return float(subprocess.check_output([
+            "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration",
+            "-of", "default=nw=1:nk=1", str(path),
+        ], text=True))
+
+    assert stream_duration(video) == pytest.approx(3.2)
+    assert stream_duration(overlay) == pytest.approx(stream_duration(video), abs=1e-5)
+
+
+def test_interrupted_overlay_preserves_existing_replay(tmp_path, monkeypatch):
+    from juggletrack.pipeline import overlay
+    from juggletrack.types import SessionResult
+
+    video, out = tmp_path / "input.mp4", tmp_path / "overlay.mp4"
+    write_test_video(video, n_frames=4, fps=30.)
+    previous = b"previous completed replay"
+    out.write_bytes(previous)
+    frames = VideoReader.frames
+
+    def interrupted(reader):
+        yield next(frames(reader))
+        raise RuntimeError("interrupted during render")
+
+    monkeypatch.setattr(VideoReader, "frames", interrupted)
+    with pytest.raises(RuntimeError, match="interrupted during render"):
+        overlay.render_overlay(video, SessionResult(), out)
+    assert out.read_bytes() == previous
+    assert set(tmp_path.iterdir()) == {video, out}
 
 
 def test_overlay_draws_on_frames(tmp_path, setup):

@@ -12,6 +12,11 @@ Open `practice-review/overlay.mp4` to see the pattern during each run. Read `pra
 uv run juggletrack patterns practice-review/analysis.json --details --out pattern-evidence.json
 ```
 
+Seek to a reported time in the MP4 to review the corresponding frame. The
+overlay starts at zero and preserves the decoder's frame timestamps, including
+pauses between frames on a variable-rate camera. When the decoder has to
+estimate timestamps, the overlay follows the same estimate as the analysis.
+
 The detailed view lists each usable arc ID, fitted launch and landing times, normalized horizontal positions, and crossing/same-side/unresolved geometry. It also shows the inferred midpoint and noise margin, and counts the adjacent pairs that pass each rhythm, alternating-landing and overlap gate. The duration ratio compares the 90th and 10th percentiles. The JSON includes the same evidence and the hand-line height. Times and positions come from the fitted arc crossing the estimated hand line; they are not independently observed hand contacts. Geometry stays `not-assessed` when the run fails the minimum usable-flight coverage gate.
 
 The report gives each run's time range, the number of fitted flights with enough observations near launch and landing, and the reason for its verdict. Use the times to find the same run in the overlay. Regular throws that alternate sides and cross are **cascade-like**. Regular alternating throws that return to the launch side are **asynchronous fountain-like**. **Alternating landings** means the landing rhythm is visible but the launch-to-landing geometry is unclear. **Undetermined** covers sparse evidence and unsupported movement, including synchronous and mixed-height patterns.
