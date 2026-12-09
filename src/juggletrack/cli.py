@@ -819,6 +819,7 @@ def drop_warning_eval(
 
     from juggletrack.data.drop_interval_timeline import validate_timeline_binding
     from juggletrack.data.review import _source_frame_pts
+    from juggletrack.data.warning_review import strict_json_object
     from juggletrack.eval.drop_warning import score_warning_trials
     from juggletrack.pipeline.source_binding import sha256_file
 
@@ -828,12 +829,10 @@ def drop_warning_eval(
         stream_hash = sha256_file(detections)
         timeline_bytes = timeline.read_bytes()
         review_bytes = review.read_bytes()
-        recorded = json.loads(timeline_bytes)
-        labels = json.loads(review_bytes)
-        if not isinstance(recorded, dict):
-            raise ValueError("expected a live timeline object")
+        recorded = strict_json_object(timeline_bytes, label="live timeline")
+        labels = strict_json_object(review_bytes, label="review")
         validate_timeline_binding(recorded, source_hash, stream_hash, require_all_file_clocks=True)
-        if (not isinstance(labels, dict) or type(labels.get("schema_version")) is not int
+        if (type(labels.get("schema_version")) is not int
                 or labels["schema_version"] != 1 or labels.get("source_sha256") != source_hash):
             raise ValueError("review must use schema_version 1 and match the supplied video SHA-256")
         if labels.get("review_method") not in ("human", "model_assisted"):

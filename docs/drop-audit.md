@@ -199,6 +199,12 @@ juggletrack drop-warning-eval practice.mp4 review/timeline.json \
   review/detector/detections.jsonl trials.json --out review/warning-score.json
 ```
 
+If the scorer reports a duplicate key, check the named review or timeline.
+For a conflicting trial label, revisit the original frames and save one
+`kind` for the trial. Regenerate a conflicting timeline from the same video
+and detection stream. Every number must be finite, including optional
+metadata. The scorer writes a report only after both inputs pass validation.
+
 For example, an onset bracket from 10.0 to 10.1 seconds and a first signal
 issued at 10.3 seconds gives a delay of 0.2–0.3 seconds. A wholly negative
 delay is early. The estimate of when the fitted trajectory crossed the

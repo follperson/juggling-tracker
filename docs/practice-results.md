@@ -16,6 +16,15 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Scoring conflicting drop reviews
+
+A constructed review marked the same trial both `loss` and `no_loss`.
+The previous scorer used the last label and reported 6.468 seconds of quiet
+practice and counted one provisional signal against that interval. The
+scorer now flags the conflict before writing a report. In a paired CLI check it rejected all ten
+malformed review or timeline inputs. The previous scorer accepted all ten.
+[Scoring a reviewed trial](drop-audit.md#measure-when-a-signal-reached-the-live-tracker)
+
 ## Seeking to the reported moment on a variable-rate phone
 
 On two familiar portrait recordings from one juggler, the old MP4 overlay
