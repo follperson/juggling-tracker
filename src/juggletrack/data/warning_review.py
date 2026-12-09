@@ -11,7 +11,8 @@ from juggletrack.data.review import export_source_review
 from juggletrack.eval.drop_warning import _checked_source_marks, _checked_trials
 
 
-def _json_object(raw: bytes) -> dict:
+def strict_json_object(raw: bytes, *, label: str) -> dict:
+    """Parse one JSON object, rejecting duplicate keys and nonfinite numbers."""
     def unique(pairs):
         result = {}
         for key, value in pairs:
@@ -20,11 +21,19 @@ def _json_object(raw: bytes) -> dict:
             result[key] = value
         return result
 
-    value = json.loads(raw, object_pairs_hook=unique,
-                       parse_constant=lambda value: (_ for _ in ()).throw(
-                           ValueError(f'nonfinite JSON value: {value}')))
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError(f'nonfinite JSON number: {value}')
+        return number
+
+    try:
+        value = json.loads(raw, object_pairs_hook=unique, parse_float=finite_float,
+                           parse_constant=finite_float)
+    except ValueError as exc:
+        raise ValueError(f'{label}: {exc}') from exc
     if not isinstance(value, dict):
-        raise ValueError('resume review must be a JSON object')
+        raise ValueError(f'{label} must be a JSON object')
     return value
 
 
@@ -82,10 +91,7 @@ def export_warning_review(video: Path, out: Path, *, frames: tuple[int, int],
     if out.exists():
         raise ValueError('output must be a new directory')
     raw = Path(resume).read_bytes() if resume is not None else None
-    review = _json_object(raw) if raw is not None else None
-    if review is not None:
-        # Reject nonfinite values even in preserved metadata before creating output.
-        json.dumps(review, allow_nan=False)
+    review = strict_json_object(raw, label='resume review') if raw is not None else None
 
     source_frame_count = 0
     size = []

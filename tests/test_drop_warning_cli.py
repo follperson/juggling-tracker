@@ -56,6 +56,50 @@ def test_scores_bound_producer_timeline_and_protects_inputs(tmp_path):
     assert not new_out.exists()
 
 
+def test_drop_warning_eval_rejects_duplicate_keys_and_nonfinite_numbers(tmp_path):
+    video = tmp_path / 'session.mp4'
+    write_test_video(video, n_frames=12, fps=12)
+    raw = tmp_path / 'detections.jsonl'
+    raw.write_bytes(b'')
+
+    def digest(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    (tmp_path / 'analysis.json').write_text(json.dumps({'meta': dict(
+        detector_binding_version=1, detector_source_sha256=digest(video),
+        detector_detections_sha256=digest(raw), detector_detections_filename=raw.name)}))
+    timeline = tmp_path / 'timeline.json'
+    cli = CliRunner()
+    live = cli.invoke(app, ['live', str(video), '--detections', str(raw), '--no-display',
+                            '--drop-timeline', str(timeline), '--provisional-drops'])
+    assert live.exit_code == 0, live.output
+    labels = tmp_path / 'review.json'
+    labels.write_text(json.dumps(dict(schema_version=1, source_sha256=digest(video),
+                                      review_method='human',
+                                      trials=[dict(id='hold', kind='no_loss', first_frame=1,
+                                                   last_frame=10)], metadata={'ok': True})))
+    args = ['drop-warning-eval', str(video), str(timeline), str(raw), str(labels), '--out']
+    accepted = tmp_path / 'accepted-metadata.json'
+    result = cli.invoke(app, [*args, str(accepted)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(accepted.read_text())['review_sha256'] == digest(labels)
+
+    for path, label in ((labels, 'review'), (timeline, 'timeline')):
+        original = path.read_text()
+        for extra, reason in (('{"x":1,"x":2}', 'duplicate JSON key'),
+                              ('NaN', 'nonfinite JSON number'),
+                              ('Infinity', 'nonfinite JSON number'),
+                              ('1e999', 'nonfinite JSON number')):
+            path.write_text(original.replace('{', '{"extra":' + extra + ',', 1))
+            out = tmp_path / 'rejected-score.json'
+            result = cli.invoke(app, [*args, str(out)])
+            assert result.exit_code != 0
+            assert reason in result.output
+            assert label in result.output
+            assert not out.exists()
+        path.write_text(original)
+
+
 def test_marks_evaluate_actual_live_first_fit_and_reject_malformed_review(tmp_path):
     from juggletrack.data.review import _source_frame_pts
     from juggletrack.sim import simulate_cascade
