@@ -4,9 +4,37 @@ import argparse
 import json
 import math
 import shutil
+import signal
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+def _run_capture(args: list[str]) -> bool:
+    """Return whether the user asked FFmpeg to finish the take early."""
+    stopped_early = False
+    # Keep terminal signals in the parent. Forward the first one immediately so
+    # FFmpeg can flush buffered frames and write the MP4 trailer.
+    with subprocess.Popen(args, start_new_session=True) as encoder:
+        def stop(signum, _frame):
+            nonlocal stopped_early
+            if stopped_early:
+                raise KeyboardInterrupt
+            stopped_early = True
+            encoder.send_signal(signum)
+
+        try:
+            previous = signal.signal(signal.SIGINT, stop)
+            try:
+                returncode = encoder.wait()
+            finally:
+                signal.signal(signal.SIGINT, previous)
+        except KeyboardInterrupt:
+            encoder.kill()
+            raise
+    if returncode != 0 and not (stopped_early and returncode == 255):
+        raise subprocess.CalledProcessError(returncode, args)
+    return stopped_early
 
 
 def record(out: Path, camera: int, seconds: float, note: str) -> Path:
@@ -17,27 +45,36 @@ def record(out: Path, camera: int, seconds: float, note: str) -> Path:
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     partial = out / "capture.partial.mp4"
     started = datetime.now(timezone.utc)
-    subprocess.run([
+    stopped_early = _run_capture([
         "ffmpeg", "-hide_banner", "-loglevel", "warning", "-nostdin", "-n",
         "-f", "avfoundation", "-framerate", "30", "-video_size", "1280x720",
         "-i", f"{camera}:none", "-t", str(seconds), "-an", "-c:v", "libx264",
         "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-enc_time_base", "1:1000000",
         "-abort_on", "empty_output", str(partial.resolve()),
-    ], check=True)
+    ])
+
+    probe_args = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
+    if stopped_early:
+        probe_args.append("-count_frames")
     result = subprocess.run([
-        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-        "stream=width,height,nb_frames,duration", "-of", "json", str(partial.resolve()),
-    ], check=True, stdout=subprocess.PIPE, text=True)
+        *probe_args, "-show_entries", "stream=width,height,nb_frames,nb_read_frames,duration",
+        "-of", "json", str(partial.resolve()),
+    ], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if result.stderr.strip():
+        raise ValueError(f"could not read captured video: {result.stderr.strip()}")
     streams = json.loads(result.stdout)["streams"]
     if not streams or int(streams[0].get("nb_frames", 0)) < 1:
         raise ValueError("the captured MP4 has no video frames")
     stream = streams[0]
+    if stopped_early and int(stream.get("nb_read_frames", 0)) != int(stream["nb_frames"]):
+        raise ValueError("the stopped take could not be decoded in full")
     video = out / "raw.mp4"
     metadata = {
         "video": video.name,
         "started_at": started.isoformat(),
         "camera_index": camera,
         "requested_seconds": seconds,
+        "stopped_early": stopped_early,
         "duration_seconds": float(stream["duration"]),
         "frame_count": int(stream["nb_frames"]),
         "width": int(stream["width"]),
