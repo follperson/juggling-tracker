@@ -16,6 +16,24 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Saving a take when the camera stalls
+
+A camera can stop delivering frames while its connection stays open. In a
+controlled replay, the previous recorder was still waiting fifteen seconds
+after a five-second recording request. It left a 48-byte file that could
+not be played. This happened on each of two familiar practice recordings.
+
+The recorder now lets the encoder finish writing the available frames even
+when it has to stop the camera reader. On the same two replays it saved all
+119 and 60 offered frames. Each MP4 matched a direct encode of the available
+input byte for byte, including frame times. Stopping manually with one
+Ctrl-C also preserved both prefixes. The next recording on each input kept
+all 357 and 300 frames, respectively.
+
+These tests emulated an open connection with a stalled input. Physical camera
+startup and disconnect behavior still need a device trial.
+[Recording practice on macOS](../README.md#record-a-practice-take)
+
 ## Finding the first catch after a pickup
 
 On a familiar phone recording, a source reviewer marked frame 198 as the

@@ -1,6 +1,7 @@
 """Exercise capture orchestration without opening a camera or loading a detector."""
 
 import datetime as dt
+import errno
 import hashlib
 import json
 import os
@@ -38,9 +39,33 @@ def fake_capture(tmp_path):
     wrapper = bin_dir / "ffmpeg"
     wrapper.write_text(
         f"#!{sys.executable}\n"
-        "import json, os, signal, subprocess, sys\n"
+        "import json, os, signal, subprocess, sys, time\n"
         "from pathlib import Path\n"
         "args = sys.argv[1:]\n"
+        "mode = os.environ.get('CAPTURE_MODE', '')\n"
+        "if args[args.index('-f') + 1] == 'nut':\n"
+        "    assert args[args.index('-i') + 1] == 'pipe:0'\n"
+        "    assert args[args.index('-c:v') + 1] == 'libx264'\n"
+        "    if 'CAPTURE_ENCODER_PID' in os.environ:\n"
+        "        pid_file = Path(os.environ['CAPTURE_ENCODER_PID'])\n"
+        "        pending = pid_file.with_suffix('.partial')\n"
+        "        pending.write_text(str(os.getpid()))\n"
+        "        pending.rename(pid_file)\n"
+        "    if mode not in ('interrupt-empty', 'interrupt-corrupt'):\n"
+        f"        os.execv({ffmpeg!r}, [{ffmpeg!r}, *args])\n"
+        f"    subprocess.run([{ffmpeg!r}, *args], check=True)\n"
+        "    output = Path(args[-1])\n"
+        "    if mode == 'interrupt-empty':\n"
+        "        output.write_bytes(b'')\n"
+        "    else:\n"
+        "        data = output.read_bytes()\n"
+        "        tag = data.index(b'mdat')\n"
+        "        size = int.from_bytes(data[tag - 4:tag], 'big')\n"
+        "        assert 8 < size <= len(data) - tag + 4\n"
+        "        with output.open('r+b') as video:\n"
+        "            video.seek(tag + 4)\n"
+        "            video.write(bytes(size - 8))\n"
+        "    sys.exit(0)\n"
         "call = Path(os.environ['CAPTURE_CALL'])\n"
         "if os.environ.get('CAPTURE_CALL_LOG'):\n"
         "    with call.open('a') as log: log.write(json.dumps(args) + '\\n')\n"
@@ -53,29 +78,28 @@ def fake_capture(tmp_path):
         "if not os.environ.get('CAPTURE_CALL_LOG'):\n"
         "    assert float(args[args.index('-t') + 1]) == 0.5\n"
         "assert '-n' in args\n"
+        "assert args[args.index('-c:v') + 1] == 'copy'\n"
+        "assert args[-3:] == ['-f', 'nut', 'pipe:1']\n"
+        "if mode == 'stall' and len(call.read_text().splitlines()) == 1:\n"
+        "    Path(os.environ['CAPTURE_READER_PID']).write_text(str(os.getpid()))\n"
+        "    start, end = args.index('-f'), args.index('-i') + 2\n"
+        "    args[start:end] = ['-f', 'rawvideo', '-pixel_format', 'yuv420p', '-video_size',\n"
+        "                       '160x120', '-framerate', '30', '-i', os.environ['CAPTURE_FIFO']]\n"
+        f"    os.execv({ffmpeg!r}, [{ffmpeg!r}, *args])\n"
+        "if mode == 'slow-open':\n"
+        "    time.sleep(3.4)\n"
         "for flag in ('-framerate', '-video_size'):\n"
         "    i = args.index(flag); del args[i:i + 2]\n"
         "args[args.index('-f') + 1] = 'lavfi'\n"
         "duration = os.environ.get('CAPTURE_SOURCE_DURATION', '0.4')\n"
         "args[args.index('-i') + 1] = f'testsrc2=size=1280x720:rate=30:duration={duration},select=not(eq(n\\,2))'\n"
-        "mode = os.environ.get('CAPTURE_MODE')\n"
-        "if mode or os.environ.get('CAPTURE_FAIL'):\n"
+        "args[args.index('-c:v') + 1:args.index('-c:v') + 2] = ['rawvideo', '-threads:v', '1']\n"
+        "if mode.startswith('interrupt') or mode == 'reconnect-second-fail' or os.environ.get('CAPTURE_FAIL'):\n"
         f"    subprocess.run([{ffmpeg!r}, *args], check=True)\n"
         "    if os.environ.get('CAPTURE_FAIL'):\n"
         "        sys.exit(int(os.environ['CAPTURE_FAIL']))\n"
         "    if mode == 'reconnect-second-fail' and len(call.read_text().splitlines()) == 2:\n"
         "        sys.exit(23)\n"
-        "    output = Path(args[-1])\n"
-        "    if mode == 'interrupt-empty':\n"
-        "        output.write_bytes(b'')\n"
-        "    if mode == 'interrupt-corrupt':\n"
-        "        data = output.read_bytes()\n"
-        "        tag = data.index(b'mdat')\n"
-        "        size = int.from_bytes(data[tag - 4:tag], 'big')\n"
-        "        assert 8 < size <= len(data) - tag + 4\n"
-        "        with output.open('r+b') as video:\n"
-        "            video.seek(tag + 4)\n"
-        "            video.write(bytes(size - 8))\n"
         "    if mode.startswith('interrupt'):\n"
         "        signal.signal(signal.SIGINT, lambda *_: sys.exit(255))\n"
         "        signal.alarm(15)\n"
@@ -100,6 +124,8 @@ def test_synthetic_capture_preserves_video_clock_and_packages_for_review(tmp_pat
     receipt = json.loads((out / "capture.json").read_text())
     assert receipt["video"] == "raw.mp4"
     assert receipt["stopped_early"] is False
+    assert receipt["stop_reason"] == "short_capture"
+    assert receipt["partial"] is True
     assert receipt["note"] == note
     assert receipt["requested_seconds"] == 0.5
     assert receipt["camera_index"] == 2
@@ -127,8 +153,7 @@ def test_synthetic_capture_preserves_video_clock_and_packages_for_review(tmp_pat
     )
     measured = json.loads(probe.stdout)
     pts = [float(f["best_effort_timestamp_time"]) for f in measured["frames"]]
-    assert len(pts) == decoded
-    assert max(b - a for a, b in zip(pts, pts[1:])) > 0.06
+    assert pts == pytest.approx([i / 30 for i in range(12) if i != 2], abs=1e-6)
     assert receipt["duration_seconds"] == float(measured["streams"][0]["duration"])
     assert receipt["duration_seconds"] < receipt["requested_seconds"]
 
@@ -226,6 +251,8 @@ def test_interrupted_usable_video_is_finalized_with_accurate_receipt(tmp_path, f
     assert video.is_file() and video.stat().st_size > 0
     assert receipt["video"] == "raw.mp4"
     assert receipt["stopped_early"] is True
+    assert receipt["stop_reason"] == "user_interrupt"
+    assert receipt["partial"] is True
     assert receipt["frame_count"] > 0
     assert receipt["width"] == 1280
     assert receipt["height"] == 720
@@ -253,6 +280,126 @@ def test_user_stop_does_not_reopen_camera(tmp_path, fake_capture):
     assert returncode == 0, stdout + stderr
     assert len(Path(fake_capture[0]["CAPTURE_CALL"]).read_text().splitlines()) == 1
     assert not (out / "continuation").exists()
+
+
+def test_slow_camera_open_still_gets_the_full_requested_take(tmp_path, fake_capture):
+    env, _ = fake_capture
+    env.update(CAPTURE_CALL_LOG="1", CAPTURE_MODE="slow-open", CAPTURE_SOURCE_DURATION="0.8")
+    out = tmp_path / "slow-open"
+    result = _run("--out", out, "--seconds", "0.8", "--camera", "2", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads((out / "capture.json").read_text())
+    assert receipt["stop_reason"] == "duration_reached"
+    assert receipt["partial"] is False
+    assert receipt["frame_count"] == 23
+    assert receipt["duration_seconds"] == pytest.approx(0.8, abs=1e-6)
+
+
+@pytest.mark.parametrize("stop_signal,frames", [
+    (None, 12), (signal.SIGINT, 12), (None, 0), (signal.SIGINT, 0),
+    (signal.SIGTERM, 12), (signal.SIGTERM, 0),
+])
+def test_connected_stall_handles_timeout_and_cancellation(
+    tmp_path, fake_capture, stop_signal, frames
+):
+    env, ffprobe = fake_capture
+    fifo = tmp_path / "camera.fifo"
+    pid_file = tmp_path / "reader.pid"
+    encoder_pid_file = tmp_path / "encoder.pid"
+    os.mkfifo(fifo)
+    env.update(CAPTURE_CALL_LOG="1", CAPTURE_MODE="stall", CAPTURE_FIFO=str(fifo),
+               CAPTURE_READER_PID=str(pid_file), CAPTURE_ENCODER_PID=str(encoder_pid_file))
+    out = tmp_path / "stalled"
+    started = time.monotonic()
+    interrupted_at = None
+    with subprocess.Popen(
+        [sys.executable, str(SCRIPT), "--out", str(out), "--seconds", "1",
+         "--camera", "2", "--reconnect-after", "0"],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) as proc:
+        try:
+            while True:
+                try:
+                    writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+                    break
+                except OSError as exc:
+                    if exc.errno != errno.ENXIO or proc.poll() is not None:
+                        raise
+                    if time.monotonic() - started > 2:
+                        pytest.fail("the stalled camera reader never opened the FIFO")
+                    time.sleep(0.01)
+            with os.fdopen(writer, "wb") as camera:
+                os.set_blocking(camera.fileno(), True)
+                camera.write(bytes(160 * 120 * 3 // 2) * frames)
+                camera.flush()
+                if stop_signal == signal.SIGTERM and frames:
+                    deadline = time.monotonic() + 2
+                    while not encoder_pid_file.exists() and proc.poll() is None:
+                        if time.monotonic() >= deadline:
+                            pytest.fail("the stalled encoder never started")
+                        time.sleep(0.01)
+                    os.kill(int(encoder_pid_file.read_text()), 0)
+                if stop_signal == signal.SIGTERM:
+                    os.kill(int(pid_file.read_text()), 0)
+                if stop_signal is not None:
+                    interrupted_at = time.monotonic()
+                    proc.send_signal(stop_signal)
+                # Keep the writer connected and withhold both frames and EOF.
+                stdout, stderr = proc.communicate(timeout=12)
+        finally:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+                try:
+                    proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+    assert time.monotonic() - started < 12
+    if interrupted_at is not None:
+        assert time.monotonic() - interrupted_at < 5
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)
+    calls = Path(env["CAPTURE_CALL"]).read_text().splitlines()
+    if stop_signal == signal.SIGTERM:
+        assert proc.returncode == 128 + signal.SIGTERM, stdout + stderr
+        if frames:
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(encoder_pid_file.read_text()), 0)
+        else:
+            assert not encoder_pid_file.exists()
+        assert len(calls) == 1
+        assert not (out / "continuation").exists()
+        assert not (out / "raw.mp4").exists()
+        assert not (out / "capture.json").exists()
+        return
+    if not frames:
+        assert proc.returncode != 0, stdout + stderr
+        assert len(calls) == 1
+        assert not (out / "raw.mp4").exists()
+        assert not (out / "capture.json").exists()
+        return
+    assert proc.returncode == 0, stdout + stderr
+    receipt = json.loads((out / "capture.json").read_text())
+    user_stop = stop_signal == signal.SIGINT
+    assert receipt["stop_reason"] == ("user_interrupt" if user_stop else "capture_timeout")
+    assert receipt["stopped_early"] is user_stop
+    assert receipt["partial"] is True
+    assert receipt["duration_seconds"] == pytest.approx(0.4, abs=1e-6)
+    video = out / "raw.mp4"
+    probe = subprocess.run(
+        [ffprobe, "-v", "error", "-count_frames", "-select_streams", "v:0",
+         "-show_entries", "stream=nb_read_frames", "-of", "json", str(video)],
+        capture_output=True, text=True, check=True, timeout=10,
+    )
+    assert not probe.stderr
+    assert int(json.loads(probe.stdout)["streams"][0]["nb_read_frames"]) == receipt["frame_count"] == frames
+    if user_stop:
+        assert len(calls) == 1
+        assert not (out / "continuation").exists()
+    else:
+        assert len(calls) == 2
+        continuation = json.loads((out / "continuation" / "capture.json").read_text())
+        assert continuation["continued_from"] == "../raw.mp4"
+        assert continuation["requested_seconds"] == pytest.approx(0.6, abs=1e-6)
 
 
 def test_reconnect_creates_a_continuation_with_remaining_duration(tmp_path, fake_capture):
@@ -294,6 +441,8 @@ def test_near_complete_take_does_not_reopen_camera(tmp_path, fake_capture):
     receipt = json.loads((out / "capture.json").read_text())
     assert receipt["requested_seconds"] == 1.0333333333333334
     assert receipt["requested_seconds"] - receipt["duration_seconds"] == pytest.approx(1 / 30, abs=1e-6)
+    assert receipt["stop_reason"] == "duration_reached"
+    assert receipt["partial"] is False
     assert len(Path(env["CAPTURE_CALL"]).read_text().splitlines()) == 1
     assert not (out / "continuation").exists()
 

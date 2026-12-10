@@ -36,6 +36,8 @@ Live webcam demo (press `q` to quit; prints the session summary):
 uv run juggletrack live 0 --model models/juggletrack-v3/best.pt --display
 ```
 
+### Record a practice take
+
 To record a practice take on macOS, run the capture helper in a terminal with
 camera access. It uses FFmpeg's AVFoundation input and `ffprobe`. Choose a new
 directory for each take.
@@ -50,26 +52,35 @@ Press Ctrl-C once to finish a take early. Let the recorder check the video
 and print its saved path before starting the next take.
 The video retains gaps in the camera timestamps. `capture.json` records the
 note, start time, requested duration, and the finished video's dimensions,
-duration and frame count. The `stopped_early` field records whether you
-pressed Ctrl-C during capture. If capture fails, any partial output stays in that
-take's directory. Use the MP4 directly with `analyze` or package it for review
+duration and frame count. If a camera stops sending frames while it stays
+connected, the helper closes the camera and saves the frames it received.
+The receipt gives the `stop_reason` (`capture_timeout` for a stalled take
+or `user_interrupt` for Ctrl-C). A `partial` value of `true` means the video
+fell more than one nominal frame short of the requested duration.
+A clean exit with a short video is recorded as `short_capture`. Both early
+camera EOF and a timestamp gap near the cutoff can produce this result.
+`stopped_early` still records whether you pressed Ctrl-C. If no frames arrive,
+capture fails and any partial output stays in the take's directory. Use the MP4 directly with `analyze` or package it for review
 with [`practice-intake`](docs/research-plan.md#package-a-contributed-recording).
 
 If your webcam sometimes disconnects, add `--reconnect-after 2` to the
-recording command. When the camera ends the input cleanly and the saved take
+recording command. When the camera ends the input early or times out and the saved take
 falls more than one 30 fps frame short, the helper waits two seconds and
 tries the same camera index once for the remaining recording time. It prints
 the first saved path before waiting. A successful reopen saves
 `continuation/raw.mp4` with its own source clock and receipt. Ctrl-C during
 capture ends the session, and Ctrl-C during the wait cancels the reopen.
-A camera that stays open while it stops sending frames can still require
-Ctrl-C.
+The helper allows eight seconds for the camera to start sending data. Once
+data arrives, it allows the requested duration plus two seconds before
+stopping the reader. Writing and checking the MP4 can take a little longer.
 
 Use both files when reviewing the session. Each receipt records the UTC
 times when the recorder started and finished that capture attempt. These
 times help identify the break between files. Any catches during that break
 are unobserved. Use the same creator and session aliases when packaging the
 two files for practice intake.
+
+### Try automatic color enrollment
 
 To try automatic color enrollment during one live pass, add
 `--learn-colors-for 12 --catch-events --out /tmp/practice-session`. The primary
