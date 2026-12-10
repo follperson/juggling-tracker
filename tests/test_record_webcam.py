@@ -41,22 +41,30 @@ def fake_capture(tmp_path):
         "import json, os, signal, subprocess, sys\n"
         "from pathlib import Path\n"
         "args = sys.argv[1:]\n"
-        "Path(os.environ['CAPTURE_CALL']).write_text(json.dumps(args))\n"
+        "call = Path(os.environ['CAPTURE_CALL'])\n"
+        "if os.environ.get('CAPTURE_CALL_LOG'):\n"
+        "    with call.open('a') as log: log.write(json.dumps(args) + '\\n')\n"
+        "else:\n"
+        "    call.write_text(json.dumps(args))\n"
         "assert args[args.index('-f') + 1] == 'avfoundation'\n"
         "assert args[args.index('-framerate') + 1] == '30'\n"
         "assert args[args.index('-video_size') + 1] == '1280x720'\n"
         "assert args[args.index('-i') + 1] == '2:none'\n"
-        "assert float(args[args.index('-t') + 1]) == 0.5\n"
+        "if not os.environ.get('CAPTURE_CALL_LOG'):\n"
+        "    assert float(args[args.index('-t') + 1]) == 0.5\n"
         "assert '-n' in args\n"
         "for flag in ('-framerate', '-video_size'):\n"
         "    i = args.index(flag); del args[i:i + 2]\n"
         "args[args.index('-f') + 1] = 'lavfi'\n"
-        "args[args.index('-i') + 1] = 'testsrc2=size=1280x720:rate=30:duration=0.4,select=not(eq(n\\,2))'\n"
+        "duration = os.environ.get('CAPTURE_SOURCE_DURATION', '0.4')\n"
+        "args[args.index('-i') + 1] = f'testsrc2=size=1280x720:rate=30:duration={duration},select=not(eq(n\\,2))'\n"
         "mode = os.environ.get('CAPTURE_MODE')\n"
         "if mode or os.environ.get('CAPTURE_FAIL'):\n"
         f"    subprocess.run([{ffmpeg!r}, *args], check=True)\n"
         "    if os.environ.get('CAPTURE_FAIL'):\n"
         "        sys.exit(int(os.environ['CAPTURE_FAIL']))\n"
+        "    if mode == 'reconnect-second-fail' and len(call.read_text().splitlines()) == 2:\n"
+        "        sys.exit(23)\n"
         "    output = Path(args[-1])\n"
         "    if mode == 'interrupt-empty':\n"
         "        output.write_bytes(b'')\n"
@@ -68,10 +76,12 @@ def fake_capture(tmp_path):
         "        with output.open('r+b') as video:\n"
         "            video.seek(tag + 4)\n"
         "            video.write(bytes(size - 8))\n"
-        "    signal.signal(signal.SIGINT, lambda *_: sys.exit(255))\n"
-        "    signal.alarm(15)\n"
-        "    Path(os.environ['CAPTURE_READY']).write_text('ready')\n"
-        "    signal.pause()\n"
+        "    if mode.startswith('interrupt'):\n"
+        "        signal.signal(signal.SIGINT, lambda *_: sys.exit(255))\n"
+        "        signal.alarm(15)\n"
+        "        Path(os.environ['CAPTURE_READY']).write_text('ready')\n"
+        "        signal.pause()\n"
+        "    sys.exit(0)\n"
         f"os.execv({ffmpeg!r}, [{ffmpeg!r}, *args])\n"
     )
     wrapper.chmod(0o755)
@@ -168,25 +178,32 @@ def test_existing_destination_and_invalid_arguments_never_open_camera(tmp_path, 
 @pytest.mark.parametrize("returncode", [23, 255])
 def test_encoder_failure_has_no_success_receipt(tmp_path, fake_capture, returncode):
     env, _ = fake_capture
+    env["CAPTURE_CALL_LOG"] = "1"
     env["CAPTURE_FAIL"] = str(returncode)
     out = tmp_path / "failed"
-    result = _run("--out", out, "--seconds", "0.5", "--camera", "2", env=env)
+    result = _run("--out", out, "--seconds", "0.5", "--camera", "2",
+                  "--reconnect-after", "0", env=env)
     assert result.returncode != 0
     assert Path(env["CAPTURE_CALL"]).exists()
     partial = out / "capture.partial.mp4"
     assert partial.is_file() and partial.stat().st_size > 0
     assert not (out / "capture.json").exists()
     assert not (out / "raw.mp4").exists()
+    assert len(Path(env["CAPTURE_CALL"]).read_text().splitlines()) == 1
+    assert not (out / "continuation").exists()
 
 
-def _interrupt_capture(tmp_path, fake_capture, mode):
+def _interrupt_capture(tmp_path, fake_capture, mode, *, reconnect=False):
     env, _ = fake_capture
     env["CAPTURE_MODE"] = mode
+    if reconnect:
+        env["CAPTURE_CALL_LOG"] = "1"
     ready = tmp_path / "encoder-ready"
     env["CAPTURE_READY"] = str(ready)
     out = tmp_path / mode
     proc = subprocess.Popen(
-        [sys.executable, str(SCRIPT), "--out", str(out), "--seconds", "0.5", "--camera", "2"],
+        [sys.executable, str(SCRIPT), "--out", str(out), "--seconds", "0.5", "--camera", "2",
+         *( ["--reconnect-after", "0"] if reconnect else [])],
         env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     deadline = time.monotonic() + 20
@@ -228,3 +245,79 @@ def test_interrupted_unusable_video_is_not_finalized(tmp_path, fake_capture, mod
     assert returncode != 0, stdout + stderr
     assert not (out / "capture.json").exists()
     assert not (out / "raw.mp4").exists()
+
+
+def test_user_stop_does_not_reopen_camera(tmp_path, fake_capture):
+    out, returncode, stdout, stderr = _interrupt_capture(
+        tmp_path, fake_capture, "interrupt", reconnect=True)
+    assert returncode == 0, stdout + stderr
+    assert len(Path(fake_capture[0]["CAPTURE_CALL"]).read_text().splitlines()) == 1
+    assert not (out / "continuation").exists()
+
+
+def test_reconnect_creates_a_continuation_with_remaining_duration(tmp_path, fake_capture):
+    env, _ = fake_capture
+    env["CAPTURE_CALL_LOG"] = "1"
+    env["CAPTURE_MODE"] = "reconnect"
+    env["CAPTURE_SOURCE_DURATION"] = "0.4"
+    out = tmp_path / "reconnect"
+    result = _run("--out", out, "--seconds", "1", "--camera", "2",
+                  "--reconnect-after", "0", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    first = json.loads((out / "capture.json").read_text())
+    second_path = out / "continuation"
+    second = json.loads((second_path / "capture.json").read_text())
+    assert first["video"] == second["video"] == "raw.mp4"
+    assert first["requested_seconds"] == 1
+    assert second["requested_seconds"] == pytest.approx(0.6, abs=0.04)
+    assert first["stopped_early"] is second["stopped_early"] is False
+    assert "continued_from" not in first
+    assert second["continued_from"] == "../raw.mp4"
+    for receipt in (first, second):
+        assert dt.datetime.fromisoformat(receipt["finished_at"]).utcoffset() == dt.timedelta(0)
+    calls = [json.loads(line) for line in Path(env["CAPTURE_CALL"]).read_text().splitlines()]
+    assert len(calls) == 2
+    assert float(calls[1][calls[1].index("-t") + 1]) == pytest.approx(0.6, abs=0.04)
+    assert (out / "raw.mp4").stat().st_size > 0
+    assert (second_path / "raw.mp4").stat().st_size > 0
+
+
+def test_near_complete_take_does_not_reopen_camera(tmp_path, fake_capture):
+    env, _ = fake_capture
+    env["CAPTURE_CALL_LOG"] = "1"
+    env["CAPTURE_MODE"] = "reconnect"
+    env["CAPTURE_SOURCE_DURATION"] = "1.0"
+    out = tmp_path / "nearly-complete"
+    result = _run("--out", out, "--seconds", "1.0333333333333334", "--camera", "2",
+                  "--reconnect-after", "0", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads((out / "capture.json").read_text())
+    assert receipt["requested_seconds"] == 1.0333333333333334
+    assert receipt["requested_seconds"] - receipt["duration_seconds"] == pytest.approx(1 / 30, abs=1e-6)
+    assert len(Path(env["CAPTURE_CALL"]).read_text().splitlines()) == 1
+    assert not (out / "continuation").exists()
+
+
+def test_failed_continuation_keeps_first_take_and_does_not_retry(tmp_path, fake_capture):
+    env, _ = fake_capture
+    env["CAPTURE_CALL_LOG"] = "1"
+    env["CAPTURE_MODE"] = "reconnect-second-fail"
+    env["CAPTURE_SOURCE_DURATION"] = "0.4"
+    out = tmp_path / "second-fails"
+    result = _run("--out", out, "--seconds", "1", "--camera", "2",
+                  "--reconnect-after", "0", env=env)
+    assert result.returncode != 0
+    first = json.loads((out / "capture.json").read_text())
+    assert first["duration_seconds"] == pytest.approx(0.4, abs=0.04)
+    assert (out / "raw.mp4").stat().st_size > 0
+    assert (out / "continuation" / "capture.partial.mp4").stat().st_size > 0
+    assert not (out / "continuation" / "capture.json").exists()
+    assert len(Path(env["CAPTURE_CALL"]).read_text().splitlines()) == 2
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "inf", "-inf"])
+def test_invalid_reconnect_wait_is_rejected_before_camera_open(tmp_path, fake_capture, value):
+    env, _ = fake_capture
+    result = _run("--out", tmp_path / "invalid-reconnect", "--reconnect-after", value, env=env)
+    assert result.returncode != 0
+    assert not Path(env["CAPTURE_CALL"]).exists()

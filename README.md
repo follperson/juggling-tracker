@@ -55,6 +55,22 @@ pressed Ctrl-C during capture. If capture fails, any partial output stays in tha
 take's directory. Use the MP4 directly with `analyze` or package it for review
 with [`practice-intake`](docs/research-plan.md#package-a-contributed-recording).
 
+If your webcam sometimes disconnects, add `--reconnect-after 2` to the
+recording command. When the camera ends the input cleanly and the saved take
+falls more than one 30 fps frame short, the helper waits two seconds and
+tries the same camera index once for the remaining recording time. It prints
+the first saved path before waiting. A successful reopen saves
+`continuation/raw.mp4` with its own source clock and receipt. Ctrl-C during
+capture ends the session, and Ctrl-C during the wait cancels the reopen.
+A camera that stays open while it stops sending frames can still require
+Ctrl-C.
+
+Use both files when reviewing the session. Each receipt records the UTC
+times when the recorder started and finished that capture attempt. These
+times help identify the break between files. Any catches during that break
+are unobserved. Use the same creator and session aliases when packaging the
+two files for practice intake.
+
 To try automatic color enrollment during one live pass, add
 `--learn-colors-for 12 --catch-events --out /tmp/practice-session`. The primary
 detector starts immediately. Compact appearance samples from its first twelve

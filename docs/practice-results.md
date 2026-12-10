@@ -75,6 +75,27 @@ A timed take completed normally with byte-identical video, and interrupting
 before the first frame produced no finished take. Physical webcam operation
 and catch accuracy on new performers were outside this workflow test.
 
+## Recording after a camera disconnects
+
+On two familiar practice recordings from different creators, we used a
+camera substitute that ended the input at two seconds and made later frames
+available from three seconds onward. The original recorder saved the first
+two seconds in both trials. With one opt-in reconnect, the helper also saved
+179 later frames (3.00 seconds) of the first recording and 210 later frames
+(7.01 seconds) of the second. Every decoded frame and presentation timestamp
+in the saved segments matched a direct encode of the available input.
+Both uninterrupted controls opened the camera once. Each pair of files
+passed practice intake under one session alias.
+
+A separate transport test supplied 40 distinct frames. When the connection
+closed after frame 10, the resumed take saved the 20 later frames the camera
+offered. When the camera stayed unavailable, the first 10 frames remained
+readable and the command reported the failed reopen. A live connection
+that supplied frames again after a timestamp gap used its original clock.
+A connection that stayed open and blocked on a read required a manual
+abort. These tests exercised FFmpeg with substituted inputs. Physical
+webcam behavior through unplug and replug remains unverified.
+
 ## Resuming a catch review after moving a session
 
 On two previously studied phone recordings, moving the files and regenerating
