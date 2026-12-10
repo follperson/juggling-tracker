@@ -80,6 +80,23 @@ saveTrial();download();assert(downloads.length===1,'correction downloadable');
 ''')
 
 
+def test_no_loss_source_marks_and_kind_switch_preserve_observations():
+    run_page(r'''
+set('trial-kind','no_loss');kind();
+load();$('frame-image').onclick({clientX:20,clientY:30});
+assert(marks.length===1&&marks[0].frame_idx===10,'mark can be collected during no-loss review');
+set('trial-kind','loss');kind();
+assert(marks.length===1,'switching kind preserves observed mark');
+set('trial-kind','no_loss');kind();
+set('window-first',10);set('window-last',14);saveTrial();download();
+const quiet=downloads[0].trials[0];
+assert(quiet.kind==='no_loss'&&quiet.source_marks.length===1,'no-loss JSON can carry source marks');
+assert(!('onset_first_frame'in quiet)&&!('onset_last_frame'in quiet),'no-loss JSON has no onset');
+editTrial(quiet.id);set('trial-kind','loss');kind();
+assert(marks.length===1,'editing and switching kind retains mark');
+''')
+
+
 def test_outside_clip_trials_preserved_and_image_failure_blocks_marking():
     outside = dict(id='earlier', kind='no_loss', first_frame=1, last_frame=5,
                    notes='previous review')

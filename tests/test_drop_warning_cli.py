@@ -37,6 +37,11 @@ def test_scores_bound_producer_timeline_and_protects_inputs(tmp_path):
     report = json.loads(out.read_text())
     for name, source in [('source', video), ('timeline', timeline), ('detections', raw), ('review', labels)]:
         assert report[name + '_sha256'] == digest(source)
+    details = cli.invoke(app, [*args, str(tmp_path / 'details.json'), '--show-issues'])
+    assert details.exit_code == 0, details.output
+    assert 'Unreviewed source frames (excluded): 0–0' in details.output
+    assert 'Live counter: 0 recorded issues' in details.output
+    assert 'Provisional diagnostic: 0 recorded issues' in details.output
     assert report['review_method'] == 'human'
     for signal in report['signals'].values():
         assert signal['scorable_no_loss_trial_count'] == 1

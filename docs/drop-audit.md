@@ -174,12 +174,13 @@ original recording.
 }
 ```
 
-To check whether a provisional signal followed the lost ball, add
-`source_marks` to its loss trial. Mark the **same ball** in multiple original
+To compare a provisional signal with a visible loss or a deliberate collection,
+add `source_marks` to the reviewed trial. Follow the **same ball** in multiple original
 frames before opening the replay. Enter the zero-based native frame index,
 the center in the displayed image at original resolution (after rotation),
 and the uncertainty radius in pixels. For example, a reviewer could add
-the following field to the loss trial above.
+the following field to the loss trial above. A `no_loss` trial accepts the same
+field for a retained ball. Skip frames where you cannot follow that ball.
 
 ```json
 "source_marks": [
@@ -196,8 +197,15 @@ juggletrack analyze practice.mp4 --save-intermediates --no-overlay --out review/
 juggletrack live practice.mp4 --detections review/detector/detections.jsonl \
   --no-display --drop-timeline review/timeline.json --provisional-drops
 juggletrack drop-warning-eval practice.mp4 review/timeline.json \
-  review/detector/detections.jsonl trials.json --out review/warning-score.json
+  review/detector/detections.jsonl trials.json --out review/warning-score.json --show-issues
 ```
+
+Use `--show-issues` to find the native frame where each diagnostic episode
+started or the live counter changed. The output lists issue time and fitted
+event time separately. It also lists the source frames outside the review.
+Missing diagnostic telemetry appears as unscorable. A reviewed interval with
+telemetry can have zero recorded issues. The JSON contains the same issue
+records under each signal and inclusive bounds in `unreviewed_frame_ranges`.
 
 If the scorer reports a duplicate key, check the named review or timeline.
 For a conflicting trial label, revisit the original frames and save one
@@ -220,7 +228,7 @@ during quiet time estimated an event outside that trial. A delayed counter
 update can have this signature. If the replay ends early or candidate
 sampling is missing, the affected signal and exposure are unscorable.
 
-For each recorded provisional start in a marked loss trial, the JSON report
+For each recorded provisional start in a marked trial, the JSON report
 gives the distance from its **first issued fit** to each mark. The fit can
 contribute evidence only over its observed time span and up to its issue
 frame. At least two supported marks inside their radii, with every supported

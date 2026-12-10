@@ -134,7 +134,10 @@
   <p>
     Review the original frames. Save disjoint windows with a visible loss or a reviewed no-loss period. Leave
     ambiguous or unreviewed periods unused. Frame bounds are inclusive; onset is the earliest through latest
-    plausible loss frame.
+    plausible loss frame. Optional source marks follow the same focal ball across source frames, whether it is
+    lost or remains collected. Skip a frame whenever you cannot tell that it is the same ball. Marks are
+    source-only observations: they do not assert a path between marked frames, and a fit match cannot prove
+    tracker identity.
   </p>
   <p id="status" role="status" aria-live="polite"></p>
   <div id="recovery" hidden>
@@ -159,9 +162,9 @@
       </div>
       <p>
         <small
-          >← / → step one native frame outside text fields. Click a lost ball to add or correct its center on
-          this frame. The yellow radius is uncertainty in source pixels; optional marks do not establish
-          identity.</small
+          >← / → step one native frame outside text fields. Click the same focal ball to record or correct its
+          center on this frame, for either a loss or a collected ball. Skip frames where its identity is unclear.
+          The yellow radius is uncertainty in source pixels; marks describe only the observed source frame.</small
         >
       </p>
     </section>
@@ -189,7 +192,8 @@
               >Latest onset <input id="onset-last" type="number" step="1" /></label
             ><button data-set="onset-last">Set current</button>
           </p>
-          <label
+        </div>
+        <div id="mark-fields"><label
             >Mark radius (source px)
             <input id="mark-radius" type="number" min="0.1" step="0.5" value="12" /></label
           ><button id="remove-mark">Remove current frame mark</button>
@@ -290,9 +294,9 @@
           throw Error("Loss onset must be chronological and inside the trial.");
         if (
           t.kind === "no_loss" &&
-          ("onset_first_frame" in t || "onset_last_frame" in t || "source_marks" in t)
+          ("onset_first_frame" in t || "onset_last_frame" in t)
         )
-          throw Error("No-loss trials cannot have loss onset or ball marks.");
+          throw Error("No-loss trials cannot have loss onset.");
         if ("source_marks" in t) {
           if (!Array.isArray(t.source_marks) || !t.source_marks.length)
             throw Error("Source marks must be a nonempty list.");
@@ -383,7 +387,7 @@
       const loss = $("trial-kind").value === "loss";
       $("loss-fields").hidden = !loss;
       if (!loss) {
-        marks = [];
+        // Onset belongs to the loss classification; do not revive an old bracket if the kind changes back.
         $("onset-first").value = "";
         $("onset-last").value = "";
       }
@@ -475,8 +479,8 @@
         if (t.kind === "loss") {
           t.onset_first_frame = integer("onset-first");
           t.onset_last_frame = integer("onset-last");
-          if (marks.length) t.source_marks = clone(marks);
         }
+        if (marks.length) t.source_marks = clone(marks);
         if ($("trial-notes").value.trim()) t.notes = $("trial-notes").value.trim();
         else delete t.notes;
         if ($("trial-condition").value.trim()) t.condition = $("trial-condition").value.trim();
@@ -619,8 +623,8 @@
       touch();
     };
     $("frame-image").onclick = (event) => {
-      if (!ready || $("trial-kind").value !== "loss") {
-        message("Load an original frame and choose visible loss before placing a ball mark.");
+      if (!ready) {
+        message("Load an original frame before placing a source mark.");
         return;
       }
       const r = Number($("mark-radius").value);
