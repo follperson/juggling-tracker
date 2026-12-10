@@ -410,6 +410,21 @@ received a named family. These results establish more precise interval
 review. They leave automatic recognition on other performers, including
 asynchronous fountain recognition, open.
 
+On those same 13 selections, eight runs intersected seven passages. All eight
+had time outside their usable fitted flights. The default report now gives the
+longest such interval for all eight, up from zero. All 25 intervals in the
+JSON matched an independent calculation from the flight endpoints. The other
+six passages contained no detected run.
+
+On a different development performer, reviewers saw staggered high throws
+on alternating sides as well as shorter movements near the hands. The
+recognizer abstained on the whole passage. It had 14 usable flights from 21
+assigned arcs. The report now directs the reviewer to 4.32–4.92 seconds, the
+longest interval without a usable fitted flight. On the first 12 seconds of
+the earlier home recording, both reviewers saw holding and preparation, and
+the analyzer found no run. These checks measure what a reviewer can locate.
+Automatic recognition of pattern changes remains open.
+
 [Review a selected passage](pattern-recognition.md#review-a-selected-passage)
 
 ## Drop signal timing on reviewed losses

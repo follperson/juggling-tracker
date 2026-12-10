@@ -4,7 +4,8 @@ import pytest
 from typer.testing import CliRunner
 
 from juggletrack.cli import app
-from juggletrack.practice.patterns import recognize_pattern_range, recognize_patterns
+from juggletrack.practice.patterns import (_complement_gaps, recognize_pattern_range,
+                                           recognize_patterns)
 from juggletrack.types import Run
 from tests.test_patterns import alternating
 
@@ -44,6 +45,25 @@ def test_selected_range_distinguishes_runs_and_explicit_unknown_gaps():
     empty = recognize_pattern_range(session, from_s=4.7, to_s=5.8)
     assert empty.status == 'no-runs' and empty.runs == []
     assert [(g.start_t, g.end_t) for g in empty.gaps] == [(4.7, 5.8)]
+
+
+def test_flight_coverage_complement_merges_nested_overlapping_and_touching_intervals():
+    gaps = _complement_gaps(0, 10, [(2, 5), (3, 4), (5, 7), (8, 12), (-2, 0)])
+    assert [(gap.start_t, gap.end_t) for gap in gaps] == [(0, 2), (7, 8)]
+    assert [(gap.start_t, gap.end_t) for gap in _complement_gaps(0, 10, [])] == [(0, 10)]
+    assert _complement_gaps(0, 10, [(0, 10), (2, 4)]) == []
+
+
+def test_flight_gaps_are_per_run_and_exclude_clipped_boundary_flights():
+    session = alternating(count=12)
+    session.runs = [Run(start_t=1, end_t=5, catches=6, throws=6, arc_ids=list(range(6))),
+                    Run(start_t=5.5, end_t=9, catches=6, throws=6, arc_ids=list(range(6, 12)))]
+    # The selected extent cuts through the first fitted flight of run 1.
+    review = recognize_pattern_range(session, from_s=1.2, to_s=8.5)
+    first, second = review.runs
+    assert first.boundary_excluded_arc_ids
+    assert [(g.start_t, g.end_t) for g in first.flight_gaps] == [(1.2, 1.4), (3.9, 5.0)]
+    assert [(g.start_t, g.end_t) for g in second.flight_gaps] == [(5.5, 8.5)]
 
 
 def test_selected_range_preserves_bad_boundary_and_unlocated_coverage():
@@ -163,19 +183,55 @@ def test_range_cli_details_timeline_ball_count_and_json_contract(tmp_path):
     source, output = tmp_path / 'analysis.json', tmp_path / 'range.json'
     original = alternating(count=20).model_dump_json()
     source.write_text(original)
-    result = CliRunner().invoke(app, ['patterns', str(source), '--from-s', '1', '--to-s', '5.5',
+    result = CliRunner().invoke(app, ['patterns', str(source), '--from-s', '1', '--to-s', '5.4',
                                       '--details', '--timeline', '--ball-count', '--out', str(output)])
     assert result.exit_code == 0, result.output
-    assert 'Selected source time 1.00–5.50s' in result.output
+    assert 'Selected source time 1.00–5.40s' in result.output
     assert 'selected-run beat' in result.output
     assert 'Arc 0:' in result.output
     assert 'not verified ball counts' in result.output
     document = json.loads(output.read_text())
-    assert document['start_t'] == 1 and document['end_t'] == 5.5
+    assert document['start_t'] == 1 and document['end_t'] == 5.4
     local, = document['runs']
     assert local['source_end_t'] > local['end_t']
     assert local['evidence']['pairs'] and local['evidence']['ball_count']
+    assert local['flight_gaps']
+    assert 'does not establish idle time' in document['gap_semantics']
+    assert 'without a usable fitted flight' in result.output
+    assert 'Check the source video for activity' in result.output
     assert source.read_text() == original
+
+
+def test_default_selected_cli_locates_interrupted_coverage_gap_without_details(tmp_path):
+    session = alternating(count=12)
+    source = tmp_path / 'analysis.json'
+
+    def review():
+        end = session.runs[0].end_t
+        source.write_text(session.model_dump_json())
+        result = CliRunner().invoke(app, ['patterns', str(source), '--from-s', '1', '--to-s', str(end)])
+        assert result.exit_code == 0
+        assert 'cascade-like  |  12/12 usable flights' in result.output
+        return result.output
+
+    assert 'without a usable fitted flight' not in review()
+    for arc in session.arcs[6:]:
+        arc.t_start += 10
+        arc.t_end += 10
+    session.runs[0].end_t = session.arcs[-1].t_end
+    interrupted = review()
+    assert '1 interval without a usable fitted flight. Longest 3.90–13.40s.' in interrupted
+    assert 'Check the source video for activity' in interrupted
+
+
+def test_selected_cli_displays_sub_hundredth_flight_gaps_with_precision(tmp_path):
+    source = tmp_path / 'analysis.json'
+    session = alternating(count=12, period=.145, duration=.9)
+    session.runs[0].end_t = 13.4
+    source.write_text(session.model_dump_json())
+    result = CliRunner().invoke(app, ['patterns', str(source), '--from-s', '1', '--to-s', '1.001'])
+    assert result.exit_code == 0
+    assert '1.000–1.001s (<0.01s)' in result.output
 
 
 @pytest.mark.parametrize('options', [['--from-s', '1'], ['--to-s', '2'],
