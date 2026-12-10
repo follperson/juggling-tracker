@@ -9,6 +9,7 @@ description = "Juggling run/catch/drop tracker: physics-first video analysis"
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.0",
+    "networkx>=3.0",
     "scipy>=1.14",
     "pydantic>=2.7",
     "opencv-python>=4.10",

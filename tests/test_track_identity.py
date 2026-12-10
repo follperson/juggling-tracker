@@ -1,3 +1,4 @@
+import itertools
 import json
 import subprocess
 import sys
@@ -304,3 +305,99 @@ def test_benchmark_script_retains_explicit_empty_csv_frames_and_rejects_ambiguou
     assert historical['rejected'] == report['rejected']
     assert historical['clips']['tails']['arms']['motion']['idf1'] == 1
     assert historical['clips']['idle']['arms']['motion']['predictions'] == 0
+
+
+@pytest.mark.parametrize("reverse_labels", [False, True])
+@pytest.mark.parametrize("reverse_predictions", [False, True])
+def test_tied_crossing_preserves_real_endpoint_swaps(reverse_labels, reverse_predictions):
+    labels = [[detection(0, .2), detection(1, .5), detection(2, .8)],
+              [detection(0, .8), detection(1, .5), detection(2, .2)]]
+    tracks = [TrackPoint(ball * 3 + i, 1 - ball if i == 2 else ball, d)
+              for ball, trajectory in enumerate(labels) for i, d in enumerate(trajectory)]
+    result = score_track_identity(tracks[::-1] if reverse_predictions else tracks,
+                                  labels[::-1] if reverse_labels else labels,
+                                  width=100, height=100, tolerance_px=1)
+    assert result["coverage"] == 1
+    assert result["identity_resolved_matches"] == 4
+    assert result["identity_ambiguous_matches"] == 2
+    assert result["ambiguous_frames"] == [{"frame_idx": 1, "ambiguous_matches": 2}]
+    assert result["gt_id_changes"] == result["track_ball_switches"] == 2
+    assert result["gt_id_comparisons"] == result["track_ball_comparisons"] == 2
+    assert result["matched_segments"] == 4
+    assert result["idf1"] is None
+    assert result["id_true_positive"] is None
+    assert result["id_true_positive_bounds"] == [2, 4]
+    assert result["idf1_bounds"] == pytest.approx([1 / 3, 2 / 3])
+    assert result["visible_targets"] == result["predictions"] == 6
+
+
+def test_partial_miss_ambiguity_keeps_false_positive_and_target_denominators():
+    labels = [[detection(0, .4)], [detection(0, .6)]]
+    tracks = [TrackPoint(0, 0, detection(0, .5)), TrackPoint(1, 1, detection(0, .9))]
+    for ordered_labels in (labels, labels[::-1]):
+        for ordered_tracks in (tracks, tracks[::-1]):
+            result = score_track_identity(ordered_tracks, ordered_labels,
+                                          width=10, height=10, tolerance_px=1)
+            assert result["matched_targets"] == result["identity_ambiguous_matches"] == 1
+            assert result["identity_resolved_matches"] == 0
+            assert result["coverage"] == .5
+            assert result["unmatched_predictions"] == 1
+            assert result["visible_targets"] == result["predictions"] == 2
+            assert result["id_true_positive_bounds"] == [0, 1]
+            assert result["idf1_bounds"] == [0, .5]
+            assert result["idf1"] is None
+            assert result["gt_id_comparisons"] == result["track_ball_comparisons"] == 0
+
+
+def test_forced_third_ball_still_contributes_identity_during_tie():
+    labels = [[detection(0, .2)], [detection(0, .2)], [detection(0, .8)]]
+    tracks = [TrackPoint(i, i, trajectory[0]) for i, trajectory in enumerate(labels)]
+    result = score_track_identity(tracks, labels, width=100, height=100, tolerance_px=1)
+    assert result["matched_targets"] == 3
+    assert result["identity_ambiguous_matches"] == 2
+    assert result["identity_resolved_matches"] == 1
+    assert result["matched_segments"] == 1
+    assert result["id_true_positive_bounds"] == [1, 3]
+    assert result["idf1_bounds"] == pytest.approx([1 / 3, 1])
+    assert result["visible_targets"] == result["predictions"] == 3
+
+
+@pytest.mark.parametrize(("predictions", "targets", "expected_count", "expected_forced"), [
+    # Distinct centers with an exact geometric tie; no coincident-point shortcut.
+    ([(4, 5), (6, 5)], [(5, 4), (5, 6)], 2, set()),
+    # A gated partial match can be ambiguous about which target was missed.
+    ([(5, 5)], [(4, 5), (6, 5)], 1, set()),
+    # Cardinality must win over the cheaper one-edge assignment.
+    ([(0, 0), (2, 0)], [(1, 0), (-2, 0)], 2, {(0, 1), (1, 0)}),
+])
+def test_identity_matches_spatial_ties_and_cardinality(
+        predictions, targets, expected_count, expected_forced):
+    from juggletrack.eval.track_identity import _identity_matches
+
+    for rows in itertools.permutations(range(len(predictions))):
+        for cols in itertools.permutations(range(len(targets))):
+            count, forced = _identity_matches([predictions[i] for i in rows],
+                                              [targets[i] for i in cols], 2)
+            assert count == expected_count
+            assert {(rows[i], cols[j]) for i, j in forced} == expected_forced
+
+
+@pytest.mark.parametrize(("predictions", "targets", "expected_forced"), [
+    ([(-1e-14, 0), (1.99999999999999, 0)],
+     [(5.00000000000001, 0), (3.99999999999999, 0)], {(0, 0), (1, 1)}),
+    ([(1.00000000000001, 0), (1, 0), (.99999999999999, 0)],
+     [(3.99999999999999, 0), (4.00000000000001, 0), (1.99999999999999, 0)],
+     {(0, 0), (1, 2), (2, 1)}),
+])
+def test_identity_matches_preserve_exact_near_ulp_optimum_under_permutation(
+        predictions, targets, expected_forced):
+    from juggletrack.eval.track_identity import _identity_matches
+
+    # These strict optima were independently enumerated using exact rational sums
+    # of the computed float distances. Floating assignment loses their cost gap.
+    for rows in itertools.permutations(range(len(predictions))):
+        for cols in itertools.permutations(range(len(targets))):
+            count, forced = _identity_matches([predictions[i] for i in rows],
+                                              [targets[i] for i in cols], 10)
+            assert count == len(predictions)
+            assert {(rows[i], cols[j]) for i, j in forced} == expected_forced
