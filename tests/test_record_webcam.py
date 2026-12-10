@@ -46,6 +46,11 @@ def fake_capture(tmp_path):
         "if args[args.index('-f') + 1] == 'nut':\n"
         "    assert args[args.index('-i') + 1] == 'pipe:0'\n"
         "    assert args[args.index('-c:v') + 1] == 'libx264'\n"
+        "    if 'CAPTURE_ENCODER_PID' in os.environ:\n"
+        "        pid_file = Path(os.environ['CAPTURE_ENCODER_PID'])\n"
+        "        pending = pid_file.with_suffix('.partial')\n"
+        "        pending.write_text(str(os.getpid()))\n"
+        "        pending.rename(pid_file)\n"
         "    if mode not in ('interrupt-empty', 'interrupt-corrupt'):\n"
         f"        os.execv({ffmpeg!r}, [{ffmpeg!r}, *args])\n"
         f"    subprocess.run([{ffmpeg!r}, *args], check=True)\n"
@@ -290,16 +295,20 @@ def test_slow_camera_open_still_gets_the_full_requested_take(tmp_path, fake_capt
     assert receipt["duration_seconds"] == pytest.approx(0.8, abs=1e-6)
 
 
-@pytest.mark.parametrize("user_stop,frames", [(False, 12), (True, 12), (False, 0), (True, 0)])
-def test_connected_stalled_reader_is_reaped_and_encoder_drains(
-    tmp_path, fake_capture, user_stop, frames
+@pytest.mark.parametrize("stop_signal,frames", [
+    (None, 12), (signal.SIGINT, 12), (None, 0), (signal.SIGINT, 0),
+    (signal.SIGTERM, 12), (signal.SIGTERM, 0),
+])
+def test_connected_stall_handles_timeout_and_cancellation(
+    tmp_path, fake_capture, stop_signal, frames
 ):
     env, ffprobe = fake_capture
     fifo = tmp_path / "camera.fifo"
     pid_file = tmp_path / "reader.pid"
+    encoder_pid_file = tmp_path / "encoder.pid"
     os.mkfifo(fifo)
     env.update(CAPTURE_CALL_LOG="1", CAPTURE_MODE="stall", CAPTURE_FIFO=str(fifo),
-               CAPTURE_READER_PID=str(pid_file))
+               CAPTURE_READER_PID=str(pid_file), CAPTURE_ENCODER_PID=str(encoder_pid_file))
     out = tmp_path / "stalled"
     started = time.monotonic()
     interrupted_at = None
@@ -323,9 +332,18 @@ def test_connected_stalled_reader_is_reaped_and_encoder_drains(
                 os.set_blocking(camera.fileno(), True)
                 camera.write(bytes(160 * 120 * 3 // 2) * frames)
                 camera.flush()
-                if user_stop:
+                if stop_signal == signal.SIGTERM and frames:
+                    deadline = time.monotonic() + 2
+                    while not encoder_pid_file.exists() and proc.poll() is None:
+                        if time.monotonic() >= deadline:
+                            pytest.fail("the stalled encoder never started")
+                        time.sleep(0.01)
+                    os.kill(int(encoder_pid_file.read_text()), 0)
+                if stop_signal == signal.SIGTERM:
+                    os.kill(int(pid_file.read_text()), 0)
+                if stop_signal is not None:
                     interrupted_at = time.monotonic()
-                    proc.send_signal(signal.SIGINT)
+                    proc.send_signal(stop_signal)
                 # Keep the writer connected and withhold both frames and EOF.
                 stdout, stderr = proc.communicate(timeout=12)
         finally:
@@ -341,6 +359,18 @@ def test_connected_stalled_reader_is_reaped_and_encoder_drains(
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid_file.read_text()), 0)
     calls = Path(env["CAPTURE_CALL"]).read_text().splitlines()
+    if stop_signal == signal.SIGTERM:
+        assert proc.returncode == 128 + signal.SIGTERM, stdout + stderr
+        if frames:
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(encoder_pid_file.read_text()), 0)
+        else:
+            assert not encoder_pid_file.exists()
+        assert len(calls) == 1
+        assert not (out / "continuation").exists()
+        assert not (out / "raw.mp4").exists()
+        assert not (out / "capture.json").exists()
+        return
     if not frames:
         assert proc.returncode != 0, stdout + stderr
         assert len(calls) == 1
@@ -349,6 +379,7 @@ def test_connected_stalled_reader_is_reaped_and_encoder_drains(
         return
     assert proc.returncode == 0, stdout + stderr
     receipt = json.loads((out / "capture.json").read_text())
+    user_stop = stop_signal == signal.SIGINT
     assert receipt["stop_reason"] == ("user_interrupt" if user_stop else "capture_timeout")
     assert receipt["stopped_early"] is user_stop
     assert receipt["partial"] is True

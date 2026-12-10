@@ -33,12 +33,19 @@ def _signal_child(process: subprocess.Popen, signum: int) -> None:
 def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float) -> str | None:
     """Return the reason when the recorder stops the camera reader."""
     interrupts = 0
+    terminating = False
 
-    def stop(_signum, _frame):
-        nonlocal interrupts
-        interrupts += 1
+    def stop(signum, _frame):
+        nonlocal interrupts, terminating
+        if signum == signal.SIGTERM:
+            terminating = True
+        else:
+            interrupts += 1
 
-    previous = signal.signal(signal.SIGINT, stop)
+    # A supervisor's SIGTERM cancels the take. Record the request in the handler
+    # so it cannot interrupt child creation before cleanup has been registered.
+    previous_interrupt = signal.signal(signal.SIGINT, stop)
+    previous_terminate = signal.signal(signal.SIGTERM, stop)
     try:
         with ExitStack() as children:
             reader = children.enter_context(subprocess.Popen(
@@ -48,11 +55,13 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
                 open_deadline = time.monotonic() + CAMERA_OPEN_TIMEOUT
                 camera_deadline = open_deadline
                 # Give the camera time to open before starting the recording clock.
-                while not interrupts and time.monotonic() < open_deadline:
+                while not (interrupts or terminating) and time.monotonic() < open_deadline:
                     readable, _, _ = select([camera_pipe], [], [], 0.05)
                     if readable:
                         camera_deadline = time.monotonic() + seconds + CAPTURE_CLOCK_GRACE
                         break
+                if terminating:
+                    raise SystemExit(128 + signal.SIGTERM)
                 # Closing the parent's copy lets the encoder see EOF when a
                 # camera reader is killed while blocked in a device read.
                 encoder = children.enter_context(subprocess.Popen(
@@ -62,7 +71,7 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
             stop_reason = None
             stop_deadline = drain_deadline = None
             forced = False
-            while True:
+            while not terminating:
                 if interrupts > 1:
                     raise KeyboardInterrupt
                 if interrupts:
@@ -87,7 +96,10 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
                     forced = True
                 time.sleep(0.05)
     finally:
-        signal.signal(signal.SIGINT, previous)
+        signal.signal(signal.SIGTERM, previous_terminate)
+        signal.signal(signal.SIGINT, previous_interrupt)
+    if terminating:
+        raise SystemExit(128 + signal.SIGTERM)
     if interrupts > 1:
         raise KeyboardInterrupt
     accepted_camera_codes = {0}
