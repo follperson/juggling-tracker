@@ -57,6 +57,8 @@ connected, the helper closes the camera and saves the frames it received.
 The receipt gives the `stop_reason` (`capture_timeout` for a stalled take
 or `user_interrupt` for Ctrl-C). A `partial` value of `true` means the video
 fell more than one nominal frame short of the requested duration.
+A clean exit with a short video is recorded as `short_capture`. Both early
+camera EOF and a timestamp gap near the cutoff can produce this result.
 `stopped_early` still records whether you pressed Ctrl-C. If no frames arrive,
 capture fails and any partial output stays in the take's directory. Use the MP4 directly with `analyze` or package it for review
 with [`practice-intake`](docs/research-plan.md#package-a-contributed-recording).

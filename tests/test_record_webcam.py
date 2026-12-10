@@ -124,7 +124,7 @@ def test_synthetic_capture_preserves_video_clock_and_packages_for_review(tmp_pat
     receipt = json.loads((out / "capture.json").read_text())
     assert receipt["video"] == "raw.mp4"
     assert receipt["stopped_early"] is False
-    assert receipt["stop_reason"] == "camera_ended"
+    assert receipt["stop_reason"] == "short_capture"
     assert receipt["partial"] is True
     assert receipt["note"] == note
     assert receipt["requested_seconds"] == 0.5
