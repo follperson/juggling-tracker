@@ -319,10 +319,19 @@ row says `FLAGGED` and stays out of the `TRUSTED` totals. Patterns that mix
 high throws with low passes are flagged, and so are clips where a held ball
 drifts in the hand.
 
-`--controls` adds three seeded faults per clip, to show that the scorer can
-see each kind of error. It deletes every tenth catch, doubles every tenth
-catch, and moves every catch 2 s later. The faults must appear as `missed`,
-`duplicates` and `unmatched`.
+With `--controls`, the scorer deletes every tenth catch, duplicates every
+tenth catch, and shifts every catch two seconds later. For the shift, read
+`clips.<clip>.controls.shift_2s.displacement`. Of the originally matched
+catches, `same_reference` retained their flight, `different_reference` went
+to another flight, and `lost` no longer matched a complete flight.
+`newly_matched` counts previously uncounted catches that gained a match.
+
+The `pairs` array follows the original catch order. It gives each catch's
+time, verdict and selected reference-flight index before and after the shift.
+Indices refer to the full flight list for that clip. Ignored, duplicate and
+unmatched verdicts have a null index. Equally good one-to-one assignments
+can exist, so interpret the indices as the solver's choices. The CLI prints
+the counts per clip and across all clips, including flagged clips.
 
 On 2026-11-22 the default root gave 1,485 flights and 1,041 catches over 22
 clips, with 1,016 flights matched. Six clips were trusted, with 501 flights
@@ -340,8 +349,9 @@ Limits:
 - The scorer sees only the time and x position of a catch. A catch that is
   late by about one landing interval of the same hand looks like a catch of
   the next flight. A 2 s shift is that close on `ss3_id_016` and on the `ss42`
-  clips, so the shift control leaves most catches matched there. `offset_s`
-  still shows it: on `ss3_id_016` it moves from +0.234 s to -0.045 s.
+  clips, so a shift can leave the matched count unchanged. Inspect the paired
+  reference indices to see which catches were reassigned. Median offset
+  describes only the pairs selected on each pass.
 - The pipeline's hand line and the reference hand level are different heights,
   and the 0.2 time bound absorbs the difference. A change that moves catch
   times by less than that bound leaves the counts alone and shows only in

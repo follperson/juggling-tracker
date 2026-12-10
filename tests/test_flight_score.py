@@ -1,13 +1,15 @@
 import hashlib
 import json
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from juggletrack.types import Detection
+from juggletrack.eval.flight_reference import Flight, FlightReference
+from juggletrack.types import CatchEvent, Detection
 from tests.helpers import cascade_throws, juggle_tracks, write_test_video
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "flight_score.py"
@@ -175,3 +177,76 @@ def test_controls_show_each_seeded_fault_in_its_own_column(tmp_path):
     assert shifted["matched"] == 0 and shifted["missed"] == 24
     assert shifted["unmatched"] + shifted["ignored"] == 24 and shifted["unmatched"] >= 18
     assert report["totals"]["controls"]["shift_2s"]["matched"] == 0
+    displacement = controls["shift_2s"]["displacement"]
+    assert displacement["baseline_matched"] == 24
+    assert (displacement["same_reference"], displacement["different_reference"],
+            displacement["lost"], displacement["newly_matched"]) == (0, 0, 24, 0)
+    assert report["totals"]["controls"]["shift_2s"]["displacement"] == {
+        "baseline_matched": 24, "same_reference": 0, "different_reference": 0,
+        "lost": 24, "newly_matched": 0,
+    }
+    assert "identity: baseline_matched=24 same_reference=0 different_reference=0 lost=24" in proc.stdout
+
+
+def test_shift_control_reports_periodic_identity_reassignment_with_equal_counts():
+    reference = FlightReference(
+        flights=[Flight(
+            ball=i % 2, launch_t=t - 1, apex_t=t - 0.5, apex_x=0.5, apex_y=0.2,
+            landing_t=t, landing_x=0.5, hand_y=0.7, whole=True, caught=True,
+        ) for i, t in enumerate((2.0, 4.0, 6.0, 8.0))],
+        pattern_height=0.5, pattern_width=0.4, sweep=[], trusted=True, span=(0.0, 9.0),
+    )
+    catches = [CatchEvent(t=t, x=0.5, arc_id=999) for t in (2.0, 4.0, 6.0)]
+    shifted = [c.model_copy(update={"t": c.t + 2.0}) for c in catches]
+    score_script = runpy.run_path(str(_SCRIPT))
+
+    before = score_script["score_catches_with_reference_indices"](reference, catches)
+    after = score_script["score_catches_with_reference_indices"](reference, shifted)
+    displacement = score_script["_shift_displacement"](
+        reference, catches, shifted, before[0], before[1], after[0], after[1],
+    )
+
+    assert displacement["baseline_matched"] == 3
+    assert (displacement["same_reference"], displacement["different_reference"],
+            displacement["lost"], displacement["newly_matched"]) == (0, 3, 0, 0)
+    assert [p["original_reference_index"] for p in displacement["pairs"]] == [0, 1, 2]
+    assert [p["shifted_reference_index"] for p in displacement["pairs"]] == [1, 2, 3]
+    assert [p["shifted_reference_landing_t"] for p in displacement["pairs"]] == [4, 6, 8]
+    assert displacement["pairs"][0]["original_t"] == 2
+    assert displacement["pairs"][0]["shifted_t"] == 4
+    assert displacement["assignment_basis"].startswith("selected one-to-one")
+
+
+def test_shift_displacement_keeps_unmatched_and_ignored_identity_unknown():
+    reference = FlightReference(
+        flights=[Flight(
+            ball=0, launch_t=1.0, apex_t=1.5, apex_x=0.5, apex_y=0.2,
+            landing_t=2.0, landing_x=0.5, hand_y=0.7, whole=True, caught=True,
+        )],
+        pattern_height=0.5, pattern_width=0.4, sweep=[], trusted=True, span=(0.0, 3.0),
+    )
+    catches = [
+        CatchEvent(t=0.0, x=0.5, arc_id=0),
+        CatchEvent(t=3.5, x=0.5, arc_id=1),
+        CatchEvent(t=2.0, x=0.5, arc_id=2),
+    ]
+    shifted = [c.model_copy(update={"t": c.t + 2.0}) for c in catches]
+    score_script = runpy.run_path(str(_SCRIPT))
+
+    before = score_script["score_catches_with_reference_indices"](reference, catches)
+    after = score_script["score_catches_with_reference_indices"](reference, shifted)
+    displacement = score_script["_shift_displacement"](
+        reference, catches, shifted, before[0], before[1], after[0], after[1],
+    )
+
+    assert displacement["newly_matched"] == displacement["lost"] == 1
+    assert displacement["pairs"][0]["outcome"] == "newly_matched"
+    assert displacement["pairs"][0]["original_reference_index"] is None
+    assert displacement["pairs"][0]["shifted_reference_index"] == 0
+    assert displacement["pairs"][1]["baseline_verdict"] == "ignored"
+    assert displacement["pairs"][1]["shifted_verdict"] == "ignored"
+    assert displacement["pairs"][1]["original_reference_index"] is None
+    assert displacement["pairs"][1]["shifted_reference_index"] is None
+    assert displacement["pairs"][2]["outcome"] == "lost"
+    assert displacement["pairs"][2]["original_reference_index"] == 0
+    assert displacement["pairs"][2]["shifted_reference_index"] is None

@@ -14,7 +14,10 @@ and frame size, and the report records its hash and frame count.
 
 ``--controls`` also scores three seeded faults per clip: every tenth catch
 deleted, every tenth catch doubled, and every catch moved 2 s later. They
-must show up as missed flights, duplicates and unmatched catches.
+show missed flights and duplicates for the first two controls. The shift
+control reports both score changes and selected reference-flight assignments,
+since a periodic pattern can keep the same matched total while shifting catches
+onto different flights.
 
 A clip whose flight count moves with the detection threshold is flagged, and
 its numbers are kept out of the trusted totals. Two runs on the same inputs
@@ -38,10 +41,11 @@ from juggletrack.analyze import AnalyzeConfig, analyze_detections
 from juggletrack.data.meschke_import import load_meschke_trajectories
 from juggletrack.eval.benchmark import _implementation_sha256
 from juggletrack.eval.flight_reference import (
+    CatchScore,
     FlightReference,
     flight_reference,
     score_arcs,
-    score_catches,
+    score_catches_with_reference_indices,
 )
 from juggletrack.events.catches import landing_catches, reported_catches
 from juggletrack.pipeline.offline import load_detections_jsonl
@@ -52,6 +56,9 @@ DEFAULT_ROOT = "outputs/meschke-val/post-hardening-2b"
 COUNTS = ("flights", "catches", "matched", "duplicates", "unmatched", "ignored", "missed",
           "count_error")
 ARC_COUNTS = ("arcs", "explained", "repeated")
+SHIFT_COUNTS = (
+    "baseline_matched", "same_reference", "different_reference", "lost", "newly_matched",
+)
 
 
 def _sha256(path: Path) -> str:
@@ -78,15 +85,85 @@ def _seeded_faults(catches: list[CatchEvent]) -> dict[str, list[CatchEvent]]:
     }
 
 
-def _score(reference: FlightReference, catches: list[CatchEvent]) -> dict:
-    score = score_catches(reference, catches)
-    judged = list(zip(catches, score.verdicts))
-    return {
+def _score_report(
+    reference: FlightReference, catches: list[CatchEvent], score: CatchScore,
+) -> dict:
+    judged = list(zip(catches, score.verdicts, strict=True))
+    report = {
         **score.model_dump(exclude={"verdicts", "missed"}),
         "missed": len(score.missed),
         "missed_apex_t": [round(reference.flights[k].apex_t, 3) for k in score.missed],
         "duplicate_t": [round(c.t, 3) for c, v in judged if v == "duplicate"],
         "unmatched_t": [round(c.t, 3) for c, v in judged if v == "unmatched"],
+    }
+    return report
+
+
+def _identity_line(label: str, displacement: dict) -> str:
+    values = " ".join(f"{key}={displacement[key]}" for key in SHIFT_COUNTS)
+    return f"{label}: {values}"
+
+
+def _shift_displacement(
+    reference: FlightReference,
+    catches: list[CatchEvent],
+    shifted: list[CatchEvent],
+    baseline: CatchScore,
+    baseline_refs: list[int | None],
+    moved: CatchScore,
+    shifted_refs: list[int | None],
+) -> dict:
+    """Compare matched reference identities for corresponding input catches."""
+    pairs = []
+    same_reference = different_reference = lost = newly_matched = 0
+    for i, (original, moved_catch) in enumerate(zip(catches, shifted, strict=True)):
+        original_ref = baseline_refs[i]
+        moved_ref = shifted_refs[i]
+        if original_ref is not None:
+            if moved_ref is None:
+                outcome = "lost"
+                lost += 1
+            elif original_ref == moved_ref:
+                outcome = "same_reference"
+                same_reference += 1
+            else:
+                outcome = "different_reference"
+                different_reference += 1
+        elif moved_ref is not None:
+            outcome = "newly_matched"
+            newly_matched += 1
+        else:
+            outcome = "unmatched_both"
+        pairs.append({
+            "catch_index": i,
+            "original_t": original.t,
+            "shifted_t": moved_catch.t,
+            "baseline_verdict": baseline.verdicts[i],
+            "shifted_verdict": moved.verdicts[i],
+            "outcome": outcome,
+            "original_reference_index": original_ref,
+            "original_reference_ball": (
+                reference.flights[original_ref].ball if original_ref is not None else None
+            ),
+            "original_reference_landing_t": (
+                reference.flights[original_ref].landing_t if original_ref is not None else None
+            ),
+            "shifted_reference_index": moved_ref,
+            "shifted_reference_ball": (
+                reference.flights[moved_ref].ball if moved_ref is not None else None
+            ),
+            "shifted_reference_landing_t": (
+                reference.flights[moved_ref].landing_t if moved_ref is not None else None
+            ),
+        })
+    return {
+        "assignment_basis": "selected one-to-one solver assignments; ties may be equivalent",
+        "baseline_matched": baseline.matched,
+        "same_reference": same_reference,
+        "different_reference": different_reference,
+        "lost": lost,
+        "newly_matched": newly_matched,
+        "pairs": pairs,
     }
 
 
@@ -195,6 +272,9 @@ def main() -> int:
             warnings.simplefilter("ignore", np.exceptions.RankWarning)
             result = analyze_detections(dets, config)
         catches = _counted_catches(result) if args.clock == "crossing" else reported_catches(result)
+        primary_score, primary_reference_indices = score_catches_with_reference_indices(
+            reference, catches,
+        )
 
         row = {
             "detections_sha256": _sha256(saved[clip]),
@@ -207,17 +287,30 @@ def main() -> int:
             "sweep": [list(pair) for pair in reference.sweep],
             "flights_found": len(reference.flights),
             "median_flight_s": reference.median_flight_s,
-            **_score(reference, catches),
+            **_score_report(reference, catches, primary_score),
             **_explained(reference, result.arcs),
         }
         print(_line(clip, "yes" if reference.trusted else "FLAGGED", row), flush=True)
         if args.controls:
-            row["controls"] = {
-                name: _score(reference, seeded)
-                for name, seeded in _seeded_faults(catches).items()
-            }
+            seeded_faults = _seeded_faults(catches)
+            scored_controls = {}
+            row["controls"] = {}
+            for name, seeded in seeded_faults.items():
+                control_score, control_reference_indices = score_catches_with_reference_indices(
+                    reference, seeded,
+                )
+                scored_controls[name] = (control_score, control_reference_indices)
+                row["controls"][name] = _score_report(reference, seeded, control_score)
+            row["controls"]["shift_2s"]["displacement"] = _shift_displacement(
+                reference, catches, seeded_faults["shift_2s"],
+                primary_score, primary_reference_indices,
+                scored_controls["shift_2s"][0], scored_controls["shift_2s"][1],
+            )
             for name, control in row["controls"].items():
                 print(_line(f"  {name}", "", control), flush=True)
+                if name == "shift_2s":
+                    displacement = control["displacement"]
+                    print("    " + _identity_line("identity", displacement), flush=True)
         report["clips"][clip] = row
 
     rows = list(report["clips"].values())
@@ -233,8 +326,15 @@ def main() -> int:
             name: _total([r["controls"][name] for r in rows])
             for name in next(iter(rows))["controls"]
         }
+        report["totals"]["controls"]["shift_2s"]["displacement"] = {
+            key: sum(r["controls"]["shift_2s"]["displacement"][key] for r in rows)
+            for key in SHIFT_COUNTS
+        }
         for name, total in report["totals"]["controls"].items():
             print(_line(f"  {name} (all clips)", "", total))
+            if name == "shift_2s":
+                displacement = total["displacement"]
+                print("    " + _identity_line("identity all clips", displacement))
 
     out.write_text(json.dumps(report, indent=1) + "\n")
     flagged = sum(not r["trusted"] for r in rows)
