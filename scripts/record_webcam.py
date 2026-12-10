@@ -4,43 +4,100 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import shutil
 import signal
 import subprocess
 import time
+from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 from pathlib import Path
+from select import select
 
 
 CAMERA_FPS = 30
 ENCODER_TICKS_PER_SECOND = 1_000_000
+FRAME_DURATION_TOLERANCE = 1 / CAMERA_FPS + 1 / ENCODER_TICKS_PER_SECOND
+CAMERA_OPEN_TIMEOUT = 8
+CAPTURE_CLOCK_GRACE = 2
+CAMERA_STOP_GRACE = 1
+ENCODER_DRAIN_GRACE = 5
 
 
-def _run_capture(args: list[str]) -> bool:
-    """Return whether the user asked FFmpeg to finish the take early."""
-    stopped_early = False
-    # Keep terminal signals in the parent. Forward the first one immediately so
-    # FFmpeg can flush buffered frames and write the MP4 trailer.
-    with subprocess.Popen(args, start_new_session=True) as encoder:
-        def stop(signum, _frame):
-            nonlocal stopped_early
-            if stopped_early:
-                raise KeyboardInterrupt
-            stopped_early = True
-            encoder.send_signal(signum)
+def _signal_child(process: subprocess.Popen, signum: int) -> None:
+    if process.poll() is None:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signum)
 
-        try:
-            previous = signal.signal(signal.SIGINT, stop)
-            try:
-                returncode = encoder.wait()
-            finally:
-                signal.signal(signal.SIGINT, previous)
-        except KeyboardInterrupt:
-            encoder.kill()
-            raise
-    if returncode != 0 and not (stopped_early and returncode == 255):
-        raise subprocess.CalledProcessError(returncode, args)
-    return stopped_early
+
+def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float) -> str | None:
+    """Return the reason when the recorder stops the camera reader."""
+    interrupts = 0
+
+    def stop(_signum, _frame):
+        nonlocal interrupts
+        interrupts += 1
+
+    previous = signal.signal(signal.SIGINT, stop)
+    try:
+        with ExitStack() as children:
+            reader = children.enter_context(subprocess.Popen(
+                reader_args, stdout=subprocess.PIPE, start_new_session=True))
+            children.callback(_signal_child, reader, signal.SIGKILL)
+            with reader.stdout as camera_pipe:
+                open_deadline = time.monotonic() + CAMERA_OPEN_TIMEOUT
+                camera_deadline = open_deadline
+                # Give the camera time to open before starting the recording clock.
+                while not interrupts and time.monotonic() < open_deadline:
+                    readable, _, _ = select([camera_pipe], [], [], 0.05)
+                    if readable:
+                        camera_deadline = time.monotonic() + seconds + CAPTURE_CLOCK_GRACE
+                        break
+                # Closing the parent's copy lets the encoder see EOF when a
+                # camera reader is killed while blocked in a device read.
+                encoder = children.enter_context(subprocess.Popen(
+                    encoder_args, stdin=camera_pipe, start_new_session=True))
+            children.callback(_signal_child, encoder, signal.SIGKILL)
+
+            stop_reason = None
+            stop_deadline = drain_deadline = None
+            forced = False
+            while True:
+                if interrupts > 1:
+                    raise KeyboardInterrupt
+                if interrupts:
+                    stop_reason = "user_interrupt"
+                now = time.monotonic()
+                camera_code, encoder_code = reader.poll(), encoder.poll()
+                if encoder_code not in (None, 0):
+                    raise subprocess.CalledProcessError(encoder_code, encoder_args)
+                if camera_code is not None and encoder_code is not None:
+                    break
+                if camera_code is not None:
+                    if drain_deadline is None:
+                        drain_deadline = now + ENCODER_DRAIN_GRACE
+                    elif now >= drain_deadline:
+                        raise ValueError("FFmpeg did not finish writing the take after the camera closed")
+                elif stop_deadline is None and (interrupts or now >= camera_deadline):
+                    stop_reason = stop_reason or "capture_timeout"
+                    _signal_child(reader, signal.SIGINT)
+                    stop_deadline = now + CAMERA_STOP_GRACE
+                elif stop_deadline is not None and now >= stop_deadline and not forced:
+                    _signal_child(reader, signal.SIGKILL)
+                    forced = True
+                time.sleep(0.05)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    if interrupts > 1:
+        raise KeyboardInterrupt
+    accepted_camera_codes = {0}
+    if stop_deadline is not None:
+        accepted_camera_codes.update({255, -signal.SIGINT})
+    if forced:
+        accepted_camera_codes.add(-signal.SIGKILL)
+    if camera_code not in accepted_camera_codes:
+        raise subprocess.CalledProcessError(camera_code, reader_args)
+    return "user_interrupt" if interrupts else stop_reason
 
 
 def record(out: Path, camera: int, seconds: float, note: str, *,
@@ -52,17 +109,23 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     partial = out / "capture.partial.mp4"
     started = datetime.now(timezone.utc)
-    stopped_early = _run_capture([
-        "ffmpeg", "-hide_banner", "-loglevel", "warning", "-nostdin", "-n",
+    ffmpeg = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-nostdin", "-n"]
+    stop_reason = _run_capture([
+        *ffmpeg,
         "-f", "avfoundation", "-framerate", str(CAMERA_FPS), "-video_size", "1280x720",
-        "-i", f"{camera}:none", "-t", str(seconds), "-an", "-c:v", "libx264",
+        "-i", f"{camera}:none", "-t", str(seconds), "-an", "-c:v", "copy",
+        "-flush_packets", "1", "-f", "nut", "pipe:1",
+    ], [
+        *ffmpeg,
+        "-probesize", "32", "-analyzeduration", "1", "-fflags", "+discardcorrupt",
+        "-f", "nut", "-i", "pipe:0", "-an", "-c:v", "libx264",
         "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-enc_time_base", f"1:{ENCODER_TICKS_PER_SECOND}",
         "-abort_on", "empty_output", str(partial.resolve()),
-    ])
+    ], seconds)
 
     finished = datetime.now(timezone.utc)
     probe_args = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
-    if stopped_early:
+    if stop_reason is not None:
         probe_args.append("-count_frames")
     result = subprocess.run([
         *probe_args, "-show_entries", "stream=width,height,nb_frames,nb_read_frames,duration",
@@ -74,8 +137,10 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
     if not streams or int(streams[0].get("nb_frames", 0)) < 1:
         raise ValueError("the captured MP4 has no video frames")
     stream = streams[0]
-    if stopped_early and int(stream.get("nb_read_frames", 0)) != int(stream["nb_frames"]):
+    if stop_reason is not None and int(stream.get("nb_read_frames", 0)) != int(stream["nb_frames"]):
         raise ValueError("the stopped take could not be decoded in full")
+    duration = float(stream["duration"])
+    partial_take = seconds - duration > FRAME_DURATION_TOLERANCE
     video = out / "raw.mp4"
     metadata = {
         "video": video.name,
@@ -83,8 +148,10 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
         "finished_at": finished.isoformat(),
         "camera_index": camera,
         "requested_seconds": seconds,
-        "stopped_early": stopped_early,
-        "duration_seconds": float(stream["duration"]),
+        "stopped_early": stop_reason == "user_interrupt",
+        "stop_reason": stop_reason or ("camera_ended" if partial_take else "duration_reached"),
+        "partial": partial_take,
+        "duration_seconds": duration,
         "frame_count": int(stream["nb_frames"]),
         "width": int(stream["width"]),
         "height": int(stream["height"]),
@@ -124,8 +191,7 @@ def main() -> None:
             print(f"Saved {video}", flush=True)
             receipt = json.loads((destination / "capture.json").read_text(encoding="utf-8"))
             remaining = seconds - receipt["duration_seconds"]
-            # FFprobe reports duration to microseconds. Allow for rounding at one frame.
-            if receipt["stopped_early"] or remaining <= 1 / CAMERA_FPS + 1 / ENCODER_TICKS_PER_SECOND:
+            if receipt["stopped_early"] or not receipt["partial"]:
                 return
             print(f"Camera supplied {receipt['duration_seconds']:.3f} of {seconds:g} requested seconds.",
                   flush=True)
