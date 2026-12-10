@@ -1,4 +1,5 @@
 """Record an unannotated, video-only practice take from a macOS webcam."""
+from __future__ import annotations
 
 import argparse
 import json
@@ -6,8 +7,12 @@ import math
 import shutil
 import signal
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+CAMERA_FPS = 30
 
 
 def _run_capture(args: list[str]) -> bool:
@@ -37,7 +42,8 @@ def _run_capture(args: list[str]) -> bool:
     return stopped_early
 
 
-def record(out: Path, camera: int, seconds: float, note: str) -> Path:
+def record(out: Path, camera: int, seconds: float, note: str, *,
+           continued_from: str | None = None) -> Path:
     for tool in ("ffmpeg", "ffprobe"):
         if shutil.which(tool) is None:
             raise ValueError(f"{tool} is required on PATH")
@@ -47,12 +53,13 @@ def record(out: Path, camera: int, seconds: float, note: str) -> Path:
     started = datetime.now(timezone.utc)
     stopped_early = _run_capture([
         "ffmpeg", "-hide_banner", "-loglevel", "warning", "-nostdin", "-n",
-        "-f", "avfoundation", "-framerate", "30", "-video_size", "1280x720",
+        "-f", "avfoundation", "-framerate", str(CAMERA_FPS), "-video_size", "1280x720",
         "-i", f"{camera}:none", "-t", str(seconds), "-an", "-c:v", "libx264",
         "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-enc_time_base", "1:1000000",
         "-abort_on", "empty_output", str(partial.resolve()),
     ])
 
+    finished = datetime.now(timezone.utc)
     probe_args = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
     if stopped_early:
         probe_args.append("-count_frames")
@@ -72,6 +79,7 @@ def record(out: Path, camera: int, seconds: float, note: str) -> Path:
     metadata = {
         "video": video.name,
         "started_at": started.isoformat(),
+        "finished_at": finished.isoformat(),
         "camera_index": camera,
         "requested_seconds": seconds,
         "stopped_early": stopped_early,
@@ -81,6 +89,8 @@ def record(out: Path, camera: int, seconds: float, note: str) -> Path:
         "height": int(stream["height"]),
         "note": note,
     }
+    if continued_from is not None:
+        metadata["continued_from"] = continued_from
     pending = out / "capture.partial.json"
     pending.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     partial.rename(video)
@@ -94,20 +104,42 @@ def main() -> None:
     parser.add_argument("--seconds", type=float, default=30, help="recording duration (default 30)")
     parser.add_argument("--camera", type=int, default=0, help="AVFoundation video device index")
     parser.add_argument("--note", default="", help="optional practice note")
+    parser.add_argument("--reconnect-after", type=float, metavar="SECONDS",
+                        help="if the camera ends a take early, wait this long and reopen it once")
     args = parser.parse_args()
     if not math.isfinite(args.seconds) or args.seconds <= 0:
         parser.error("--seconds must be finite and positive")
     if args.camera < 0:
         parser.error("--camera must be a nonnegative device index")
-    try:
-        video = record(args.out, args.camera, args.seconds, args.note)
-    except KeyboardInterrupt:
-        parser.exit(130, f"Capture interrupted. Check {args.out} for partial output.\n")
-    except FileExistsError:
-        parser.exit(1, f"Choose a new directory for this take: {args.out}\n")
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
-        parser.exit(1, f"Capture failed for {args.out}: {exc}\n")
-    print(f"Saved {video}")
+    if args.reconnect_after is not None and not (math.isfinite(args.reconnect_after)
+                                                 and args.reconnect_after >= 0):
+        parser.error("--reconnect-after must be finite and nonnegative")
+    destination = args.out
+    seconds = args.seconds
+    for attempt in range(2):
+        try:
+            video = record(destination, args.camera, seconds, args.note,
+                           continued_from="../raw.mp4" if attempt else None)
+            print(f"Saved {video}", flush=True)
+            receipt = json.loads((destination / "capture.json").read_text(encoding="utf-8"))
+            remaining = seconds - receipt["duration_seconds"]
+            if receipt["stopped_early"] or remaining <= 1 / CAMERA_FPS:
+                return
+            print(f"Camera supplied {receipt['duration_seconds']:.3f} of {seconds:g} requested seconds.",
+                  flush=True)
+            if attempt or args.reconnect_after is None:
+                return
+            print(f"Reopening camera {args.camera} once after {args.reconnect_after:g}s. "
+                  "The next take has its own clock.", flush=True)
+            time.sleep(args.reconnect_after)
+            destination = args.out / "continuation"
+            seconds = remaining
+        except KeyboardInterrupt:
+            parser.exit(130, f"Capture interrupted. Check {destination} for saved or partial output.\n")
+        except FileExistsError:
+            parser.exit(1, f"Choose a new directory for this take: {destination}\n")
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+            parser.exit(1, f"Capture failed for {destination}: {exc}\n")
 
 
 if __name__ == "__main__":
