@@ -120,3 +120,215 @@ def test_cli_uses_one_based_confirmation(tmp_path, monkeypatch):
         '--out', str(tmp_path/'cli')])
     assert result.exit_code == 0, result.output
     assert '1 native frames for live catch 1' in result.output
+
+
+def lookup_inputs(tmp_path, monkeypatch):
+    video, ledger, data, event = inputs(tmp_path, monkeypatch)
+    data.update(t=.32, catches_total=1)
+    ledger.write_text(json.dumps(data))
+    return video, ledger, data, event
+
+
+def write_lookup(ledger, data, events):
+    data['catch_events']['confirmations'] = events
+    data['catches_total'] = len(events)
+    ledger.write_text(json.dumps(data))
+
+
+def test_after_frame_uses_estimated_order_preserves_indices_and_anchor(tmp_path, monkeypatch):
+    import copy
+
+    video, ledger, data, event = lookup_inputs(tmp_path, monkeypatch)
+    # First-issued report describes a later estimated reception. It is not first
+    # in source time; original ledger indices remain visible in the lookup.
+    later = copy.deepcopy(event)
+    later.update(estimated_event_t=.17, frame_idx=3, state_t=.17, source_pts_s=2.17)
+    write_lookup(ledger, data, [later, event])
+    report = export_live_catch_review(video, ledger, tmp_path/'ordered', after_frame=1,
+                                      before=.001, after=.001)
+    lookup = report['after_frame_lookup']
+    assert lookup['status'] == 'selected'
+    assert lookup['selected_confirmation_index'] == report['catch_index'] == 2
+    assert lookup['eligible_confirmation_indices'] == [1, 2]
+    assert lookup['anchor'] == dict(frame_idx=1, t=pytest.approx(.04), source_pts_s=2.04)
+    assert [r['frame_idx'] for r in report['frames']] == [1, 2, 4]
+    assert report['frames'][0]['is_anchor_frame']
+    page = (tmp_path/'ordered/index.html').read_text()
+    assert 'PICKUP ANCHOR' in page and '#frame-1' in page
+    assert 'held transfers' in page and 'airborne receptions' in page
+    assert lookup['partial_source'] is False
+
+
+def test_lookup_excludes_late_old_estimates_finalize_and_future_predictions(tmp_path, monkeypatch):
+    import copy
+
+    video, ledger, data, event = lookup_inputs(tmp_path, monkeypatch)
+    events = []
+    for estimate in (.01, .04, .09, .5):
+        row = copy.deepcopy(event)
+        row['estimated_event_t'] = estimate
+        events.append(row)
+    final = copy.deepcopy(event)
+    final.update(phase='finalize', frame_idx=5, state_t=.32, source_pts_s=2.32,
+                 estimated_event_t=.05)
+    events.append(final)
+    write_lookup(ledger, data, events)
+    report = export_live_catch_review(video, ledger, tmp_path/'excluded', after_frame=1)
+    lookup = report['after_frame_lookup']
+    assert report['catch_index'] == 3
+    assert lookup['delayed_pre_anchor_feed_indices'] == [1, 2]
+    assert lookup['beyond_processed_horizon_feed_indices'] == [4]
+    assert lookup['eligible_confirmation_indices'] == [3]
+
+
+@pytest.mark.parametrize('tied', [False, True])
+def test_lookup_absence_and_ties_export_neutral_anchor_gallery(tmp_path, monkeypatch, tied):
+    import copy
+
+    video, ledger, data, event = lookup_inputs(tmp_path, monkeypatch)
+    data['t'] = .21
+    write_lookup(ledger, data, [event, copy.deepcopy(event)] if tied else [])
+    report = export_live_catch_review(video, ledger, tmp_path/'status', after_frame=1)
+    lookup = report['after_frame_lookup']
+    assert lookup['status'] == ('tied_earliest_estimate' if tied else 'no_eligible_confirmation')
+    assert lookup['tied_confirmation_indices'] == ([1, 2] if tied else [])
+    assert lookup['selected_confirmation_index'] is report['catch_index'] is None
+    assert lookup['partial_source']
+    assert lookup['processed_source_end_t'] == pytest.approx(.21)
+    assert [r['frame_idx'] for r in report['frames']] == [1]
+    page = (tmp_path/'status/index.html').read_text()
+    assert 'Replay stopped at' in page
+    assert ('--catch-index' in page) == tied
+    assert 'id="frame-1"' in page and 'href="#frame-1"' in page
+
+
+def test_lookup_does_not_skip_earliest_without_fit(tmp_path, monkeypatch):
+    import copy
+
+    video, ledger, data, event = lookup_inputs(tmp_path, monkeypatch)
+    later = copy.deepcopy(event)
+    later['estimated_event_t'] = .17
+    event['fit'] = None
+    write_lookup(ledger, data, [event, later])
+    with pytest.raises(ValueError, match='confirmation 1 fitted arc.*cannot skip'):
+        export_live_catch_review(video, ledger, tmp_path/'missing', after_frame=1)
+    assert not (tmp_path/'missing').exists()
+    # An unrelated missing fit cannot prevent ordering by valid native clocks.
+    event['estimated_event_t'] = .01
+    write_lookup(ledger, data, [event, later])
+    report = export_live_catch_review(video, ledger, tmp_path/'missing-old', after_frame=1)
+    assert report['catch_index'] == 2
+
+
+def test_lookup_same_frame_clock_tolerance_is_not_later_issue(tmp_path, monkeypatch):
+    video, ledger, data, event = lookup_inputs(tmp_path, monkeypatch)
+    event.update(frame_idx=4, state_t=.210001, source_pts_s=2.21,
+                 estimated_event_t=.25)
+    write_lookup(ledger, data, [event])
+    report = export_live_catch_review(video, ledger, tmp_path/'same-frame', after_frame=4)
+    assert report['after_frame_lookup']['status'] == 'no_eligible_confirmation'
+
+
+@pytest.mark.parametrize('mutation', ['clock', 'index', 'estimate', 'horizon', 'count', 'source'])
+def test_lookup_validates_entire_ledger_before_output(tmp_path, monkeypatch, mutation):
+    import copy
+
+    video, ledger, data, event = lookup_inputs(tmp_path, monkeypatch)
+    second = copy.deepcopy(event)
+    events = [event, second]
+    if mutation == 'clock':
+        second['source_pts_s'] += .01
+    elif mutation == 'index':
+        second['frame_idx'] = 999
+    elif mutation == 'estimate':
+        second['estimated_event_t'] = float('nan')
+    elif mutation == 'horizon':
+        data['t'] = .3
+    elif mutation == 'source':
+        data['catch_events']['source_sha256'] = '0' * 64
+    write_lookup(ledger, data, events)
+    if mutation == 'count':
+        data['catches_total'] = 1
+        ledger.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        export_live_catch_review(video, ledger, tmp_path/'bad-lookup', after_frame=1)
+    assert not (tmp_path/'bad-lookup').exists()
+
+
+def test_lookup_cli_exclusivity_and_anchor_cap(tmp_path, monkeypatch):
+    video, ledger, _, _ = lookup_inputs(tmp_path, monkeypatch)
+    command = ['live-catch-review', str(video), str(ledger), '--out', str(tmp_path/'cli')]
+    for selectors in ([], ['--catch-index', '1', '--after-frame', '1']):
+        result = CliRunner().invoke(app, command + selectors)
+        assert result.exit_code != 0
+        assert 'choose exactly one' in result.output
+    result = CliRunner().invoke(app, command + ['--after-frame', '1'])
+    assert result.exit_code == 0, result.output
+    assert 'First eligible contact estimate after frame 1' in result.output
+    assert 'live catch 1' in result.output
+    with pytest.raises(ValueError, match='max_frames'):
+        export_live_catch_review(video, ledger, tmp_path/'anchor-cap', after_frame=1,
+                                 before=.001, after=.001, max_frames=2)
+    assert not (tmp_path/'anchor-cap').exists()
+
+
+def test_lookup_includes_intervening_source_context_or_reports_exact_gap(tmp_path, monkeypatch):
+    video, ledger, data, event = lookup_inputs(tmp_path, monkeypatch)
+    event['estimated_event_t'] = .21
+    write_lookup(ledger, data, [event])
+    report = export_live_catch_review(video, ledger, tmp_path/'context', after_frame=0,
+                                      before=.001, after=.001, max_frames=5)
+    assert [r['frame_idx'] for r in report['frames']] == [0, 1, 2, 3, 4]
+    context = report['after_frame_lookup']['source_context']
+    assert context['status'] == 'continuous'
+    assert context['missing_frame_ranges'] == []
+    assert report['frames'][2]['is_source_context_frame']
+    assert 'SOURCE CONTEXT' in (tmp_path/'context/index.html').read_text()
+    bounded = export_live_catch_review(video, ledger, tmp_path/'bounded', after_frame=0,
+                                       before=.001, after=.001, max_frames=2)
+    assert [r['frame_idx'] for r in bounded['frames']] == [0, 4]
+    context = bounded['after_frame_lookup']['source_context']
+    assert context == dict(status='gap_requires_source_review', inclusive_range=[0, 4],
+                          missing_frame_ranges=[[1, 3]], required_max_frames=5)
+    page = (tmp_path/'bounded/index.html').read_text()
+    assert 'frames 1–3 inclusive' in page
+    assert '--max-frames 5' in page and 'real catch may occur' in page
+    # Explicit-index selection retains its original narrow window.
+    indexed = export_live_catch_review(video, ledger, tmp_path/'indexed-narrow', catch_index=1,
+                                       before=.001, after=.001, max_frames=1)
+    assert [r['frame_idx'] for r in indexed['frames']] == [4]
+
+
+@pytest.mark.parametrize('partial', [False, True])
+def test_lookup_estimates_strictly_bounded_by_native_processed_frame(tmp_path, monkeypatch, partial):
+    video, ledger, data, event = lookup_inputs(tmp_path, monkeypatch)
+    horizon = 2.21 - 2 if partial else 2.32 - 2
+    data['t'] = horizon + .000001
+    event['estimated_event_t'] = horizon + 5e-10
+    write_lookup(ledger, data, [event])
+    report = export_live_catch_review(video, ledger, tmp_path/'native-end', after_frame=1)
+    lookup = report['after_frame_lookup']
+    assert lookup['status'] == 'no_eligible_confirmation'
+    assert lookup['beyond_processed_horizon_feed_indices'] == [1]
+    assert lookup['processed_source_end_t'] == horizon
+    assert lookup['processed_source_end_frame'] == (4 if partial else 5)
+    assert lookup['partial_source'] is partial
+    assert lookup['ledger_close_out_t'] == data['t']
+
+
+@pytest.mark.parametrize('tied', [None, False, True])
+def test_lookup_binds_initial_native_clock_to_export_and_cleans_up(tmp_path, monkeypatch, tied):
+    import copy
+
+    from juggletrack.data import review
+
+    video, ledger, data, event = lookup_inputs(tmp_path, monkeypatch)
+    events = [event] if tied is None else [event, copy.deepcopy(event)] if tied else []
+    write_lookup(ledger, data, events)
+    # Keep selected issue position intact; corrupt an unselected native position.
+    # Selection and anchor provenance still must be bound to the exported source.
+    monkeypatch.setattr(review, '_source_frame_pts', lambda _: [2, 2.041, 2.09, 2.17, 2.21, 2.32])
+    out = tmp_path/'clock-change'
+    with pytest.raises(ValueError, match='native clock changed'):
+        export_live_catch_review(video, ledger, out, after_frame=1)
+    assert not out.exists()

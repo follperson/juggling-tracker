@@ -16,6 +16,27 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Finding the first catch after a pickup
+
+On a familiar phone recording, a source reviewer marked frame 198 as the
+last frame where the juggler held the balls before throwing again. The
+first resumed ball reached the receiving hand between frames 211 and 215.
+The hand and ball overlapped there, and the floor pickup itself was off
+camera. The reviewer marked the interval before inspecting the catch ledger.
+
+The earliest estimated contact in the ledger after frame 198 was 8.791 s,
+at least 0.778 s after that reception. The live counter showed it on frame
+278. The default index-based review contained 20 source frames and none of
+the five frames in the reception bracket. After looking through the nine
+confirmations and manually widening the window, a reviewer could recover all
+five. Starting the new review at frame 198 shows all five directly. It
+includes frames 198–245 and the issue frame, for 49 original frames.
+
+This makes the missed catch visible for review on this take. The automatic
+count stays the same. On a generated variable-rate recording with delayed
+updates, the lookup also selected the correct contact when the counter had
+reported a later contact first. [Review from a pickup frame](live-catch-review.md#find-the-first-reported-catch-after-a-pickup)
+
 ## Reviewing a warning during a deliberate collection
 
 On one familiar recording, a juggler deliberately collected all three balls.
