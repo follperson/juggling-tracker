@@ -286,13 +286,14 @@ def test_near_complete_take_does_not_reopen_camera(tmp_path, fake_capture):
     env, _ = fake_capture
     env["CAPTURE_CALL_LOG"] = "1"
     env["CAPTURE_MODE"] = "reconnect"
-    env["CAPTURE_SOURCE_DURATION"] = "0.98"
+    env["CAPTURE_SOURCE_DURATION"] = "1.0"
     out = tmp_path / "nearly-complete"
-    result = _run("--out", out, "--seconds", "1", "--camera", "2",
+    result = _run("--out", out, "--seconds", "1.0333333333333334", "--camera", "2",
                   "--reconnect-after", "0", env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     receipt = json.loads((out / "capture.json").read_text())
-    assert 1 - receipt["duration_seconds"] <= 1 / 30
+    assert receipt["requested_seconds"] == 1.0333333333333334
+    assert receipt["requested_seconds"] - receipt["duration_seconds"] == pytest.approx(1 / 30, abs=1e-6)
     assert len(Path(env["CAPTURE_CALL"]).read_text().splitlines()) == 1
     assert not (out / "continuation").exists()
 

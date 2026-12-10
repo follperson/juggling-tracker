@@ -13,6 +13,7 @@ from pathlib import Path
 
 
 CAMERA_FPS = 30
+ENCODER_TICKS_PER_SECOND = 1_000_000
 
 
 def _run_capture(args: list[str]) -> bool:
@@ -55,7 +56,7 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
         "ffmpeg", "-hide_banner", "-loglevel", "warning", "-nostdin", "-n",
         "-f", "avfoundation", "-framerate", str(CAMERA_FPS), "-video_size", "1280x720",
         "-i", f"{camera}:none", "-t", str(seconds), "-an", "-c:v", "libx264",
-        "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-enc_time_base", "1:1000000",
+        "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-enc_time_base", f"1:{ENCODER_TICKS_PER_SECOND}",
         "-abort_on", "empty_output", str(partial.resolve()),
     ])
 
@@ -123,7 +124,8 @@ def main() -> None:
             print(f"Saved {video}", flush=True)
             receipt = json.loads((destination / "capture.json").read_text(encoding="utf-8"))
             remaining = seconds - receipt["duration_seconds"]
-            if receipt["stopped_early"] or remaining <= 1 / CAMERA_FPS:
+            # FFprobe reports duration to microseconds. Allow for rounding at one frame.
+            if receipt["stopped_early"] or remaining <= 1 / CAMERA_FPS + 1 / ENCODER_TICKS_PER_SECOND:
                 return
             print(f"Camera supplied {receipt['duration_seconds']:.3f} of {seconds:g} requested seconds.",
                   flush=True)
