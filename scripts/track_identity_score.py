@@ -74,6 +74,12 @@ for path in sorted(args.root.glob("*/detections.jsonl")):
     print(clip, {m: (r["gt_id_changes"], r["track_ball_switches"],
                      round(r["idf1"], 3) if r["idf1"] is not None else None)
                  for m, r in clip_report["arms"].items()}, flush=True)
+    for method, score in clip_report["arms"].items():
+        if score["identity_ambiguous_matches"]:
+            low, high = score["idf1_bounds"]
+            print(f"  {method}: {score['identity_ambiguous_matches']} spatially ambiguous matches "
+                  f"on {len(score['ambiguous_frames'])} frames; IDF1 bounds {low:.3f}–{high:.3f}.",
+                  flush=True)
 if not report["clips"]:
     parser.error("no aligned labelled clip selected")
 args.out.write_text(json.dumps(report, indent=1) + "\n")

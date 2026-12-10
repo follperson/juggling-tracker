@@ -47,25 +47,44 @@ uv run pytest -q tests/test_track_identity.py
 The scorer independently matches exported observations to the Meschke per-ball
 labels, one-to-one per frame within ten source pixels. Matching scales image
 axes separately. The association never sees labels. Both arms retain every
-prediction, so visible-center coverage and the false-positive denominator are
-identical by construction; losing identities cannot make errors disappear by
-withholding points. The report also records:
+prediction, so both arms have the same visible-center and prediction
+denominators. Matching first maximizes the number of pairs within the radius,
+then minimizes their total pixel distance.
 
-- `gt_id_changes`: a labelled ball changes predicted ID between matched samples
-  no more than the declared dead gap apart.
+Sometimes two balls have equally good assignments, including when their
+labelled centers coincide. Each such match still counts toward localization
+coverage. A pair supplies identity evidence only if removing it would reduce
+the number of matches or increase the minimum total distance. Use
+`ambiguous_frames` to find the frame numbers and the number of unresolved
+matches there. `identity_resolved_matches` and `identity_ambiguous_matches`
+sum to `matched_targets`. When one prediction could match either of two
+labels, it counts as one ambiguous match.
+
+The report also records the following measures.
+
+- `gt_id_changes`: a labelled ball changes predicted ID between resolved samples
+  no more than the declared dead gap apart. `gt_id_comparisons` counts eligible
+  comparisons. If the same ball has a different ID on either side of an
+  ambiguous frame, those two resolved observations can still establish a switch.
 - `track_ball_switches`: one predicted ID changes which labelled ball it follows
-  within that same gap. A pure fragmentation can increase the first measure
-  while leaving this one at zero.
-- `matched_segments`: contiguous visible labelled frames with the same matched
-  predicted ID. A miss, a changed ID or an unlabelled interval starts another
-  segment. `segments_per_ball` exposes the individual denominators.
+  within that same gap. `track_ball_comparisons` gives its denominator. A pure
+  fragmentation can increase the first measure while leaving this one at zero.
+- `matched_segments`: contiguous frames with the same resolved predicted ID.
+  A miss, a changed ID, an ambiguous assignment or an unlabelled interval
+  breaks the segment. A break in the scored evidence can occur even when
+  the underlying tracker follows the ball continuously. `segments_per_ball`
+  gives the count for each ball.
 - `reacquisitions_after_dead_gap`: matched label reappearances beyond the gap;
   these are excluded from the local switch counts, explicitly reported instead.
 - `idf1`: matched identity samples under a global one-to-one mapping between
   exported IDs and labelled balls, divided by the mean of all visible label and
-  output prediction counts. It penalizes fragmentation and unmatched predictions,
-  including IDs deliberately retired after long gaps. Interpret it with coverage
-  and reacquisitions, rather than as a universal identity-accuracy percentage.
+  output prediction counts. When spatial ambiguity affects a recording, the
+  scalar `id_true_positive` and `idf1` fields are null. The report gives
+  `id_true_positive_bounds` and `idf1_bounds`. The lower numerator counts
+  only resolved pairs under their best global ID mapping. The upper numerator
+  allows one more correct identity for each ambiguous match. These conservative
+  limits can be wider than the attainable scores. Both use the full denominator.
+  With zero targets and zero predictions, IDF1 and its bounds are undefined.
 
 The scorer uses frames on the source clock, rejects predictions outside the
 video, and records hashes. A CSV/video difference of at most two frames trims

@@ -16,6 +16,30 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Scoring identity when two balls share a labelled center
+
+On a three-frame control, reordering two observations at the middle frame
+changed the old score from zero identity switches to four. The tracker and
+all six ball positions were identical in both runs. The revised scorer
+counts all six localized matches, marks two as ambiguous and reports zero
+observed switches in either order. If the two track IDs really do exchange
+balls between the clear frames, it counts both switches.
+
+On 21 previously studied Meschke recordings, five contained spatial ties.
+Each tracking method had 739 ambiguous matches on the same 443 frames.
+All 185,609 localized matches remained in the count. The other 16 recordings
+kept their earlier identity scores. In the first 450 frames of each recording,
+reordering observations, labels or track IDs left the revised aggregate scores
+unchanged in all 126 checks. Every ambiguous frame in those shorter passages
+had duplicate labelled coordinates. Those centers alone cannot establish
+which ball a track followed at the tie. Performer overlap is unknown.
+
+For a recording with ambiguous matches, the report gives source frame
+numbers, the count of resolved comparisons and conservative IDF1 bounds.
+The change measures the evidence available to score the tracker.
+
+[Track identity score definitions](offline-track-ids.md#independent-identity-diagnostic)
+
 ## Following a ball through hand contact
 
 On a familiar recording, two tracks fell within six pixels of the reviewed
