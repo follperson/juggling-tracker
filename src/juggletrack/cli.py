@@ -1050,7 +1050,10 @@ def live_catch_review(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     ledger: Path = typer.Argument(..., exists=True, dir_okay=False,
                                   help="live_session.json saved with live --catch-events"),
-    catch_index: int = typer.Option(..., min=1, help="One-based catch confirmation index"),
+    catch_index: int | None = typer.Option(None, min=1, help="One-based catch confirmation index"),
+    after_frame: int | None = typer.Option(
+        None, min=0, help="Find the first estimated contact after this native source frame",
+    ),
     around: str = typer.Option("contact", help="Window around contact or actual issue source frame"),
     before: float = typer.Option(.3, min=0),
     after: float = typer.Option(.5, min=0),
@@ -1062,12 +1065,26 @@ def live_catch_review(
 
     try:
         result = export_live_catch_review(video, ledger, out, catch_index=catch_index,
+                                          after_frame=after_frame,
                                           around=around, before=before, after=after,
                                           max_frames=max_frames)
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
-    typer.echo(f"{len(result['frames'])} native frames for live catch {catch_index} -> "
-               f"{out / 'index.html'}")
+    lookup = result.get("after_frame_lookup")
+    if lookup:
+        if lookup["status"] == "tied_earliest_estimate":
+            indices = ", ".join(str(i) for i in lookup["tied_confirmation_indices"])
+            typer.echo(f"Confirmations {indices} share the earliest contact estimate after frame "
+                       f"{after_frame}. Inspect each with --catch-index.")
+        elif lookup["status"] == "no_eligible_confirmation":
+            typer.echo(f"No qualifying live confirmation after frame {after_frame}. "
+                       f"Replay processed through {lookup['processed_source_end_t']:.6f} s.")
+        else:
+            typer.echo(f"First eligible contact estimate after frame {after_frame} "
+                       f"was {lookup['earliest_estimated_event_t']:.6f} s.")
+    subject = (f"live catch {result['catch_index']}" if result['catch_index'] is not None
+               else f"source frame {after_frame}")
+    typer.echo(f"{len(result['frames'])} native frames for {subject} -> {out / 'index.html'}")
 
 
 @app.command()

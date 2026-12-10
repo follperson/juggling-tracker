@@ -36,6 +36,32 @@ new directory. `--max-frames` defaults to 120, includes the issue frame, and rej
 larger windows without subsampling. Export failures clean only the newly created
 review directory.
 
+## Find the first reported catch after a pickup
+
+Review the original video and note the last frame where the balls are still
+held. Use that zero-based source frame to look up the next recorded catch.
+For example, if the reviewed frame is 198, run
+
+```sh
+juggletrack live-catch-review VIDEO DIR/live_session.json \
+  --after-frame 198 --out /path/to/new-private-review
+```
+
+The lookup uses the complete source-bound ledger. A confirmation qualifies
+when its estimated contact and its live counter update both come after the
+selected frame, and the estimate is within the processed recording. The
+report selects the earliest qualifying **estimated contact** even if another
+catch reached the counter first. Close-out confirmations are excluded.
+A delayed update for an earlier flight is listed separately.
+
+Use the original frames between the pickup and the selected contact to check
+whether the juggler made an earlier catch that the counter missed. When that
+stretch exceeds the frame cap, the page identifies the missing frame range.
+Equal earliest estimates retain their original confirmation indices for
+individual review with `--catch-index`. A search with no qualifying
+confirmation shows the replay horizon and the source frame you selected.
+Only the processed portion of a partial replay can support that lookup.
+
 A failed reception can also be linked to its actual issued confirmation with a
 separate source-review outcome:
 
