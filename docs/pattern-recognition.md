@@ -186,13 +186,17 @@ two times you see in the recording. For example, to review the passage from
 juggletrack patterns practice-review/analysis.json --from-s 71 --to-s 82.5
 ```
 
-The command shows the verdict and usable-flight count for each intersecting
-run. It also lists any portion of the selection with no detected run. Such
-a gap can contain juggling that the tracker missed. Use `--details` for
-excluded arc IDs, `--timeline` for adjacent flight pairs, or `--ball-count`
-for the existing conditional estimates. Add `--out selected.json` to save the
-selection, run-level evidence and gaps. Fixed-window review remains available
-as a separate mode.
+The command shows the verdict and usable-flight count for each detected run
+in the selection. When any part of that run lacks a usable fitted flight,
+the summary gives the number of gaps and the start and end of the longest.
+Seek to those times in the recording to see what happened. A ball can be in
+flight during an interval the tracker missed.
+
+Use `--details` to see every gap and the excluded arc IDs, `--timeline` for
+adjacent flight pairs, or `--ball-count` for conditional estimates. Add
+`--out selected.json` to save the source times. Each run’s `flight_gaps`
+covers intervals outside all its usable fitted launch-to-landing times.
+The top-level `gaps` lists portions of the selection with no detected run.
 
 Each contributing flight must have both its observed samples and its fitted
 launch-to-landing interval inside the selected part of one run. Boundary

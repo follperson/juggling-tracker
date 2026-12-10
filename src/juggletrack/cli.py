@@ -358,6 +358,12 @@ def _read_analysis(analysis_json: Path) -> SessionResult:
     return SessionResult.model_validate(document)
 
 
+def _format_flight_gap(start_t: float, end_t: float) -> str:
+    if round(start_t, 2) == round(end_t, 2):
+        return f"{start_t:.3f}–{end_t:.3f}s (<0.01s)"
+    return f"{start_t:.2f}–{end_t:.2f}s"
+
+
 @app.command()
 def patterns(
     analysis_json: Path = typer.Argument(..., exists=True, dir_okay=False),
@@ -407,9 +413,18 @@ def patterns(
                            f"unusable: {run.unusable_arc_ids}; unlocated: {run.unlocated_arc_ids}.")
     if not evidence and selection is None:
         typer.echo("No run was detected.")
-    for r in evidence:
+    for index, r in enumerate(evidence):
         typer.echo(f"Run {r.run_number} ({max(0.0, r.start_t):.2f}–{r.end_t:.2f}s)  "
                    f"{r.family}  |  {r.usable_flights}/{r.run_arcs} usable flights. {r.reason}")
+        if selection is not None and (gaps := selection.runs[index].flight_gaps):
+            longest = max(gaps, key=lambda gap: gap.end_t - gap.start_t)
+            unit = "interval" if len(gaps) == 1 else "intervals"
+            typer.echo(f"  {len(gaps)} {unit} without a usable fitted flight. "
+                       f"Longest {_format_flight_gap(longest.start_t, longest.end_t)}.")
+            typer.echo("  Check the source video for activity during the gap.")
+            if details:
+                for gap in gaps:
+                    typer.echo(f"    Flight gap {_format_flight_gap(gap.start_t, gap.end_t)}")
         if ball_count:
             count = r.ball_count
             ratio = "unknown" if count.flight_to_beat is None else f"{count.flight_to_beat:.3f}"

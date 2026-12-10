@@ -1,11 +1,12 @@
 """Recognize regular alternating throw geometry in a front-facing recorded run."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from math import ceil, floor, isfinite
 from typing import Literal
 
 import numpy as np
-from pydantic import BaseModel, Field, SerializeAsAny
+from pydantic import BaseModel, Field, SerializeAsAny, computed_field
 
 from juggletrack.events.catches import hand_line_crossings
 from juggletrack.types import Arc, Run, SessionResult, run_hand_line
@@ -152,6 +153,12 @@ class PatternRangeRun(BaseModel):
     unlocated_arc_ids: list[int]
     evidence: SerializeAsAny[RunPattern]
 
+    @computed_field
+    @property
+    def flight_gaps(self) -> list[PatternRangeGap]:
+        spans = ((f.launch_t, f.landing_t) for f in self.evidence.flights)
+        return _complement_gaps(self.start_t, self.end_t, spans)
+
 
 class PatternRangeReview(BaseModel):
     start_t: float
@@ -170,7 +177,10 @@ class PatternRangeReview(BaseModel):
         "This reviews previously fitted arcs and the detected run's hand line; it does not rerun "
         "detection, fit arcs to a clipped recording, or establish a counterfactual independent "
         "of surrounding footage. Even a full-run selection can exclude observation spans beyond "
-        "the run edges that whole-run recognition accepts. No pattern is extrapolated through gaps."
+        "the run edges that whole-run recognition accepts. No pattern is extrapolated through gaps. "
+        "Per-run flight gaps are portions of the selected run extent outside the union of usable "
+        "fitted launch-to-landing intervals. Missing fitted coverage does not establish idle time, "
+        "an actual interruption, a pattern change, or continuous correctness."
     )
 
 
@@ -224,17 +234,27 @@ def recognize_pattern_range(session: SessionResult, *, from_s: float, to_s: floa
             observed_boundary_arc_ids=observed_boundary,
             unusable_arc_ids=unusable, unlocated_arc_ids=unlocated, evidence=evidence))
         extents.append((left, right))
-    gaps = []
-    cursor = from_s
-    for left, right in sorted(extents):
-        if left > cursor:
-            gaps.append(PatternRangeGap(start_t=cursor, end_t=left))
-        cursor = max(cursor, right)
-    if cursor < to_s:
-        gaps.append(PatternRangeGap(start_t=cursor, end_t=to_s))
+    gaps = _complement_gaps(from_s, to_s, extents)
     status = ("no-runs" if not reports else "evidence" if any(
         r.evidence.family != "undetermined" for r in reports) else "insufficient-evidence")
     return PatternRangeReview(start_t=from_s, end_t=to_s, status=status, runs=reports, gaps=gaps)
+
+
+def _complement_gaps(start: float, end: float,
+                     intervals: Iterable[tuple[float, float]]) -> list[PatternRangeGap]:
+    """Return positive-duration portions of [start, end] outside interval coverage."""
+    gaps = []
+    cursor = start
+    for left, right in sorted(intervals):
+        left, right = max(start, left), min(end, right)
+        if right <= left:
+            continue
+        if left > cursor:
+            gaps.append(PatternRangeGap(start_t=cursor, end_t=left))
+        cursor = max(cursor, right)
+    if cursor < end:
+        gaps.append(PatternRangeGap(start_t=cursor, end_t=end))
+    return gaps
 
 
 def _decorate(result: RunPattern, run: Run, timeline: bool, ball_count: bool, *,
