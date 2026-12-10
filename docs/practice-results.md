@@ -16,6 +16,20 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## When a two-second timing error keeps the same catch count
+
+On the familiar 1,280-pixel cascade replay, the scorer matched 109 of 177
+complete flights. Moving every catch two seconds later still produced 109
+matches. Comparing the same catch before and after the shift showed that
+108 went to different reference flights and one lost its match. A previously
+ignored catch gained a match. Zero retained their original flight.
+
+At 640 pixels, all 177 complete flights matched before the shift. Afterward,
+144 original catches matched other flights, 33 lost their matches and one
+previously ignored catch gained a match. Both comparisons use the same
+recording and the crossing clock. The per-catch assignments are now available
+when checking for regressions. [Flight reference check](benchmarking.md#flight-reference-check)
+
 ## Saving a take when the camera stalls
 
 A camera can stop delivering frames while its connection stays open. In a

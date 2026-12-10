@@ -317,6 +317,18 @@ def score_catches(reference: FlightReference, catches: Sequence[CatchEvent]) -> 
     Among all one-to-one pairings the scorer takes one that matches the most
     catches, and of those the one with the smallest total time error.
     """
+    return score_catches_with_reference_indices(reference, catches)[0]
+
+
+def score_catches_with_reference_indices(
+    reference: FlightReference, catches: Sequence[CatchEvent],
+) -> tuple[CatchScore, list[int | None]]:
+    """Score catches and return the assigned reference flight for each match.
+
+    The parallel index list is populated only for verdicts that count as
+    ``matched``. In particular, ignored assignments and unmatched catches do
+    not acquire an inferred physical identity.
+    """
     flights = reference.flights
     start, end = reference.span
     scored = [i for i, c in enumerate(catches) if start <= c.t <= end]
@@ -327,6 +339,7 @@ def score_catches(reference: FlightReference, catches: Sequence[CatchEvent]) -> 
     for i in scored:
         verdicts[i] = "unmatched"
     caught: set[int] = set()
+    matched_flights: list[int | None] = [None] * len(catches)
     offsets: list[float] = []
     if scored and landed:
         catch_t, catch_x = (np.array([getattr(catches[i], k) for i in scored]) for k in "tx")
@@ -353,6 +366,7 @@ def score_catches(reference: FlightReference, catches: Sequence[CatchEvent]) -> 
             elif flights[k].counts:
                 verdicts[i] = "matched"
                 caught.add(k)
+                matched_flights[i] = k
                 offsets.append(catches[i].t - flights[k].landing_t)
             else:
                 verdicts[i] = "ignored"
@@ -361,7 +375,7 @@ def score_catches(reference: FlightReference, catches: Sequence[CatchEvent]) -> 
     matched, duplicates, unmatched = (
         verdicts.count(v) for v in ("matched", "duplicate", "unmatched")
     )
-    return CatchScore(
+    score = CatchScore(
         flights=len(counted), catches=len(catches),
         matched=matched, duplicates=duplicates, unmatched=unmatched,
         ignored=verdicts.count("ignored"),
@@ -369,6 +383,7 @@ def score_catches(reference: FlightReference, catches: Sequence[CatchEvent]) -> 
         offset_s=float(np.median(offsets)) if offsets else None,
         verdicts=verdicts, missed=[k for k in counted if k not in caught],
     )
+    return score, matched_flights
 
 
 class ArcScore(BaseModel):
