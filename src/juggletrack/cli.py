@@ -828,6 +828,8 @@ def drop_warning_eval(
     detections: Path = typer.Argument(..., exists=True, dir_okay=False, help="Detection stream used in replay"),
     review: Path = typer.Argument(..., exists=True, dir_okay=False, help="Source-bound reviewed trial JSON"),
     out: Path = typer.Option(..., help="New JSON report path"),
+    show_issues: bool = typer.Option(False, "--show-issues",
+        help="List native issue frames, marked-ball fit evidence and unreviewed frame ranges."),
 ) -> None:
     """Measure when a recorded drop signal first appeared in each reviewed trial."""
     import hashlib
@@ -877,18 +879,50 @@ def drop_warning_eval(
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     typer.echo(f"Scored {len(result['trials'])} reviewed trials. Report saved to {out}")
-    marked = [trial["provisional_source_evidence"] for trial in result["trials"]
-              if "provisional_source_evidence" in trial]
-    if marked:
-        scorable = [evidence for evidence in marked if evidence["status"] == "scorable"]
-        counts = {status: sum(evidence["status_counts"][status] for evidence in scorable)
-                  for status in ("compatible", "contradictory", "inconclusive")}
-        typer.echo(
-            f"Marked loss geometry: {len(scorable)} scorable trial(s), "
-            f"{len(marked)-len(scorable)} unscorable trial(s). "
-            f"Recorded starts in scorable trials: {counts['compatible']} compatible, "
-            f"{counts['contradictory']} contradictory, {counts['inconclusive']} inconclusive."
-        )
+    for kind, label in (("loss", "loss"), ("no_loss", "no-loss")):
+        marked = [t["provisional_source_evidence"] for t in result["trials"]
+                  if t["kind"] == kind and "provisional_source_evidence" in t]
+        if marked:
+            scorable = [e for e in marked if e["status"] == "scorable"]
+            counts = {status: sum(e["status_counts"][status] for e in scorable)
+                      for status in ("compatible", "contradictory", "inconclusive")}
+            typer.echo(
+                f"Marked {label} geometry: {len(scorable)} scorable trial(s), "
+                f"{len(marked)-len(scorable)} unscorable trial(s). "
+                f"Recorded starts in scorable trials: {counts['compatible']} compatible, "
+                f"{counts['contradictory']} contradictory, {counts['inconclusive']} inconclusive."
+            )
+    if show_issues:
+        _show_warning_issues(result)
+
+
+def _show_warning_issues(report: dict) -> None:
+    ranges = ", ".join(f"{first}–{last}" for first, last in report["unreviewed_frame_ranges"])
+    typer.echo(f"Unreviewed source frames (excluded): {ranges or 'none'}")
+    for trial in report["trials"]:
+        kind = "no loss" if trial["kind"] == "no_loss" else "loss"
+        typer.echo(f"Trial {json.dumps(trial['id'])}, {kind}, "
+                   f"source frames {trial['first_frame']}–{trial['last_frame']}")
+        for name, label in (("provisional_episode_starts", "Provisional diagnostic"),
+                            ("live_counter_confirmations", "Live counter")):
+            signal = trial["signals"][name]
+            if signal["issues"] is None:
+                typer.echo(f"  {label}: unscorable ({signal['reason'].replace('_', ' ')})")
+            elif not signal["issues"]:
+                typer.echo(f"  {label}: 0 recorded issues")
+            else:
+                for issue in signal["issues"]:
+                    episode = f", episode {issue['episode_id']}" if "episode_id" in issue else ""
+                    typer.echo(f"  {label}: issued at frame {issue['frame_idx']}{episode} "
+                               f"({issue['issue_t']:.6f} s elapsed, "
+                               f"estimated event {issue['estimated_event_t']:.6f} s elapsed)")
+        evidence = trial.get("provisional_source_evidence")
+        if evidence and evidence["status"] == "scorable":
+            for start in evidence["starts"]:
+                typer.echo(f"  Diagnostic episode {start['episode_id']} at frame "
+                           f"{start['issue_frame_idx']}: {start['status']} with the marked ball "
+                           f"({start['supported_mark_count']}/{len(start['marks'])} marks "
+                           f"in fitted support)")
 
 
 @app.command()

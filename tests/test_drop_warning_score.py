@@ -397,14 +397,27 @@ def test_missing_diagnostic_telemetry_preserves_unknown_source_counts(missing):
     assert evidence['recorded_start_count'] is evidence['status_counts'] is None
 
 
-def test_duplicate_frames_empty_marks_and_no_loss_marks_rejected():
+def test_duplicate_frames_and_empty_marks_rejected():
     mark = dict(frame_idx=2, x_px=100., y_px=25., radius_px=1.)
     for marks in ([], [mark, mark]):
         with pytest.raises(ValueError):
             source_evidence(marks=marks)
-    with pytest.raises(ValueError, match='loss trial'):
-        score_warning_trials(timeline(), PTS, [dict(NO_LOSS, source_marks=[mark])],
-                             source_size=(200, 100))
+
+
+def test_marked_collection_preserves_quiet_exposure_and_all_native_issue_frames():
+    quiet = dict(id='collection', kind='no_loss', first_frame=5, last_frame=9)
+    data = marked_timeline(starts=((7, .1), (9, .5)))
+    plain = score_warning_trials(data, PTS, [quiet])
+    marks = [dict(frame_idx=f, x_px=100, y_px=25, radius_px=1) for f in (4, 5)]
+    marked = score_warning_trials(data, PTS, [dict(quiet, source_marks=marks)], source_size=(200, 100))
+    assert marked['unreviewed_frame_ranges'] == [[0, 4], [10, 20]]
+    assert marked['signals'] == plain['signals']
+    assert cell(marked) == cell(plain)
+    assert marked['signals'][DIAGNOSTIC]['no_loss_false_alarm_count'] == 2
+    assert [(i['frame_idx'], i['episode_id']) for i in cell(marked)['issues']] == [(7, 1), (9, 2)]
+    assert cell(marked, COUNTER)['issues'] == []
+    assert marked['trials'][0]['provisional_source_evidence']['status_counts'] == dict(
+        compatible=1, contradictory=1, inconclusive=0)
 
 
 def test_absent_starts_are_not_identity_claims():

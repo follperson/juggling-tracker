@@ -1,4 +1,4 @@
-# Practice counter results through December 9, 2026
+# Practice counter results through December 10, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,27 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## Reviewing a warning during a deliberate collection
+
+On one familiar recording, a juggler deliberately collected all three balls.
+At 640 pixels the tracker logged a diagnostic at native frame 368, 6.196 s
+into the take. Its estimated event time was 5.632 s. The live drop counter
+stayed at zero. At 1,280 pixels the same passage had zero diagnostic starts.
+
+The reviewer marked the final collected ball on three original frames.
+Previously the scorer rejected such marks on a no-loss trial at both
+resolutions, and the editor could not reopen that review. Both scores and
+the reopened review now preserve those marks. All three marks came after
+the first fit ended at 5.677 s, so the diagnostic's ball identity remains
+unknown. The two reviewed intervals contributed the same 4.424 seconds of
+quiet exposure before and after the change. Their boundaries and counter
+results also stayed the same.
+
+The issue-frame listing now shows the diagnostic, any live counter change
+and the frames outside the review. These observations measure review
+capability on one recording. The source marks were model-assisted and the
+reviewer already knew the issue time. [Warning review instructions](drop-audit.md#measure-when-a-signal-reached-the-live-tracker)
 
 ## Scoring identity when two balls share a labelled center
 

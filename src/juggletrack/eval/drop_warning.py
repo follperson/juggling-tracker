@@ -55,19 +55,24 @@ def _checked_trials(pts, trials):
     return ordered
 
 
-def _score_signal(rows, trial, pts, reason):
+def _score_signal(rows, trial, pts, reason, *, diagnostic):
     if reason is not None:
         return dict(status='unscorable', reason=reason, issue_count=None,
-                    first_issue=None, timing_category=None, repeated_alarm_count=None,
+                    first_issue=None, issues=None, timing_category=None, repeated_alarm_count=None,
                     no_loss_estimate_inside_trial_issue_count=None,
                     no_loss_estimate_outside_trial_issue_count=None)
-    issued = rows
+    issues = []
+    for row in rows:
+        issue = dict(frame_idx=row['frame_idx'], issue_t=row['state_t'], source_pts_s=row['source_pts_s'],
+                     estimated_event_t=row['estimated_event_t'])
+        if diagnostic:
+            issue['episode_id'] = row['episode_id']
+        issues.append(issue)
     first = None
     category = None
-    if issued:
-        row = issued[0]
-        first = dict(frame_idx=row['frame_idx'], issue_t=row['state_t'],
-                     source_pts_s=row['source_pts_s'], estimated_event_t=row['estimated_event_t'])
+    if issues:
+        first = {k: v for k, v in issues[0].items() if k != 'episode_id'}
+        row = rows[0]
         if trial['kind'] == 'loss':
             onset_lo = pts[trial['onset_first_frame']] - pts[0]
             onset_hi = pts[trial['onset_last_frame']] - pts[0]
@@ -80,12 +85,12 @@ def _score_signal(rows, trial, pts, reason):
     elif trial['kind'] == 'loss':
         category = 'no_signal'
     inside = sum(pts[trial['first_frame']]-pts[0] <= row['estimated_event_t']
-                 <= pts[trial['last_frame']]-pts[0] for row in issued)
+                 <= pts[trial['last_frame']]-pts[0] for row in rows)
     no_loss = trial['kind'] == 'no_loss'
-    return dict(status='scorable', reason=None, issue_count=len(issued), first_issue=first,
-                timing_category=category, repeated_alarm_count=max(0, len(issued)-1),
+    return dict(status='scorable', reason=None, issue_count=len(rows), first_issue=first, issues=issues,
+                timing_category=category, repeated_alarm_count=max(0, len(rows)-1),
                 no_loss_estimate_inside_trial_issue_count=inside if no_loss else None,
-                no_loss_estimate_outside_trial_issue_count=len(issued)-inside if no_loss else None)
+                no_loss_estimate_outside_trial_issue_count=len(rows)-inside if no_loss else None)
 
 
 def _counter_receipts(timeline, pts):
@@ -172,8 +177,8 @@ def _checked_source_marks(trials, source_size, frame_count):
     width, height = source_size
     for trial in marked:
         marks = trial['source_marks']
-        if trial['kind'] != 'loss' or not isinstance(marks, list) or not marks:
-            raise ValueError('source_marks must be a nonempty list on a loss trial')
+        if not isinstance(marks, list) or not marks:
+            raise ValueError('source_marks must be a nonempty list')
         seen = set()
         for mark in marks:
             if not isinstance(mark, dict):
@@ -325,12 +330,23 @@ def score_warning_trials(timeline: dict, pts: list[float], trials: list[dict], *
              confirmations[bisect_left(confirmation_frames, first):
                            bisect_right(confirmation_frames, last)], incomplete or counter_reason),
         ):
-            item['signals'][signal] = _score_signal(rows, trial, pts, reason)
+            item['signals'][signal] = _score_signal(
+                rows, trial, pts, reason, diagnostic=signal == 'provisional_episode_starts')
         if 'source_marks' in trial:
             item['provisional_source_evidence'] = _source_mark_evidence(
                 starts[bisect_left(start_frames, first):bisect_right(start_frames, last)],
                 trial['source_marks'], pts, source_size, diagnostic_reason)
         scored.append(item)
+    # Trial bounds are inclusive native frame indices. Unlabelled frames never
+    # enter either signal's quiet-exposure denominator.
+    unreviewed = []
+    next_frame = 0
+    for trial in ordered:
+        if next_frame < trial['first_frame']:
+            unreviewed.append([next_frame, trial['first_frame'] - 1])
+        next_frame = trial['last_frame'] + 1
+    if next_frame < len(pts):
+        unreviewed.append([next_frame, len(pts) - 1])
     summary = {}
     for signal, role in SIGNALS.items():
         valid = [t for t in scored if t['signals'][signal]['status'] == 'scorable']
@@ -369,5 +385,5 @@ def score_warning_trials(timeline: dict, pts: list[float], trials: list[dict], *
                        'prove a false physical loss. Estimate-in-trial counts provide context '
                        'only and do not change issue timing or exposure. '
                        'These reviewed trials do not establish general detection performance.'),
-        trials=scored, signals=summary,
+        trials=scored, signals=summary, unreviewed_frame_ranges=unreviewed,
     )
