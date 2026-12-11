@@ -16,6 +16,28 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Saving a pattern change on the source clock
+
+A reviewer can now mark each pattern they see within a run, along with an
+uncertain transition or a pause. The earlier frame gallery exposed the source
+timestamps, but recording those decisions required a separate ledger and a
+manual lookup when reopening it.
+
+On a constructed variable-rate recording, the new gallery saved and reopened
+all four prescribed intervals. All eight boundary frames matched on both
+clocks. The five frames deliberately left between the pause and the next
+pattern stayed unreviewed. A fresh gallery generated from a renamed copy of
+the video accepted the review. A different file with identical timestamps
+was rejected.
+
+On a familiar mixed-pattern recording, the reviewer reopened both a
+regular-crossing passage and a mixed-height passage. On an owner-contributed
+phone recording, they reopened a recovery pause and an uncertain passage.
+All eight marked endpoints returned to their original frames and times.
+These were previously reviewed intervals. Automatic recognition of transitions
+on new performers remains open.
+[Mark a change of pattern](pattern-recognition.md#mark-a-change-of-pattern-on-the-original-frames)
+
 ## When a two-second timing error keeps the same catch count
 
 On the familiar 1,280-pixel cascade replay, the scorer matched 109 of 177

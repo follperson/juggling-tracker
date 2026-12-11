@@ -176,6 +176,32 @@ single-digit recording labels. These additional filenames were unseen by this
 timing rule; detector training overlap was not audited. No thresholds changed
 after reading any of these results.
 
+## Mark a change of pattern on the original frames
+
+If you switched patterns during practice, you can record both passages even
+when the tracker split the run or missed a throw. Choose a consecutive range
+of original video frames, counted from zero. For example, this opens a
+240-frame passage for offline review.
+
+```sh
+juggletrack source-review practice.mp4 --pattern-intervals --frames 0 239 \
+  --max-frames 240 --out pattern-review
+```
+
+Open `pattern-review/index.html`. Go to the first frame where you can see the
+pattern and choose **Mark first frame**. Do the same for the last frame,
+enter the pattern name and choose **Save interval**. You can also mark a
+**Pause** or an **Uncertain** passage. Leave frames you have yet to review
+empty. They appear as **Unreviewed**. Use **First** and **Last** in the table
+to revisit an endpoint, or **Edit** to correct a decision.
+
+Choose **Download JSON** to keep the review. **Import JSON** restores it in
+the original gallery or a new gallery of the same frames from a byte-identical
+video. The file records both inclusive frame numbers, each frame's original
+presentation timestamp and its time since the first source frame. The two
+endpoint times describe the frames you marked. A recording gap can still
+fall between them. These labels come from the reviewer.
+
 ## Review a selected passage
 
 When a recording changes tempo, switches pattern or includes a pause, use the
