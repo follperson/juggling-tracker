@@ -151,12 +151,12 @@ def test_pattern_review_refuses_invalid_reviews_and_no_clobber(tmp_path, artifac
     manifest_path.write_bytes(original_manifest)
     review.update(original)
     result, out = evaluate(tmp_path, artifacts, out=video)
-    assert result.exit_code != 0 and "overwrite an input" in result.output, result.output
+    assert result.exit_code != 0 and "overwrite an input" in cli_words(result.output), result.output
     assert sha256_file(out) == session.meta["source_sha256"]
     out = tmp_path / "already-there.json"
     out.write_text("preserve")
     result, _ = evaluate(tmp_path, artifacts, out=out)
-    assert result.exit_code != 0 and "new --out file" in result.output, result.output
+    assert result.exit_code != 0 and "new --out file" in cli_words(result.output), result.output
     assert out.read_text() == "preserve"
 
 
