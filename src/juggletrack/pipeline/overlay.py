@@ -40,12 +40,10 @@ def _pattern_label(pattern: RunPattern, t: float, window_starts: list[float]) ->
     review = getattr(pattern, "window_review", None)
     if review is None:
         return pattern.family
-    index = bisect_right(window_starts, t) - 1
-    if index >= 0:
-        window = review.windows[index]
-        if window.start_t <= t < window.end_t or (t == window.end_t == review.end_t):
-            qualifier = "; partial" if window.partial else ""
-            return f"window {window.window_index}{qualifier}: {window.evidence.family}"
+    window = review.window_at(t, window_starts)
+    if window is not None:
+        qualifier = "; partial" if window.partial else ""
+        return f"window {window.window_index}{qualifier}: {window.evidence.family}"
     return "window: undetermined (no assigned flight evidence)"
 
 

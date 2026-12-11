@@ -283,6 +283,7 @@ Use `--help` on any command for its options.
 | `analyze` | Offline pipeline: detect → arcs → events → runs/drops, with debug overlay (`--dots all` shows raw detections) |
 | `live` | Realtime tracker: webcam index or video file, HUD overlay, `--detections` replays saved detections |
 | `patterns` | Review a whole run, fixed windows or a selected time range for cascade-like throws, asynchronous fountain-like throws, or alternating landings ([examples and measured coverage](docs/pattern-recognition.md#review-a-selected-passage)) |
+| `pattern-review-eval` | [Compare patterns you marked](docs/pattern-recognition.md#compare-reviewed-frames-with-fixed-window-verdicts) with the tracker's verdicts on the same frames |
 | `eval` | Score an `analysis.json` against hand labels (catch error, run IoU, drop P/R) |
 | `benchmark` | Evaluate a manifest of saved detections and reviewed labels; optional realtime replay, with configuration/input hashes |
 | `label` | Arc-verified auto-labeling → COCO dataset (`--detector motion` for cold-start; `--negatives` mines hard negatives) |

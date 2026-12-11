@@ -1,7 +1,8 @@
 """Recognize regular alternating throw geometry in a front-facing recorded run."""
 from __future__ import annotations
 
-from collections.abc import Iterable
+from bisect import bisect_right
+from collections.abc import Iterable, Sequence
 from math import ceil, floor, isfinite
 from typing import Literal
 
@@ -117,6 +118,15 @@ class PatternWindowReview(BaseModel):
         "IDs are a subset of boundary exclusions. "
         "Windows describe fitted evidence, not exact change points or verified ball counts."
     )
+
+    def window_at(self, t: float, starts: Sequence[float]) -> PatternWindow | None:
+        """Return occupied evidence for a source time, allowing the run's final frame."""
+        index = bisect_right(starts, t) - 1
+        if index >= 0:
+            window = self.windows[index]
+            if window.start_t <= t < window.end_t or t == window.end_t == self.end_t:
+                return window
+        return None
 
 
 class WindowedRunPattern(RunPattern):
