@@ -16,6 +16,21 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Comparing two review windows on the same recording
+
+On one familiar 753-frame phone recording, running 4-second and 12-second
+pattern reviews separately took 47.6 seconds per pair. Repeating
+`--window-seconds` in a single command took 23.7 seconds. These are the
+medians of two warm, serial comparisons on the same machine, with execution
+order reversed for the second pair. The batch verified the complete source
+clock once and returned identical per-width reports for all 72 gallery frames.
+
+On a 500-frame constructed variable-frame-rate recording, the two widths
+assigned different categories to 182 gallery frames. Each batch entry
+reproduced its corresponding standalone report, including source timestamps
+and input hashes. These measurements cover review latency and report parity.
+[Compare reviewed frames at multiple window widths](pattern-recognition.md#compare-reviewed-frames-with-fixed-window-verdicts)
+
 ## Comparing marked pattern changes with the tracker
 
 On a familiar mixed-pattern recording, the reviewer had marked 19 frames as

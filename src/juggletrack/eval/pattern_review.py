@@ -236,11 +236,29 @@ def _interval_ranges(review: _Review) -> Iterator[tuple[str, str | None, int, in
         yield "unreviewed", None, next_idx, review.last_frame_idx
 
 
+def validate_pattern_review_widths(widths: list[float]) -> None:
+    if not widths:
+        raise ValueError("at least one --window-seconds value is required")
+    for width in widths:
+        if not isfinite(width) or width <= 0:
+            raise ValueError("window seconds must be finite and positive")
+    if len(set(widths)) != len(widths):
+        raise ValueError("window seconds must be distinct")
+
+
 def evaluate_pattern_review(video: Path, session: SessionResult, review_bytes: bytes,
                             manifest_bytes: bytes, *, window_seconds: float,
                             sidecar: Path | None = None) -> dict:
-    if not isfinite(window_seconds) or window_seconds <= 0:
-        raise ValueError("window seconds must be finite and positive")
+    """Evaluate one window width; retained for existing API callers."""
+    return evaluate_pattern_review_batch(video, session, review_bytes, manifest_bytes,
+                                         window_seconds=[window_seconds], sidecar=sidecar)[0]
+
+
+def evaluate_pattern_review_batch(video: Path, session: SessionResult, review_bytes: bytes,
+                                  manifest_bytes: bytes, *, window_seconds: list[float],
+                                  sidecar: Path | None = None) -> list[dict]:
+    """Evaluate ordered distinct widths after verifying source artifacts once."""
+    validate_pattern_review_widths(window_seconds)
     review = _Review.model_validate_json(review_bytes)
     source_hash = sha256_file(video)
     if review.source_sha256 != source_hash:
@@ -253,9 +271,30 @@ def evaluate_pattern_review(video: Path, session: SessionResult, review_bytes: b
     sidecar_digest = _check_sidecar(session, sidecar, times) if sidecar is not None else None
     if sha256_file(video) != source_hash:
         raise ValueError("source video changed during evaluation")
+    review_hash = hashlib.sha256(review_bytes).hexdigest()
+    manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
+    reports_by_width = []
+    for width in window_seconds:
+        counts, intervals = _score_pattern_review_width(
+            review, session, decoder_times, times, pts, width,
+        )
+        reports_by_width.append(dict(schema_version=1, kind="pattern_review_eval", source_sha256=source_hash,
+                    review_sha256=review_hash,
+                    gallery_manifest_sha256=manifest_hash,
+                    native_frames_sha256=review.native_frames_sha256,
+                    detector_clock_stream_sha256=sidecar_digest,
+                    window_seconds=width, counted_unit="source_frame",
+                    comparison_clock="current_decoder_seconds_matched_to_native_frame",
+                    counts=counts, intervals=intervals))
+    return reports_by_width
+
+
+def _score_pattern_review_width(review: _Review, session: SessionResult,
+                                decoder_times: list[float], times: list[float], pts: list[float],
+                                width: float) -> tuple[dict, list[dict]]:
     windows = [(run.run_number, run.window_review,
                 [w.start_t for w in run.window_review.windows])
-               for run in recognize_patterns(session, window_seconds=window_seconds)]
+               for run in recognize_patterns(session, window_seconds=width)]
     reports = []
     totals = Counter(dict.fromkeys(_CATEGORIES, 0))
     for kind, family, first, last in _interval_ranges(review):
@@ -275,11 +314,4 @@ def evaluate_pattern_review(video: Path, session: SessionResult, review_bytes: b
         last_endpoint = dict(frame_idx=last, t=times[last], source_pts_s=pts[last])
         reports.append(dict(kind=kind, family=family, first=first_endpoint, last=last_endpoint,
                             counts=dict(counts), segments=segments))
-    return dict(schema_version=1, kind="pattern_review_eval", source_sha256=source_hash,
-                review_sha256=hashlib.sha256(review_bytes).hexdigest(),
-                gallery_manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest(),
-                native_frames_sha256=review.native_frames_sha256,
-                detector_clock_stream_sha256=sidecar_digest,
-                window_seconds=window_seconds, counted_unit="source_frame",
-                comparison_clock="current_decoder_seconds_matched_to_native_frame",
-                counts=dict(totals), intervals=reports)
+    return dict(totals), reports
