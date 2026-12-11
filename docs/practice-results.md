@@ -16,6 +16,28 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Comparing marked pattern changes with the tracker
+
+On a familiar mixed-pattern recording, the reviewer had marked 19 frames as
+“Regular crossing” and 26 as “Mixed-height throws.” Using the full recording
+and 12-second windows, the tracker reported cascade-like on the first 19
+frames and undetermined on the next 26 marked frames. The other 159 frames in
+the gallery were unreviewed. Both reviewer labels were free text, so neither
+passage contributed to the exact-family score.
+
+The new comparison reproduced the same frame assignments as a separate join
+between the exported review and the tracker's window report. Running the old
+selected-passage command at the four annotated endpoints instead gave two
+undetermined verdicts because too few complete flights fit inside those short
+passages.
+
+On a constructed variable-rate recording, substituting the wrong family and
+inserting throws during a reviewed pause produced 20 wrong-family frames and
+five frames with a named pattern during the pause. These were deliberately
+injected errors. The experiment measured whether a reviewer could see what
+the tracker reported on the marked frames.
+[Compare reviewed frames with fixed-window verdicts](pattern-recognition.md#compare-reviewed-frames-with-fixed-window-verdicts)
+
 ## Correcting a frame marked empty
 
 On a six-frame variable-rate recording, a scripted reviewer reopened one frame

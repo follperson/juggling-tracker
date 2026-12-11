@@ -548,7 +548,8 @@ def export_source_review(video: Path, out: Path, *, at: float | None = None,
         raise
 
 
-def _write_pattern_interval_page(out: Path, manifest: dict) -> None:
+def pattern_interval_page_data(manifest: dict) -> dict:
+    """Return the portable review binding and the exact rows it digests."""
     from hashlib import sha256
 
     rows = manifest['frames']
@@ -559,7 +560,11 @@ def _write_pattern_interval_page(out: Path, manifest: dict) -> None:
                                              'source_pts_offset_s', 'frame_index', 'width', 'height')}
     binding.update(first_frame_idx=rows[0]['frame_idx'], last_frame_idx=rows[-1]['frame_idx'],
                    native_frames_sha256=native_digest)
-    page_data = {'binding': binding, 'frames': native_frames}
+    return {'binding': binding, 'frames': native_frames}
+
+
+def _write_pattern_interval_page(out: Path, manifest: dict) -> None:
+    page_data = pattern_interval_page_data(manifest)
     template = Path(__file__).with_name('pattern_interval_review.html').read_text()
     page = template.replace('<!--PAGE-DATA-->', json.dumps(page_data).replace('<', '\\u003c'))
     (out / 'index.html').write_text(page)

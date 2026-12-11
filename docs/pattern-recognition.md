@@ -202,6 +202,59 @@ presentation timestamp and its time since the first source frame. The two
 endpoint times describe the frames you marked. A recording gap can still
 fall between them. These labels come from the reviewer.
 
+## Compare reviewed frames with fixed-window verdicts
+
+Keep the original gallery's `manifest.json` and download the portable review
+from its page. Use an analysis that records the source video's SHA-256. To
+regenerate a legacy analysis, run `juggletrack analyze` on the original video
+with `--save-intermediates` and a fresh output directory. A replay of loose
+detections does not establish this binding.
+
+```sh
+juggletrack pattern-review-eval practice.mp4 practice-analysis/analysis.json review.json \
+  --gallery pattern-review --window-seconds 12 --out verdicts.json
+```
+
+`--gallery` accepts the gallery directory or the manifest path. The evaluator
+checks the video and analysis source hashes, the displayed dimensions and the
+exact gallery frame ledger, including the PTS of every interior frame. The
+report pins the review, gallery manifest and analysis by SHA-256. This command
+requires `ffprobe` to read the original source timestamps.
+
+The evaluator runs the same full-session recognizer as
+`patterns --window-seconds 12` and looks up its existing windows for each
+reviewed original frame. Before comparing, it checks that the current decoder
+clock and frame count agree with the native clock. The tolerance is one
+microsecond. When the named detector stream is still beside the analysis, it
+also checks the stream's SHA-256 and the timestamps of its saved detections.
+Without that stream, verification covers the current decoder and the metadata
+recorded in the analysis. The comparison uses the decoder time for window
+lookup, with exact native times retained at each review endpoint.
+
+Human intervals include both endpoint frames, and model windows include their
+left edge. A model window's right edge belongs to the next window, with the
+final run endpoint included in its last window. A frame in two run spans is
+ambiguous, including an endpoint shared by two runs. Counts are source frames.
+Uneven spacing and gaps between presentation timestamps add no inferred frames
+or duration.
+
+For a scored **Pattern** interval, enter the exact name `cascade-like` or
+`asynchronous fountain-like`. Other names keep their text and receive
+`unsupported_human_family`. A named output is `match` or `wrong_family`.
+`alternating landings` is a descriptive result and `undetermined` is an
+occupied-window abstention. For **Pause**, the report records named output
+explicitly and counts occupied windows with only descriptive or undetermined
+output as `pause_no_named_output`. It separately records skipped windows,
+frames with no detected run, and ambiguous run coverage. **Uncertain** intervals
+and implicit unreviewed gaps are excluded from verdict comparisons.
+
+The terminal shows the tracker outcome for each human interval and the total
+number of unreviewed frames. In the JSON, each interval has counts and
+consecutive segments with the same outcome. The segments retain model coverage, any applicable run and window identifiers, and
+the local family and partial-window flag when available. Use these fields to
+inspect automatic output even on excluded or unsupported frames. The report is
+a comparison to the supplied review over the selected source frames.
+
 ## Review a selected passage
 
 When a recording changes tempo, switches pattern or includes a pause, use the

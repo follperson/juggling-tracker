@@ -344,10 +344,10 @@ def analyze(
     )
 
 
-def _read_analysis(analysis_json: Path) -> SessionResult:
+def _read_analysis(analysis_json: Path, *, data: bytes | None = None) -> SessionResult:
     from juggletrack.types import SessionResult
 
-    document = json.loads(analysis_json.read_text())
+    document = json.loads(analysis_json.read_bytes() if data is None else data)
     keys = document if isinstance(document, dict) else {}
     missing = [key for key in ("schema_version", "runs", "arcs") if key not in keys]
     if missing:
@@ -497,6 +497,80 @@ def patterns(
                         typer.echo(f"    Arcs {pair.first_arc_id}→{pair.second_arc_id}: "
                                    f"rhythm={pair.launch_rhythm}, landing-sides={pair.landing_sides}, "
                                    f"landing-order={pair.landing_order}, {pair.overlap}")
+
+
+@app.command()
+def pattern_review_eval(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    analysis_json: Path = typer.Argument(..., exists=True, dir_okay=False),
+    review_json: Path = typer.Argument(..., exists=True, dir_okay=False),
+    gallery: Path = typer.Option(..., exists=True, help="Original source-review gallery or manifest"),
+    window_seconds: float = typer.Option(..., help="Use this width for full-session pattern windows"),
+    out: Path = typer.Option(..., help="Write the evaluated source frames to a new JSON file"),
+) -> None:
+    """Compare human pattern intervals with existing local-window recognition."""
+    import hashlib
+
+    from juggletrack.eval.pattern_review import detector_clock_sidecar, evaluate_pattern_review
+
+    try:
+        manifest = gallery / "manifest.json" if gallery.is_dir() else gallery
+        inputs = [video, analysis_json, review_json, manifest]
+        _check_report_output(out, inputs)
+        if os.path.lexists(out):
+            raise ValueError("pattern-review-eval requires a new --out file")
+        analysis_data = analysis_json.read_bytes()
+        session = _read_analysis(analysis_json, data=analysis_data)
+        sidecar = detector_clock_sidecar(analysis_json, session)
+        if sidecar is not None:
+            _check_report_output(out, [sidecar])
+        report = evaluate_pattern_review(
+            video, session, review_json.read_bytes(), manifest.read_bytes(),
+            window_seconds=window_seconds, sidecar=sidecar,
+        )
+        report["analysis_sha256"] = hashlib.sha256(analysis_data).hexdigest()
+        with _atomic_report(out, overwrite=False) as path:
+            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    _show_pattern_review(report)
+    typer.echo(f"Pattern verdict report -> {out}")
+
+
+def _show_pattern_review(report: dict) -> None:
+    from collections import Counter
+
+    coverage_labels = {
+        "no_run": "no run",
+        "skipped_window": "skipped window",
+        "ambiguous_run": "ambiguous runs",
+    }
+    verdict_labels = {
+        "match": "match",
+        "wrong_family": "wrong family",
+        "pause_named_output": "named output during pause",
+        "unsupported_human_family": "unscored family",
+        "excluded_uncertain": "unscored uncertainty",
+    }
+    for interval in report["intervals"]:
+        if interval["kind"] == "unreviewed":
+            continue
+        tracker = Counter()
+        for segment in interval["segments"]:
+            family = segment["output_family"]
+            state = (family if family is not None else coverage_labels[segment["coverage"]])
+            if state == "undetermined":
+                state = "undetermined in occupied window"
+            tracker[state] += segment["last_frame_idx"] - segment["first_frame_idx"] + 1
+        total = tracker.total()
+        observed = ", ".join(f"{state} {count}/{total}" for state, count in tracker.items())
+        verdict = "".join(f" · {label} {interval['counts'][category]}"
+                          for category, label in verdict_labels.items()
+                          if category in interval["counts"])
+        first, last = interval["first"]["frame_idx"], interval["last"]["frame_idx"]
+        human = interval["family"] or interval["kind"].capitalize()
+        typer.echo(f"{first}–{last} · {human} · tracker {observed}{verdict}")
+    typer.echo(f"Unreviewed frames: {report['counts']['excluded_unreviewed']}")
 
 
 @app.command()
