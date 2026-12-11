@@ -289,7 +289,7 @@ Use `--help` on any command for its options.
 | `coverage` | Per-frame detection-count stats for a video (detector health check) |
 | `detection-eval` | Compare saved detections with Meschke ball centers: precision, recall, duplicate candidates, and localization error |
 | `tracks` | Export provisional offline detection identities for trajectory review ([format and limitations](docs/offline-track-ids.md)) |
-| `review-centers` | [Click raw ball centers](docs/center-review.md), confirm empty frames, and resume checkpointed reviews |
+| `review-centers` / `correct-centers` | [Mark ball centers on the original frames](docs/center-review.md), resume a review, or correct a frame marked empty |
 | `reception-motion` | Measure displacement and relative velocity between a reviewed ball and its receiving palm. [Paired review](docs/center-review.md#mark-the-receiving-palm) |
 | `focal-proposal-eval` | Check raw detector coverage near one source-reviewed ball; report native pixel offsets. [Usage](docs/offline-track-ids.md#check-raw-proposals-around-a-missed-reception) |
 | `focal-track-eval` | Measure how long one track stays near the reviewed ball after a fixed start frame. [Usage](docs/offline-track-ids.md#follow-a-reviewed-ball-through-contact) |

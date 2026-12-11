@@ -1,6 +1,7 @@
 """Collect explicit frame reviews without showing detector predictions."""
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -37,11 +38,17 @@ def select_frames(*, frame_count: int, start: int = 0, stop: int | None = None,
     return list(range(start, stop, stride)[:max_frames])
 
 
-def _atomic_write(path: Path, content: bytes, expected: bytes | None):
-    """Replace only the revision we read; failed writes leave that revision intact."""
-    current = path.read_bytes() if path.exists() else None
-    if current != expected:
-        raise ValueError(f"review changed during collection; refusing to overwrite {path}")
+def _collection_sidecars(review: Path) -> tuple[Path, Path]:
+    return (review.with_suffix(review.suffix + '.selection.json'),
+            review.with_suffix(review.suffix + '.lock'))
+
+
+def _atomic_write(path: Path, content: bytes, expected: bytes | None = None, *,
+                  exclusive: bool = False):
+    """Publish a complete file against an expected revision or a new path."""
+    if expected is not None:
+        if not path.exists() or path.read_bytes() != expected:
+            raise ValueError(f"review changed during collection; refusing to overwrite {path}")
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f'.{path.name}.',
@@ -50,7 +57,20 @@ def _atomic_write(path: Path, content: bytes, expected: bytes | None):
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        if expected is not None:
+            os.replace(temporary, path)
+            return
+        try:
+            os.link(temporary, path)
+        except OSError as exc:
+            # Serialized collection can still write on volumes without hard
+            # links. Corrections always require exclusive publication.
+            if exclusive or exc.errno not in {errno.EPERM, errno.ENOTSUP,
+                                             errno.EOPNOTSUPP, errno.ENOSYS}:
+                raise
+            if os.path.lexists(path):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), path) from exc
+            os.replace(temporary, path)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -158,8 +178,7 @@ def collect_review(
     import fcntl
 
     video, out = Path(video), Path(out)
-    plan_path = out.with_suffix(out.suffix + '.selection.json')
-    lock_path = out.with_suffix(out.suffix + '.lock')
+    plan_path, lock_path = _collection_sidecars(out)
     if any(p.resolve() == video.resolve() for p in (out, plan_path, lock_path)):
         raise ValueError('output must differ from source video')
     if any(p.is_symlink() for p in (out, plan_path, lock_path)):
@@ -202,11 +221,13 @@ def _collect_locked(video, out, plan_path, *, start, stop, stride, max_frames,
             raise ValueError('existing review source, dimensions or review method differs')
         if old and not {frame.frame_idx for frame in old.frames} <= set(selected):
             raise ValueError('existing reviewed frames fall outside the requested selection')
+        created_plan = None
         if plan_path.exists():
             if json.loads(plan_path.read_bytes()) != plan:
                 raise ValueError('selection differs from saved plan; resume with the original options')
         else:
-            _atomic_write(plan_path, (json.dumps(plan, indent=2) + '\n').encode(), None)
+            created_plan = (json.dumps(plan, indent=2) + '\n').encode()
+            _atomic_write(plan_path, created_plan)
         confirmed = {frame.frame_idx: frame for frame in old.frames} if old else {}
         remaining = set(selected)
         skipped, saved, quit_early = 0, 0, False
@@ -242,7 +263,15 @@ def _collect_locked(video, out, plan_path, *, start, stop, stride, max_frames,
                     if signature() != source_stat:
                         raise ValueError('source changed during review')
                     content = (review.model_dump_json(indent=2, exclude_defaults=True) + '\n').encode()
-                    _atomic_write(out, content, revision)
+                    try:
+                        _atomic_write(out, content, revision)
+                    except FileExistsError:
+                        # Collection lost the first publication, so its new
+                        # selection must not describe the other writer's JSON.
+                        if (revision is None and created_plan is not None
+                                and plan_path.is_file() and plan_path.read_bytes() == created_plan):
+                            plan_path.unlink()
+                        raise
                     revision, confirmed = content, candidate
                     saved += 1
             if not remaining:
@@ -252,6 +281,91 @@ def _collect_locked(video, out, plan_path, *, start, stop, stride, max_frames,
     return {'selected': len(selected), 'confirmed': len(confirmed), 'newly_saved': saved,
             'skipped': skipped, 'quit_early': quit_early,
             'pending': len(selected) - len(confirmed), 'out': str(out), 'plan': str(plan_path)}
+
+
+def correct_reviewed_center_frame(
+    video: Path, review_path: Path, out: Path, *, frame_idx: int,
+    review_method: Literal['human', 'model_assisted', 'synthetic'] = 'human',
+    reviewer: Callable[[np.ndarray, int, float], FrameDecision] | None = None,
+) -> bool:
+    """Replace a complete empty frame in a derived review after checking its source."""
+    video, review_path, out = Path(video), Path(review_path), Path(out)
+    # Resolve the directory, keeping the final name available for exclusive creation.
+    out = out.parent.resolve() / out.name
+    for parent in (review_path, review_path.resolve()):
+        if any(out == sidecar.resolve() for sidecar in _collection_sidecars(parent)):
+            raise ValueError('correction output must differ from the original review sidecars')
+
+    def verify_destination():
+        if any(os.path.lexists(path) for path in (out, *_collection_sidecars(out))):
+            raise ValueError(f'correction output must be a new file without collection sidecars: {out}')
+
+    verify_destination()
+    revision = review_path.read_bytes()
+    review = ReviewedCenters.model_validate_json(revision)
+    if review.review_method != review_method:
+        raise ValueError(f'correction method must match the original review ({review.review_method})')
+    frames = {item.frame_idx: item for item in review.frames}
+    target = frames.get(frame_idx)
+    if target is None or not target.exhaustive or target.centers:
+        raise ValueError(f'frame {frame_idx} must be a previously confirmed complete empty frame')
+
+    def source_signature():
+        stat = video.stat()
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+    def verify_source():
+        if source_signature() != source_stat:
+            raise ValueError('source changed during correction')
+
+    source_stat = source_signature()
+    if _sha256(video) != review.source_sha256:
+        raise ValueError('source video SHA-256 differs from the reviewed recording')
+    verify_source()
+    target_frame = None
+    with VideoReader(video) as reader:
+        if (reader.info.width, reader.info.height) != (review.width, review.height):
+            raise ValueError('reviewed dimensions differ from the displayed video dimensions')
+        for idx, t, image in reader.frames():
+            if idx not in frames:
+                continue
+            if image.shape[:2] != (review.height, review.width):
+                raise ValueError(f'decoded dimensions differ at reviewed frame {idx}')
+            if not same_frame_time(frames.pop(idx).t, t):
+                raise ValueError(f'review timestamp differs from source at frame {idx}')
+            if idx == frame_idx:
+                target_frame = image, t
+            if not frames:
+                break
+    verify_source()
+    if frames:
+        raise ValueError(f'video ended before reviewed frame {min(frames)}')
+
+    assert target_frame is not None  # The target was among the validated reviewed indices.
+    target_image, decoded_time = target_frame
+    decision = (reviewer or opencv_review_frame)(target_image, frame_idx, decoded_time)
+    if decision.action in {'empty', 'skip', 'quit'} and not decision.centers:
+        return False
+    if decision.action not in {'confirm', 'partial'} or not decision.centers:
+        raise ValueError('a correction requires confirmed center marks')
+
+    # Preserve the parent JSON's fields, including explicit defaults on unrelated frames.
+    document = json.loads(revision)
+    corrected = next(item for item in document['frames'] if item['frame_idx'] == frame_idx)
+    corrected['centers'] = [center.model_dump(mode='json', exclude_defaults=True)
+                            for center in decision.centers]
+    if decision.action == 'partial':
+        corrected['exhaustive'] = False
+    content = (json.dumps(document, indent=2, allow_nan=False) + '\n').encode()
+    ReviewedCenters.model_validate_json(content)
+
+    if review_path.read_bytes() != revision:
+        raise ValueError('original review changed during correction')
+    verify_source()
+    verify_destination()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(out, content, exclusive=True)
+    return True
 
 
 def _source_frame_pts(video: Path) -> list[float]:

@@ -1197,6 +1197,28 @@ def review_centers(
 
 
 @app.command()
+def correct_centers(
+    video: Path = typer.Argument(..., exists=True, dir_okay=False),
+    review: Path = typer.Argument(..., exists=True, dir_okay=False),
+    frame: int = typer.Option(..., min=0, help="Reviewed source frame index to correct"),
+    out: Path = typer.Option(..., help="New JSON file for the corrected review"),
+    method: str = typer.Option("human", help="Provenance must match the original review"),
+) -> None:
+    """Reopen one confirmed empty frame and save marked centers as a derived review."""
+    from juggletrack.data.review import correct_reviewed_center_frame
+
+    try:
+        saved = correct_reviewed_center_frame(video, review, out, frame_idx=frame,
+                                             review_method=method)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if saved:
+        typer.echo(f"Corrected frame {frame} -> {out}")
+    else:
+        typer.echo(f"No correction saved for frame {frame}")
+
+
+@app.command()
 def reviewed_detection_eval(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     detections: Path = typer.Argument(..., exists=True, dir_okay=False),
