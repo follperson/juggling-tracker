@@ -16,6 +16,32 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## False detections on frames with no visible juggling balls
+
+Two independent source-only reviewers examined 33 frames sampled across three
+familiar recordings. They identified at least one ball on every frame. Six
+additional frames at the start and end of another phone take also contained
+balls, including one resting in the grass after the juggling stopped. The
+false-detections-per-empty-frame rate was undefined on all four recordings.
+
+In a separate 11-frame sample of tethered poi practice, both reviewers
+confirmed seven frames contained no visible toss-juggling ball. Four frames
+with unresolved hand visibility stayed outside that denominator.
+
+| Detector at 640 pixels | Confirmed empty frames with a proposal | False proposals | False proposals per confirmed empty frame |
+| --- | ---: | ---: | ---: |
+| Shipped | 1/7 | 1 | 0.14 |
+| Real-only checkpoint | 0/7 | 0 | 0.00 |
+| Synthetic-hand checkpoint | 1/7 | 2 | 0.29 |
+
+Both positive results came from the same frame. On the original 33-frame
+sample, the shipped detector matched 21 of 46 held centers, the real-only
+checkpoint matched 18, and the synthetic-hand checkpoint matched three.
+These are sparse development-frame measurements. Continuous idle time and
+false catch events require their own reviewed exposure.
+The reviewed detection report now prints the affected-frame count alongside
+the total proposals and rate. [Scoring reviewed frames](benchmarking.md#reviewed-frames-from-practice-recordings)
+
 ## Comparing two review windows on the same recording
 
 On one familiar 753-frame phone recording, running 4-second and 12-second
