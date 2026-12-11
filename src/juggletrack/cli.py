@@ -1380,6 +1380,15 @@ def reviewed_detection_eval(
         boxes = report["box_localization"]
         typer.echo(f"Measured boxes with at least twice the labeled area "
                    f"{boxes['at_least_double_area']}/{boxes['with_predicted_extent']}")
+    empty = report["confirmed_empty_frames"]
+    if empty["n_frames"]:
+        typer.echo(
+            f"False detections on {empty['frames_with_predictions']}/{empty['n_frames']} "
+            f"confirmed empty frames ({empty['false_positives']} total, "
+            f"{empty['false_positives_per_frame']:.3g} per frame)."
+        )
+    else:
+        typer.echo("No confirmed empty frames to assess false positives per frame.")
     airborne = report["states"]["airborne"]
     typer.echo(f"Airborne centers matched {airborne['matched']}/{airborne['n']} "
                f"on {report['n_reviewed_frames']} reviewed frames -> {out}")

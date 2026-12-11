@@ -44,10 +44,92 @@ def test_scored_recording_can_be_reproduced_without_detector(review_inputs, tmp_
     report = json.loads(out.read_text())
     assert report["review_method"] == "synthetic"
     assert (report["tp"], report["fp"], report["fn"]) == (1, 0, 1)
+    assert "No confirmed empty frames to assess false positives per frame." in result.output
     assert report["states"]["airborne"]["recall"] == .5
     for path, key in zip(review_inputs, ("source_sha256", "detections_sha256", "labels_sha256")):
         assert report[key] == hashlib.sha256(path.read_bytes()).hexdigest()
     assert len(report["implementation_sha256"]) == 64
+
+
+def test_cli_reports_confirmed_empty_false_positive_rate(review_inputs, tmp_path):
+    _, _, labels = review_inputs
+    doc = json.loads(labels.read_text())
+    for frame in doc["frames"]:
+        frame["centers"] = []
+    labels.write_text(json.dumps(doc))
+    out = tmp_path / "report.json"
+
+    result = run(review_inputs, out)
+
+    assert result.exit_code == 0, result.output
+    assert "False detections on 1/2 confirmed empty frames (1 total, 0.5 per frame)." in result.output
+    assert json.loads(out.read_text())["confirmed_empty_frames"]["false_positives"] == 1
+
+
+def test_confirmed_empty_frame_summary_excludes_partial_ambiguous_and_positive():
+    from juggletrack.eval.reviewed_centers import ReviewedCenters, evaluate_reviewed_centers
+
+    labels = ReviewedCenters.model_validate({
+        "schema_version": 1, "review_method": "synthetic", "source_sha256": "a" * 64,
+        "width": 100, "height": 100,
+        "frames": [
+            {"frame_idx": 0, "t": 0.0, "centers": []},
+            {"frame_idx": 1, "t": 0.1, "centers": []},
+            {"frame_idx": 2, "t": 0.2, "exhaustive": False, "centers": []},
+            {"frame_idx": 3, "t": 0.3, "centers": [
+                {"x": 0.5, "y": 0.5, "state": "ambiguous"},
+            ]},
+            {"frame_idx": 4, "t": 0.4, "centers": [
+                {"x": 0.2, "y": 0.2, "state": "airborne"},
+            ]},
+        ],
+    })
+    predictions = [
+        Detection(frame_idx=0, t=0.0, x=0.1, y=0.1),
+        Detection(frame_idx=0, t=0.0, x=0.9, y=0.9),
+        Detection(frame_idx=2, t=0.2, x=0.8, y=0.8),  # partial empty is not a negative
+        Detection(frame_idx=3, t=0.3, x=0.5, y=0.5),  # absorbed by ambiguous center
+        Detection(frame_idx=3, t=0.3, x=0.9, y=0.9),  # unmatched but not judged
+        Detection(frame_idx=4, t=0.4, x=0.2, y=0.2),
+    ]
+
+    report = evaluate_reviewed_centers(predictions, labels, tolerance_px=2)
+
+    assert report["confirmed_empty_frames"] == {
+        "n_frames": 2,
+        "frames_with_predictions": 1,
+        "false_positives": 2,
+        "false_positives_per_frame": 1.0,
+    }
+    assert report["exhaustive_frames"]["fp"] == 3
+    assert report["n_unjudged_predictions"] == 1
+
+
+def test_confirmed_empty_frame_summary_has_null_rate_without_eligible_frames():
+    from juggletrack.eval.reviewed_centers import ReviewedCenters, evaluate_reviewed_centers
+
+    labels = ReviewedCenters.model_validate({
+        "schema_version": 1, "review_method": "synthetic", "source_sha256": "a" * 64,
+        "width": 100, "height": 100,
+        "frames": [
+            {"frame_idx": 0, "t": 0.0, "exhaustive": False, "centers": []},
+            {"frame_idx": 1, "t": 0.1, "centers": [
+                {"x": 0.5, "y": 0.5, "state": "ambiguous"},
+            ]},
+            {"frame_idx": 2, "t": 0.2, "centers": [
+                {"x": 0.2, "y": 0.2, "state": "held"},
+            ]},
+        ],
+    })
+
+    report = evaluate_reviewed_centers([], labels, tolerance_px=2)
+
+    assert report["confirmed_empty_frames"] == {
+        "n_frames": 0,
+        "frames_with_predictions": 0,
+        "false_positives": 0,
+        "false_positives_per_frame": None,
+    }
 
 
 @pytest.mark.parametrize("invalid", ["source", "dimensions", "pts_on_missed_frame",

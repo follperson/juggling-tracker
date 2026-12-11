@@ -204,6 +204,9 @@ def evaluate_reviewed_centers(
     tp = sum(frame["tp"] for frame in frames)
     fn = sum(frame["fn"] for frame in frames)
     complete = [frame for frame in frames if frame["exhaustive"]]
+    empty_counts = [len(by_frame[f.frame_idx]) for f in labels.frames
+                    if f.exhaustive and not f.centers]
+    empty_predictions = sum(empty_counts)
     complete_tp = sum(frame["tp"] for frame in complete)
     complete_fp = sum(frame["fp"] for frame in complete)
     precision_denominator = complete_tp + complete_fp
@@ -219,6 +222,14 @@ def evaluate_reviewed_centers(
         "exhaustive_frames": {
             "n_frames": len(complete), "tp": complete_tp, "fp": complete_fp if complete else None,
             "precision": complete_precision,
+        },
+        "confirmed_empty_frames": {
+            "n_frames": len(empty_counts),
+            "frames_with_predictions": sum(count > 0 for count in empty_counts),
+            "false_positives": empty_predictions,
+            "false_positives_per_frame": (
+                empty_predictions / len(empty_counts) if empty_counts else None
+            ),
         },
         "n_unjudged_predictions": sum(frame["n_unjudged_predictions"] for frame in frames),
         "recall": tp / (tp + fn) if tp + fn else None,
