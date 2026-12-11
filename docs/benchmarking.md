@@ -452,6 +452,15 @@ overall `fp` and `precision` are null. Use `exhaustive_frames` for the
 number of complete frames and their own matched, extra and precision totals.
 Recall across all frames describes coverage of the marked targets.
 
+`confirmed_empty_frames` counts exhaustive frames with an empty `centers`
+list. It reports how many such frames were reviewed (`n_frames`), how many
+had at least one prediction (`frames_with_predictions`), and the total
+number of false detections (`false_positives`) at the selected confidence.
+`false_positives_per_frame` divides that total by the number of confirmed
+empty frames. A `null` rate means the review supplied no eligible frames.
+Partial inventories and frames containing an ambiguous center cannot
+establish that a frame was empty.
+
 The command checks the source file digest, displayed dimensions and reviewed timestamps against the decoder, including frames containing zero predictions. Detections on a reviewed frame must match its timestamp within one millisecond. It records hashes of the source, the label and detection bytes scored, and the scoring implementation.
 
 Keep the detector's sibling `analysis.json` with the saved stream. A matching
