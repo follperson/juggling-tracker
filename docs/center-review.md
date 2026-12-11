@@ -61,10 +61,9 @@ frames have `centers: []`; skipped and abandoned frames are absent.
 Run the exact same command to resume. Completed frames are checked against
 decoded timestamps. The reviewer resumes at frames without a saved decision.
 Both complete and partial confirmations persist. The
-source, review method and selection must match. Previously confirmed points
-are preserved. Use a new output for a changed selection or a separate reader's
-independent annotations. This entry point deliberately does not edit completed
-frames. Do not delete the selection sidecar while a review is in progress.
+source, review method and selection must match. Use a new output for a changed
+selection or a separate reader's independent annotations. Keep the selection
+sidecar with the original review for resuming collection.
 A small `.lock` sidecar serializes collection on macOS/Linux; an interrupted
 process releases the advisory lock automatically. Failed writes preserve the
 previous review and temporary files are cleaned up.
@@ -85,6 +84,36 @@ diagnostics; they do not establish catch counts. Keep recordings, review JSON,
 selection sidecars and reports outside git and outside shared asset links.
 Follow the [research plan](research-plan.md#collect-and-label) for independent
 session splits, human sign-off and event labels.
+
+## Correct a confirmed empty frame
+
+Use `correct-centers` when a frame was confirmed empty and you now see
+balls in the original image. Supply the original video and review, the
+decoded source frame index, and a new output filename.
+
+```bash
+uv run juggletrack correct-centers /path/to/recording.mp4 \
+  /tmp/practice-review/sparse.json --frame 90 \
+  --out /tmp/practice-review/sparse-corrected.json
+```
+
+Use the same point controls to mark the frame. Press Enter if you can account
+for every visible ball or P to save a partial review of the balls you can mark.
+E, S, Q, Escape and closing the window leave the requested output absent.
+The command checks the source digest, dimensions and decoded review timestamps
+before displaying the frame. The correction method must match the original
+review. For a model-assisted or scripted review, pass
+`--method model_assisted` or `--method synthetic` explicitly.
+
+Use the derived JSON with `reviewed-detection-eval`. It contains the corrected
+frame and all the other labels from the input review. Resume collection using
+the original JSON and its selection sidecar. The correction command publishes
+one JSON file and requires an unused output path free of collection sidecars.
+Choose a destination on a filesystem that supports hard links so the command
+can publish the file atomically without replacing another writer's output.
+After an abandoned or failed correction, retry with an unused output path.
+To correct another empty frame in the same review, pass the latest corrected
+JSON as input and choose a new output.
 
 ## Inspect a suspected catch or drop without an event
 

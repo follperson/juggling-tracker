@@ -1,4 +1,4 @@
-# Practice counter results through December 10, 2026
+# Practice counter results through December 11, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,25 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## Correcting a frame marked empty
+
+On a six-frame variable-rate recording, a scripted reviewer reopened one frame
+marked empty and saved the missing ball. The corrected review retained the other
+four confirmed frames, including a genuine empty frame and a partial review
+with a bounding box. The skipped frame stayed unreviewed.
+
+With the previous commands, reviewing that same frame separately and merging its
+label by hand produced the same result. Repeating the full selection opened all
+six frames and lost the partial review's bounding box, which the point editor
+cannot enter. The new command saves the combined review directly.
+
+On one previously reviewed phone recording, the same scripted interaction
+restored all three marked balls at 7.907 s. It preserved the two other
+reviewed frames and the skipped frame. The full-selection workaround reopened
+all four frames. Both comparisons measured correction effort using prescribed
+clicks on the source images.
+[Correct a confirmed empty frame](center-review.md#correct-a-confirmed-empty-frame)
 
 ## Saving a pattern change on the source clock
 
