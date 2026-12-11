@@ -1118,6 +1118,7 @@ def source_review(
     after: float | None = typer.Option(None, min=0, help="Seconds after target (inclusive; --at mode)"),
     max_frames: int = typer.Option(120, min=1, help="Reject larger windows; never subsample"),
     seed_track: Path | None = typer.Option(None, help="Optional validated tracker JSON overlay"),
+    pattern_intervals: bool = typer.Option(False, help="Review pattern intervals on source frames only"),
 ) -> None:
     """Inspect consecutive native source frames around a catch, missed catch or drop."""
     from juggletrack.data.review import export_source_review
@@ -1128,7 +1129,8 @@ def source_review(
         if frames is not None and (before is not None or after is not None):
             raise ValueError('--before/--after time windows cannot be combined with --frames')
         result = export_source_review(video, out, at=at, before=before, after=after,
-                                      frames=frames, max_frames=max_frames, seed_track=seed_track)
+                                      frames=frames, max_frames=max_frames, seed_track=seed_track,
+                                      pattern_intervals=pattern_intervals)
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     first, last = result['frames'][0], result['frames'][-1]

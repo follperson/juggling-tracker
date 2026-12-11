@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Source pattern interval review</title>
+<style>
+:root { color-scheme: dark; font: 16px system-ui, sans-serif; }
+body { max-width: 70rem; margin: 0 auto; padding: 1rem; background: #10161d; color: #edf2f8; }
+h1 { font-size: 1.65rem; margin: 0 0 .5rem; }
+h2 { font-size: 1.2rem; }
+p { line-height: 1.5; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .65rem 0; }
+button, input, select { font: inherit; padding: .3rem .45rem; }
+button:enabled { cursor: pointer; }
+#frame-number { width: 7ch; }
+#family { width: min(15rem, 80vw); }
+#picture { display: grid; place-items: center; background: #05080c; min-height: 10rem; }
+#picture img { max-width: 100%; max-height: 65vh; object-fit: contain; }
+#frame-clock, #draft { font-variant-numeric: tabular-nums; }
+#status { min-height: 1.5em; }
+#status[data-error] { color: #ffb5aa; }
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: .45rem; text-align: left; border-bottom: 1px solid #465366; }
+td button { margin: .15rem; }
+td { overflow-wrap: anywhere; }
+tr.unreviewed, .hint { color: #c0cfdf; }
+</style>
+</head>
+<body>
+<h1>Source pattern interval review</h1>
+<p class="hint">Mark the first and last observed frames of a pattern family, an uncertain span, or a
+pause. Both endpoints are included. Gaps stay unreviewed. Download JSON to keep your review.</p>
+<form id="navigate" class="controls">
+  <button id="previous" type="button">Previous frame</button>
+  <button id="next" type="button">Next frame</button>
+  <label for="frame-number">Frame number</label>
+  <input id="frame-number" type="number" step="1" required>
+  <button type="submit">Go</button>
+  <button id="retry" type="button" hidden>Retry image</button>
+</form>
+<p id="frame-clock" aria-live="polite"></p>
+<div id="picture"></div>
+<form id="interval">
+  <div class="controls">
+    <button id="mark-first" type="button" disabled>Mark first frame</button>
+    <button id="mark-last" type="button" disabled>Mark last frame</button>
+    <label for="classification">Classification</label>
+    <select id="classification">
+      <option value="pattern">Pattern family</option>
+      <option value="uncertain">Uncertain</option>
+      <option value="pause">Pause</option>
+    </select>
+    <label id="family-label" for="family">Pattern family</label>
+    <input id="family" type="text" required>
+    <button type="submit">Save interval</button>
+    <button id="cancel" type="button" disabled>Cancel draft</button>
+  </div>
+  <output id="draft" aria-live="polite"></output>
+</form>
+<p id="status" role="status"></p>
+<h2>Review intervals</h2>
+<table>
+  <thead><tr><th scope="col">Classification</th><th scope="col">Inclusive frames</th>
+    <th scope="col">Actions</th></tr></thead>
+  <tbody id="intervals"></tbody>
+</table>
+<div class="controls">
+  <button id="download" type="button">Download JSON</button>
+  <button id="import" type="button">Import JSON</button>
+  <input id="file" type="file" accept=".json,application/json" hidden>
+</div>
+
+<script id="page-data" type="application/json"><!--PAGE-DATA--></script>
+<script>
+'use strict';
+const {binding, frames} = JSON.parse(document.getElementById('page-data').textContent);
+const {first_frame_idx: firstIndex, last_frame_idx: lastIndex} = binding;
+const reportHeader = {schema_version: 1, kind: 'pattern_interval_review', ...binding};
+const frameAt = index => Number.isSafeInteger(index) && index >= firstIndex && index <= lastIndex
+  ? frames[index - firstIndex] : undefined;
+
+function endpoint(frame) {
+  const {frame_idx, t, source_pts_s} = frame;
+  return {frame_idx, t, source_pts_s};
+}
+
+function hasFields(value, fields) {
+  return value !== null && typeof value === 'object' && Object.keys(value).length === fields.length &&
+    fields.every(field => Object.hasOwn(value, field));
+}
+
+function validateEndpoint(value) {
+  const frame = frameAt(value?.frame_idx);
+  if (!frame || !hasFields(value, ['frame_idx', 't', 'source_pts_s']) ||
+      value.t !== frame.t || value.source_pts_s !== frame.source_pts_s) {
+    throw Error('Interval endpoints must use this gallery’s frame indices and exact times.');
+  }
+  return endpoint(frame);
+}
+
+function validateIntervals(values) {
+  if (!Array.isArray(values) || values.length > frames.length) {
+    throw Error('Expected a list of intervals within this gallery.');
+  }
+  const sorted = values.map(value => {
+    if (!hasFields(value, ['kind', 'family', 'first', 'last'])) throw Error('Invalid interval fields.');
+    const {kind, family} = value;
+    const validLabel = kind === 'pattern' ? typeof family === 'string' && family.trim()
+      : (kind === 'uncertain' || kind === 'pause') && family === null;
+    if (!validLabel) throw Error('Choose a pattern family, uncertain, or pause.');
+    const first = validateEndpoint(value.first);
+    const last = validateEndpoint(value.last);
+    if (first.frame_idx > last.frame_idx) throw Error('The first frame must precede or equal the last.');
+    return {kind, family: family?.trim() ?? null, first, last};
+  }).sort((a, b) => a.first.frame_idx - b.first.frame_idx);
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i - 1].last.frame_idx >= sorted[i].first.frame_idx) {
+      throw Error('Intervals cannot overlap or share an endpoint frame.');
+    }
+  }
+  return sorted;
+}
+
+function validateReport(report) {
+  if (!hasFields(report, [...Object.keys(reportHeader), 'intervals']) ||
+      Object.entries(reportHeader).some(([key, value]) => report[key] !== value)) {
+    throw Error('This review belongs to a different source, clock, frame range, or schema.');
+  }
+  return validateIntervals(report.intervals);
+}
+
+const $ = id => document.getElementById(id);
+let intervals = [];
+let first = null;
+let last = null;
+let editing = null;
+let changed = false;
+let current = firstIndex;
+let readyFrame = null;
+
+function message(text, error = false) {
+  $('status').textContent = text;
+  $('status').toggleAttribute('data-error', error);
+}
+
+function showFrame(index) {
+  const frame = frameAt(index);
+  if (!frame) return;
+  current = index;
+  readyFrame = null;
+  $('frame-number').value = index;
+  $('previous').disabled = index === firstIndex;
+  $('next').disabled = index === lastIndex;
+  $('mark-first').disabled = true;
+  $('mark-last').disabled = true;
+  $('retry').hidden = true;
+  const clock = `Frame ${index} of ${firstIndex}–${lastIndex} · Session ${frame.t.toFixed(6)} s · Source PTS ${frame.source_pts_s.toFixed(6)} s`;
+  $('frame-clock').textContent = clock + ' · Loading image';
+  const image = new Image();
+  image.alt = `Source frame ${index}`;
+  image.hidden = true;
+  const imageFailed = () => {
+    if ($('picture').firstChild !== image) return;
+    $('frame-clock').textContent = clock + ' · Image unavailable';
+    $('retry').hidden = false;
+  };
+  image.addEventListener('error', imageFailed, {once: true});
+  image.addEventListener('load', () => {
+    if ($('picture').firstChild !== image) return;
+    if (image.naturalWidth !== binding.width || image.naturalHeight !== binding.height) {
+      imageFailed();
+      return;
+    }
+    readyFrame = frame;
+    image.hidden = false;
+    $('frame-clock').textContent = clock;
+    $('mark-first').disabled = false;
+    $('mark-last').disabled = false;
+  }, {once: true});
+  $('picture').replaceChildren(image);
+  image.src = frame.image;
+}
+
+function hasDraft() {
+  return first !== null || last !== null || editing !== null ||
+    $('family').value !== '' || $('classification').value !== 'pattern';
+}
+
+function showDraft() {
+  const pattern = $('classification').value === 'pattern';
+  $('family-label').hidden = !pattern;
+  $('family').hidden = !pattern;
+  $('family').disabled = !pattern;
+  $('cancel').disabled = !hasDraft();
+  $('draft').textContent = `${editing ? 'Editing saved interval. ' : ''}First frame ${first?.frame_idx ?? '—'} · Last frame ${last?.frame_idx ?? '—'}`;
+}
+
+function clearDraft() {
+  first = last = editing = null;
+  $('interval').reset();
+  showDraft();
+}
+
+function editInterval(row) {
+  if (hasDraft() && !window.confirm('Replace the current interval draft?')) return;
+  editing = row;
+  first = row.first;
+  last = row.last;
+  $('classification').value = row.kind;
+  $('family').value = row.family ?? '';
+  showDraft();
+  showFrame(row.first.frame_idx);
+  message('Editing interval. Save to apply your changes.');
+}
+
+function removeInterval(row) {
+  if (editing === row) clearDraft();
+  intervals = intervals.filter(interval => interval !== row);
+  changed = true;
+  showIntervals();
+  message('Interval removed.');
+}
+
+function showIntervals() {
+  const list = $('intervals');
+  list.replaceChildren();
+
+  function addRow(start, end, interval) {
+    const tr = list.insertRow();
+    const title = {uncertain: 'Uncertain', pause: 'Pause'};
+    const label = interval?.kind === 'pattern' ? `Pattern · ${interval.family}` : title[interval?.kind];
+    tr.insertCell().textContent = label ?? 'Unreviewed';
+    tr.classList.toggle('unreviewed', !interval);
+    tr.insertCell().textContent = start === end ? String(start) : `${start}–${end}`;
+    const actions = tr.insertCell();
+    function addButton(label, action) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.onclick = action;
+      actions.append(button);
+    }
+    addButton('First', () => showFrame(start));
+    if (end !== start) addButton('Last', () => showFrame(end));
+    if (interval) {
+      addButton('Edit', () => editInterval(interval));
+      addButton('Remove', () => removeInterval(interval));
+    }
+  }
+
+  let start = firstIndex;
+  for (const interval of intervals) {
+    const first = interval.first.frame_idx;
+    const last = interval.last.frame_idx;
+    if (start < first) addRow(start, first - 1);
+    addRow(first, last, interval);
+    start = last + 1;
+  }
+  if (start <= lastIndex) addRow(start, lastIndex);
+}
+
+$('frame-number').min = firstIndex;
+$('frame-number').max = lastIndex;
+$('navigate').onsubmit = event => {
+  event.preventDefault();
+  showFrame($('frame-number').valueAsNumber);
+};
+$('previous').onclick = () => showFrame(current - 1);
+$('next').onclick = () => showFrame(current + 1);
+$('retry').onclick = () => showFrame(current);
+document.addEventListener('keydown', event => {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+      event.target.closest('input, select, button, textarea')) return;
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    event.preventDefault();
+    showFrame(current + (event.key === 'ArrowLeft' ? -1 : 1));
+  }
+});
+$('mark-first').onclick = () => {
+  if (!readyFrame) return;
+  first = endpoint(readyFrame);
+  showDraft();
+};
+$('mark-last').onclick = () => {
+  if (!readyFrame) return;
+  last = endpoint(readyFrame);
+  showDraft();
+};
+$('classification').onchange = showDraft;
+$('family').oninput = showDraft;
+$('cancel').onclick = () => {
+  clearDraft();
+  message('Draft cleared.');
+};
+$('interval').onsubmit = event => {
+  event.preventDefault();
+  const kind = $('classification').value;
+  try {
+    if (!first || !last) throw Error('Mark both the first and last observed frames.');
+    const candidate = {kind, family: kind === 'pattern' ? $('family').value : null, first, last};
+    intervals = validateIntervals([...intervals.filter(row => row !== editing), candidate]);
+    changed = true;
+    clearDraft();
+    showIntervals();
+    message('Interval saved.');
+  } catch (error) {
+    message(error.message, true);
+  }
+};
+
+$('download').onclick = () => {
+  if (hasDraft()) {
+    message('Save or cancel the current draft before downloading.', true);
+    return;
+  }
+  const body = JSON.stringify({...reportHeader, intervals}, null, 2) + '\n';
+  const url = URL.createObjectURL(new Blob([body], {type: 'application/json'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `pattern-intervals-${firstIndex}-${lastIndex}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  changed = false;
+  message('JSON download started.');
+};
+$('import').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const file = $('file').files[0];
+  $('file').value = '';
+  if (!file) return;
+  $('import').disabled = true;
+  try {
+    const candidate = validateReport(JSON.parse(await file.text()));
+    if ((changed || intervals.length || hasDraft()) &&
+        !window.confirm('Replace the current review and any interval draft with this JSON?')) return;
+    intervals = candidate;
+    changed = false;
+    clearDraft();
+    showIntervals();
+    message('Review imported.');
+  } catch (error) {
+    message('Import failed. ' + error.message, true);
+  } finally {
+    $('import').disabled = false;
+  }
+};
+window.addEventListener('beforeunload', event => {
+  if (changed || hasDraft()) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+});
+showFrame(firstIndex);
+showDraft();
+showIntervals();
+</script>
+</body>
+</html>

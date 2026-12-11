@@ -284,6 +284,7 @@ def export_source_review(video: Path, out: Path, *, at: float | None = None,
                          before: float | None = None, after: float | None = None, max_frames: int = 120,
                          frames: tuple[int, int] | None = None,
                          seed_track: Path | None = None,
+                         pattern_intervals: bool = False,
                          include_frames: tuple[int, ...] = (),
                          source_validator: Callable[[str, list[float], tuple[int, int]], None] | None = None,
                          ) -> dict:
@@ -297,6 +298,8 @@ def export_source_review(video: Path, out: Path, *, at: float | None = None,
     import math
     import shutil
 
+    if pattern_intervals and (seed_track is not None or include_frames):
+        raise ValueError('--pattern-intervals requires consecutive source frames without --seed-track')
     if frames is not None:
         if at is not None:
             raise ValueError('choose either --frames FIRST LAST or --at, not both')
@@ -421,11 +424,31 @@ def export_source_review(video: Path, out: Path, *, at: float | None = None,
                 manifest['seed_context'] = dict(seed_context, source_sha256=source_hash,
                                                tracker_report_sha256=overlay['tracker_report_sha256'])
         (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
-        _write_source_review_page(out, manifest, overlay)
+        if pattern_intervals:
+            _write_pattern_interval_page(out, manifest)
+        else:
+            _write_source_review_page(out, manifest, overlay)
         return manifest
     except BaseException:
         shutil.rmtree(out)
         raise
+
+
+def _write_pattern_interval_page(out: Path, manifest: dict) -> None:
+    from hashlib import sha256
+
+    rows = manifest['frames']
+    native_frames = [{key: row[key] for key in ('frame_idx', 'source_pts_s', 't',
+                                               'image', 'image_sha256')} for row in rows]
+    native_digest = sha256(json.dumps(native_frames, separators=(',', ':')).encode()).hexdigest()
+    binding = {key: manifest[key] for key in ('source_sha256', 'clock', 'timestamp_mode',
+                                             'source_pts_offset_s', 'frame_index', 'width', 'height')}
+    binding.update(first_frame_idx=rows[0]['frame_idx'], last_frame_idx=rows[-1]['frame_idx'],
+                   native_frames_sha256=native_digest)
+    page_data = {'binding': binding, 'frames': native_frames}
+    template = Path(__file__).with_name('pattern_interval_review.html').read_text()
+    page = template.replace('<!--PAGE-DATA-->', json.dumps(page_data).replace('<', '\\u003c'))
+    (out / 'index.html').write_text(page)
 
 
 def _write_source_review_page(out: Path, manifest: dict, overlay: dict | None = None) -> None:
