@@ -223,13 +223,28 @@ requires `ffprobe` to read the original source timestamps.
 
 The evaluator runs the same full-session recognizer as
 `patterns --window-seconds 12` and looks up its existing windows for each
-reviewed original frame. Before comparing, it checks that the current decoder
-clock and frame count agree with the native clock. The tolerance is one
-microsecond. When the named detector stream is still beside the analysis, it
-also checks the stream's SHA-256 and the timestamps of its saved detections.
-Without that stream, verification covers the current decoder and the metadata
-recorded in the analysis. The comparison uses the decoder time for window
-lookup, with exact native times retained at each review endpoint.
+reviewed original frame. You can repeat `--window-seconds` to compare several
+widths in one invocation. Widths must be finite, positive and distinct. The
+evaluator verifies the source video, frame clocks, gallery and available detector
+stream once per invocation. Each width gets its own complete report.
+
+```sh
+juggletrack pattern-review-eval practice.mp4 practice-analysis/analysis.json review.json \
+  --gallery pattern-review --window-seconds 6 --window-seconds 12 --out comparison.json
+```
+
+One width writes the same `pattern_review_eval` JSON object as before. Multiple
+widths write one atomic object with `kind: "pattern_review_eval_batch"`,
+`schema_version: 1` and a `reports` list in request order. Each list entry is
+the full single-width report, including the analysis hash. The terminal prints
+a heading for each width. Before comparing, the evaluator checks that the
+current decoder clock and frame count agree with the native clock. The
+tolerance is one microsecond. When the named detector stream is still beside
+the analysis, it also checks the stream's SHA-256 and the timestamps of its
+saved detections. Without that stream, verification covers the current decoder
+and the metadata recorded in the analysis. The comparison uses the decoder
+time for window lookup, with exact native times retained at each review
+endpoint.
 
 Human intervals include both endpoint frames, and model windows include their
 left edge. A model window's right edge belongs to the next window, with the

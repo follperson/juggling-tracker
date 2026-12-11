@@ -505,15 +505,22 @@ def pattern_review_eval(
     analysis_json: Path = typer.Argument(..., exists=True, dir_okay=False),
     review_json: Path = typer.Argument(..., exists=True, dir_okay=False),
     gallery: Path = typer.Option(..., exists=True, help="Original source-review gallery or manifest"),
-    window_seconds: float = typer.Option(..., help="Use this width for full-session pattern windows"),
+    window_seconds: list[float] = typer.Option(
+        ..., help="Use this width for full-session pattern windows; repeat for a batch"
+    ),
     out: Path = typer.Option(..., help="Write the evaluated source frames to a new JSON file"),
 ) -> None:
     """Compare human pattern intervals with existing local-window recognition."""
     import hashlib
 
-    from juggletrack.eval.pattern_review import detector_clock_sidecar, evaluate_pattern_review
+    from juggletrack.eval.pattern_review import (
+        validate_pattern_review_widths,
+        detector_clock_sidecar,
+        evaluate_pattern_review_batch,
+    )
 
     try:
+        validate_pattern_review_widths(window_seconds)
         manifest = gallery / "manifest.json" if gallery.is_dir() else gallery
         inputs = [video, analysis_json, review_json, manifest]
         _check_report_output(out, inputs)
@@ -524,16 +531,25 @@ def pattern_review_eval(
         sidecar = detector_clock_sidecar(analysis_json, session)
         if sidecar is not None:
             _check_report_output(out, [sidecar])
-        report = evaluate_pattern_review(
+        reports = evaluate_pattern_review_batch(
             video, session, review_json.read_bytes(), manifest.read_bytes(),
             window_seconds=window_seconds, sidecar=sidecar,
         )
-        report["analysis_sha256"] = hashlib.sha256(analysis_data).hexdigest()
+        analysis_hash = hashlib.sha256(analysis_data).hexdigest()
+        for report in reports:
+            report["analysis_sha256"] = analysis_hash
+        document = reports[0] if len(reports) == 1 else {
+            "schema_version": 1, "kind": "pattern_review_eval_batch", "reports": reports,
+        }
         with _atomic_report(out, overwrite=False) as path:
-            path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+            path.write_text(json.dumps(document, indent=2, allow_nan=False) + "\n")
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
-    _show_pattern_review(report)
+    for report in reports:
+        if len(reports) > 1:
+            width_label = str(report["window_seconds"]).removesuffix(".0")
+            typer.echo(f"Pattern verdicts for {width_label}s windows")
+        _show_pattern_review(report)
     typer.echo(f"Pattern verdict report -> {out}")
 
 

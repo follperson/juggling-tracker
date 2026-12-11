@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+from unittest.mock import Mock, call
 
 import pytest
 from typer.testing import CliRunner
@@ -180,3 +181,87 @@ def test_pattern_review_checks_saved_detector_clock(tmp_path, artifacts):
         else:
             assert result.exit_code != 0 and "native clock at frame 5" in cli_words(result.output)
             assert not report.exists()
+
+
+def test_pattern_review_batch_keeps_single_report_and_orders_widths(tmp_path, artifacts):
+    video, gallery, analysis, _, _, review = artifacts
+    review_json = tmp_path / "portable-batch.json"
+    review_json.write_text(json.dumps(review))
+    single_reports = []
+    for width in (6, 3, 3.0000000000000004):
+        out = tmp_path / f"single-{width}.json"
+        result = CliRunner().invoke(app, [
+            "pattern-review-eval", str(video), str(analysis), str(review_json),
+            "--gallery", str(gallery), "--window-seconds", str(width), "--out", str(out),
+        ])
+        assert result.exit_code == 0, result.output
+        single_reports.append(json.loads(out.read_bytes()))
+    batch_out = tmp_path / "batch.json"
+    result = CliRunner().invoke(app, [
+        "pattern-review-eval", str(video), str(analysis), str(review_json),
+        "--gallery", str(gallery), "--window-seconds", "6", "--window-seconds", "3",
+        "--window-seconds", "3.0000000000000004", "--out", str(batch_out),
+    ])
+    assert result.exit_code == 0, result.output
+    batch = json.loads(batch_out.read_bytes())
+    assert batch == {"schema_version": 1, "kind": "pattern_review_eval_batch",
+                     "reports": single_reports}
+    assert [report["window_seconds"] for report in batch["reports"]] == [6.0, 3.0, 3.0000000000000004]
+    assert batch["reports"][0]["analysis_sha256"] == sha256_file(analysis)
+    assert "Pattern verdicts for 6s windows" in result.output
+    assert "Pattern verdicts for 3s windows" in result.output
+    assert "Pattern verdicts for 3.0000000000000004s windows" in result.output
+    assert batch["reports"][0]["counts"] != batch["reports"][1]["counts"]
+
+
+def test_pattern_review_batch_verifies_source_once(tmp_path, artifacts, monkeypatch):
+    import juggletrack.eval.pattern_review as evaluator
+
+    video, gallery, analysis, session, _, review = artifacts
+    review_json = tmp_path / "portable-once.json"
+    review_json.write_text(json.dumps(review))
+    sidecar = analysis.with_name("detections.jsonl")
+    session.meta.update(detector_source_sha256=sha256_file(video),
+                        detector_detections_filename=sidecar.name)
+    payload = (Detection(frame_idx=5, t=3.0, x=.4, y=.5).model_dump_json() + "\n").encode()
+    sidecar.write_bytes(payload)
+    session.meta["detector_detections_sha256"] = hashlib.sha256(payload).hexdigest()
+    analysis.write_text(session.model_dump_json())
+
+    checks = {}
+    for name in ("_source_frame_pts", "_check_source_clock", "_check_sidecar", "sha256_file"):
+        checks[name] = Mock(wraps=getattr(evaluator, name))
+        monkeypatch.setattr(evaluator, name, checks[name])
+    out = tmp_path / "verified-once.json"
+    result = CliRunner().invoke(app, [
+        "pattern-review-eval", str(video), str(analysis), str(review_json),
+        "--gallery", str(gallery), "--window-seconds", "6", "--window-seconds", "3",
+        "--out", str(out),
+    ])
+    assert result.exit_code == 0, result.output
+    checks["_source_frame_pts"].assert_called_once_with(video)
+    checks["_check_source_clock"].assert_called_once()
+    checks["_check_sidecar"].assert_called_once()
+    assert checks["sha256_file"].call_args_list == [call(video), call(video)]
+
+
+def test_pattern_review_batch_rejects_bad_widths_before_analysis_read(tmp_path, artifacts, monkeypatch):
+    video, gallery, analysis, _, _, review = artifacts
+    review_json = tmp_path / "portable-invalid-width.json"
+    review_json.write_text(json.dumps(review))
+
+    def unexpected_read(*args, **kwargs):
+        raise AssertionError("analysis read should follow width validation")
+
+    monkeypatch.setattr("juggletrack.cli._read_analysis", unexpected_read)
+    for widths, message in [(["6", "6"], "distinct"), (["0"], "finite and positive"),
+                            (["nan"], "finite and positive")]:
+        out = tmp_path / f"invalid-{'-'.join(widths)}.json"
+        args = ["pattern-review-eval", str(video), str(analysis), str(review_json),
+                "--gallery", str(gallery)]
+        for width in widths:
+            args += ["--window-seconds", width]
+        args += ["--out", str(out)]
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code != 0 and message in cli_words(result.output), result.output
+        assert not out.exists()
