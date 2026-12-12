@@ -219,3 +219,64 @@ def test_marked_summary_reports_no_starts_and_unavailable_telemetry(tmp_path):
             in result.output)
     evidence = json.loads(out.read_text())['trials'][0]['provisional_source_evidence']
     assert evidence['status_counts'] is None
+
+
+def test_assisted_replay_requires_verified_parent_and_preserves_raw_gate(tmp_path):
+    video = tmp_path / 'practice.mp4'
+    write_test_video(video, n_frames=48, fps=12)
+    raw = tmp_path / 'detections.jsonl'
+    raw.write_bytes(b'')
+    edited = tmp_path / 'edited.jsonl'
+    edited.write_text('{"frame_idx":12,"t":1,"x":0.5,"y":0.1}\n')
+    timeline = tmp_path / 'timeline.json'
+    labels = tmp_path / 'review.json'
+    report = tmp_path / 'report.json'
+
+    def digest(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    labels.write_text(json.dumps(dict(
+        schema_version=1, source_sha256=digest(video), review_method='human',
+        trials=[dict(id='quiet', kind='no_loss', first_frame=1, last_frame=47)])))
+    cli = CliRunner()
+    live = cli.invoke(app, ['live', str(video), '--detections', str(edited), '--no-display',
+                            '--drop-timeline', str(timeline), '--provisional-drops'])
+    assert live.exit_code == 0, live.output
+    args = ['drop-warning-eval', str(video), str(timeline), str(edited), str(labels),
+            '--out', str(report)]
+    assisted = [*args, '--parent-detections', str(raw)]
+    assert cli.invoke(app, args).exit_code != 0
+    assert cli.invoke(app, assisted).exit_code != 0
+    meta = dict(detector_binding_version=1, detector_source_sha256=digest(video),
+                detector_detections_sha256=digest(raw), detector_detections_filename=raw.name)
+    analysis = tmp_path / 'analysis.json'
+    analysis.write_text(json.dumps({'meta': dict(meta, detector_source_sha256='0' * 64)}))
+    assert cli.invoke(app, assisted).exit_code != 0
+    analysis.write_text(json.dumps({'meta': meta}))
+    raw.write_bytes(b'\n')
+    assert cli.invoke(app, assisted).exit_code != 0
+    raw.write_bytes(b'')
+    original = edited.read_bytes()
+    edited.write_bytes(original + b'\n')
+    assert cli.invoke(app, assisted).exit_code != 0
+    edited.write_bytes(original)
+    assert not report.exists()
+    complete = timeline.read_bytes()
+    timeline.write_text(json.dumps(dict(json.loads(complete), frames_processed=12)))
+    short = cli.invoke(app, assisted)
+    assert short.exit_code != 0 and 'cover all changed frames' in short.output
+    timeline.write_bytes(complete)
+    result = cli.invoke(app, assisted)
+    assert result.exit_code == 0, result.output
+    assert 'Reviewer-assisted replay' in result.output
+    score = json.loads(report.read_text())
+    assert score['purpose'] == 'reviewer_assisted_warning_comparison'
+    assert score['detections_sha256'] == digest(edited)
+    assert score['source_sha256'] == digest(video)
+    audit = score['assisted_comparison']
+    assert audit['parent_detections_sha256'] == digest(raw)
+    assert audit['edited_binding'] == 'unbound'
+    assert audit['changed_frames'] == [dict(frame_idx=12, order_only=False, before=[], after=[
+        dict(frame_idx=12, t=1., x=.5, y=.1, w=0., h=0., confidence=1.)])]
+    assert json.loads(timeline.read_text())['detector_source_binding'] == 'unbound'
+    assert cli.invoke(app, assisted).exit_code != 0

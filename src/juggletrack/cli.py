@@ -918,6 +918,9 @@ def drop_warning_eval(
     detections: Path = typer.Argument(..., exists=True, dir_okay=False, help="Detection stream used in replay"),
     review: Path = typer.Argument(..., exists=True, dir_okay=False, help="Source-bound reviewed trial JSON"),
     out: Path = typer.Option(..., help="New JSON report path"),
+    parent_detections: Path | None = typer.Option(
+        None, exists=True, dir_okay=False,
+        help="Score an assisted replay and list edits relative to this bound raw stream."),
     show_issues: bool = typer.Option(False, "--show-issues",
         help="List native issue frames, marked-ball fit evidence and unreviewed frame ranges."),
 ) -> None:
@@ -931,14 +934,18 @@ def drop_warning_eval(
     from juggletrack.pipeline.source_binding import sha256_file
 
     try:
-        _check_report_output(out, [video, timeline, detections, review])
+        inputs = [video, timeline, detections, review]
+        if parent_detections is not None:
+            inputs.extend([parent_detections, parent_detections.with_name("analysis.json")])
+        _check_report_output(out, inputs)
         source_hash = sha256_file(video)
         stream_hash = sha256_file(detections)
         timeline_bytes = timeline.read_bytes()
         review_bytes = review.read_bytes()
         recorded = strict_json_object(timeline_bytes, label="live timeline")
         labels = strict_json_object(review_bytes, label="review")
-        validate_timeline_binding(recorded, source_hash, stream_hash, require_all_file_clocks=True)
+        if parent_detections is None:
+            validate_timeline_binding(recorded, source_hash, stream_hash, require_all_file_clocks=True)
         if (type(labels.get("schema_version")) is not int
                 or labels["schema_version"] != 1 or labels.get("source_sha256") != source_hash):
             raise ValueError("review must use schema_version 1 and match the supplied video SHA-256")
@@ -957,7 +964,15 @@ def drop_warning_eval(
                     raise ValueError("source marks require a decodable source frame")
                 image = decoded[2]
                 source_size = (image.shape[1], image.shape[0])
-        result = score_warning_trials(recorded, pts, labels.get("trials"), source_size=source_size)
+        if parent_detections is None:
+            result = score_warning_trials(recorded, pts, labels.get("trials"), source_size=source_size)
+        else:
+            from juggletrack.eval.assisted_warning import score_assisted_warning
+
+            result = score_assisted_warning(
+                video, parent_detections, detections, recorded, pts, labels.get("trials"),
+                source_hash=source_hash, stream_hash=stream_hash, source_size=source_size,
+            )
         if sha256_file(video) != source_hash:
             raise ValueError("video changed while reading source timestamps")
         result.update(source_sha256=source_hash, detections_sha256=stream_hash,
@@ -968,6 +983,12 @@ def drop_warning_eval(
             temporary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
+    if parent_detections is not None:
+        changes = result["assisted_comparison"]["changed_frames"]
+        reordered = sum(change["order_only"] for change in changes)
+        typer.echo(f"Reviewer-assisted replay. Detection content changed on "
+                   f"{len(changes) - reordered} frame(s). Only the order changed on "
+                   f"{reordered} frame(s). Exclude from automatic accuracy results.")
     typer.echo(f"Scored {len(result['trials'])} reviewed trials. Report saved to {out}")
     for kind, label in (("loss", "loss"), ("no_loss", "no-loss")):
         marked = [t["provisional_source_evidence"] for t in result["trials"]

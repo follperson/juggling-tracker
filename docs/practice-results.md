@@ -16,6 +16,21 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Reviewing corrected detections
+
+On one familiar 683-frame phone recording, a reviewer added 12 ball
+positions to investigate a restart. Saving those edits also changed the
+order of existing proposals on 107 other frames. The previous warning
+scorer rejected the edited stream. The [assisted comparison](drop-audit.md#score-a-replay-after-correcting-detections)
+now records all 119 changed frames and distinguishes the 107 order-only
+changes. The original detector score remained byte-identical.
+
+Both builds reported the same nine catches on the original stream and
+the same eleven on the edited stream, including fits and confirmation
+times. The edits themselves shifted other reported catches. This test
+measures the ability to audit a correction. It provides no evidence of
+better automatic counting or advance warnings.
+
 ## False detections on frames with no visible juggling balls
 
 Two independent source-only reviewers examined 33 frames sampled across three

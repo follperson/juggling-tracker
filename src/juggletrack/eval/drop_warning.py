@@ -288,10 +288,15 @@ def score_warning_trials(timeline: dict, pts: list[float], trials: list[dict], *
     and absent diagnostic telemetry yield explicit unscorable cells, never zeros.
     Only scorable no-loss trials contribute to each signal's exposure denominator.
     """
-    ordered = _checked_trials(pts, trials)
-    _checked_source_marks(ordered, source_size, len(pts))
     validate_timeline_binding(timeline, timeline.get('source_sha256'),
                               timeline.get('detections_sha256'), require_all_file_clocks=True)
+    return _score_replay(timeline, pts, trials, source_size=source_size)
+
+
+def _score_replay(timeline, pts, trials, *, source_size):
+    """Shared arithmetic after validating the raw or reviewer-assisted replay."""
+    ordered = _checked_trials(pts, trials)
+    _checked_source_marks(ordered, source_size, len(pts))
     # Validate all native positions once, then index issue frames independently of estimates.
     evidence = summarize_interval_timeline(timeline, pts, 0, len(pts)-1)
     counter_reason = _counter_receipts(timeline, pts)

@@ -245,3 +245,35 @@ detections to regenerate it. Verified native timestamps are required for a
 file-timing score.
 
 [Field evidence on three recordings](practice-results.md#drop-signal-timing-on-reviewed-losses)
+
+## Score a replay after correcting detections
+
+Keep the original detector JSONL beside its matching `analysis.json`.
+Save your corrected detections in a separate file. Use the original video
+and the same source-only trial labels for both runs. For example, after
+scoring the original stream above, run
+
+```sh
+juggletrack live practice.mp4 --detections review/edited.jsonl --no-display \
+  --drop-timeline review/edited-timeline.json --provisional-drops
+juggletrack drop-warning-eval practice.mp4 review/edited-timeline.json \
+  review/edited.jsonl trials.json --parent-detections review/detector/detections.jsonl \
+  --out review/assisted-score.json --show-issues
+```
+
+The default scorer still requires a verified detector stream. Use
+`--parent-detections` only for a reviewer-assisted comparison. The option
+checks the selected raw stream against the recording and checks the edited
+file against its live timeline. Each row needs a zero-based source frame
+and a timestamp within 1 ms of that frame's presentation time relative to
+the start. Replay through the last change. A copy with no changed frames
+does not qualify.
+
+Read `assisted_comparison.changed_frames` to see the ordered detections
+before and after each change. An empty list on one side means that frame
+gained its first detection or lost its last. When `order_only` is true,
+the same detections appeared in a different order. The report records the
+hashes of both streams, the source, the timeline and the trial labels.
+The reviewer selects the reference stream. The comparison cannot verify
+who made the edits or how they were produced. Keep assisted results out
+of automatic warning accuracy figures.
