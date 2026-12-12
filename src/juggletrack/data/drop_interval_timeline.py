@@ -6,13 +6,20 @@ import math
 
 def validate_timeline_binding(timeline: dict, source_hash: str, detections_hash: str, *,
                               require_all_file_clocks: bool = False) -> None:
+    validate_replay_timeline(timeline, source_hash, detections_hash,
+                             require_all_file_clocks=require_all_file_clocks)
+    if timeline.get('detector_source_binding') != 'verified_detector_source':
+        raise ValueError('malformed or unbound provisional timeline: detector source binding missing')
+
+
+def validate_replay_timeline(timeline: dict, source_hash: str, detections_hash: str, *,
+                             require_all_file_clocks: bool = True) -> None:
+    """Check stream identity and clock independently of raw detector provenance."""
     if timeline.get('schema_version') != 1:
         raise ValueError('malformed or unbound provisional timeline: schema missing')
     if (timeline.get('source_sha256') != source_hash
             or timeline.get('detections_sha256') != detections_hash):
         raise ValueError('malformed or unbound provisional timeline: source/detections hashes mismatch')
-    if timeline.get('detector_source_binding') != 'verified_detector_source':
-        raise ValueError('malformed or unbound provisional timeline: detector source binding missing')
     segments = timeline.get('clock_segments')
     if (timeline.get('event_clock') != 'source_seconds_zero_at_first_frame'
             or not isinstance(segments, list) or not segments
