@@ -54,7 +54,7 @@ tracker and its catch decisions are unchanged.
 On one familiar 683-frame phone recording, a reviewer added 12 ball
 positions to investigate a restart. Saving those edits also changed the
 order of existing proposals on 107 other frames. The previous warning
-scorer rejected the edited stream. The [assisted comparison](drop-audit.md#measure-when-a-signal-reached-the-live-tracker)
+scorer rejected the edited stream. The [assisted comparison](drop-audit.md#score-a-replay-after-correcting-detections)
 now records all 119 changed frames and distinguishes the 107 order-only
 changes. The original detector score remained byte-identical.
 
