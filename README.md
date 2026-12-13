@@ -52,7 +52,21 @@ Press Ctrl-C once to finish a take early. Let the recorder check the video
 and print its saved path before starting the next take.
 The video retains gaps in the camera timestamps. `capture.json` records the
 note, start time, requested duration, and the finished video's dimensions,
-duration and frame count. If a camera stops sending frames while it stays
+duration and frame count.
+
+If two consecutive frames are at least 100 ms apart, the terminal shows
+the number of long intervals and where to replay the longest one. Check
+that part of the video before trusting the catch count. A take can reach
+its requested duration and still have a gap.
+
+In `capture.json`, `timestamp_gaps` lists each interval with the zero-based
+frame numbers on either side and times in seconds from the first displayed
+frame. The interval includes the normal time between frames. It cannot
+tell you how many throws or camera frames were missed. An empty list means
+no interval reached the threshold. A null value means the timestamps could
+not be checked. Each continuation has its own clock.
+
+If a camera stops sending frames while it stays
 connected, the helper closes the camera and saves the frames it received.
 The receipt gives the `stop_reason` (`capture_timeout` for a stalled take
 or `user_interrupt` for Ctrl-C). A `partial` value of `true` means the video

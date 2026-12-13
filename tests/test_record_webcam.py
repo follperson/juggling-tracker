@@ -3,6 +3,7 @@
 import datetime as dt
 import errno
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "record_webcam.py"
+_spec = importlib.util.spec_from_file_location("record_webcam", SCRIPT)
+_record_webcam = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_record_webcam)
 
 
 def _run(*args, env):
@@ -92,7 +96,9 @@ def fake_capture(tmp_path):
         "    i = args.index(flag); del args[i:i + 2]\n"
         "args[args.index('-f') + 1] = 'lavfi'\n"
         "duration = os.environ.get('CAPTURE_SOURCE_DURATION', '0.4')\n"
-        "args[args.index('-i') + 1] = f'testsrc2=size=1280x720:rate=30:duration={duration},select=not(eq(n\\,2))'\n"
+        "omitted = [int(value) for value in os.environ.get('CAPTURE_OMIT_FRAMES', '2').split(',') if value]\n"
+        "selection = '+'.join(rf'eq(n\\,{frame})' for frame in omitted) or '0'\n"
+        "args[args.index('-i') + 1] = f'testsrc2=size=1280x720:rate=30:duration={duration},select=not({selection})'\n"
         "args[args.index('-c:v') + 1:args.index('-c:v') + 2] = ['rawvideo', '-threads:v', '1']\n"
         "if mode.startswith('interrupt') or mode == 'reconnect-second-fail' or os.environ.get('CAPTURE_FAIL'):\n"
         f"    subprocess.run([{ffmpeg!r}, *args], check=True)\n"
@@ -176,6 +182,63 @@ def test_synthetic_capture_preserves_video_clock_and_packages_for_review(tmp_pat
     clock = manifest["video"]["native_pts_clock"]
     assert clock["available"] is True
     assert clock["span_seconds"] == pytest.approx(pts[-1] - pts[0], abs=1e-5)
+
+
+def test_complete_take_records_multiple_internal_timestamp_gaps(tmp_path, fake_capture):
+    env, _ = fake_capture
+    env.update(CAPTURE_CALL_LOG="1", CAPTURE_SOURCE_DURATION="0.8",
+               CAPTURE_OMIT_FRAMES="2,3,7,8,9")
+    out = tmp_path / "timestamp-gaps"
+    result = _run("--out", out, "--seconds", "0.8", "--camera", "2",
+                  "--reconnect-after", "0", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads((out / "capture.json").read_text())
+    gaps = receipt["timestamp_gaps"]
+    assert gaps == [
+        {"first_frame": 1, "last_frame": 2, "start_seconds": pytest.approx(1 / 30, abs=1e-6),
+         "end_seconds": pytest.approx(4 / 30, abs=1e-6), "interval_seconds": pytest.approx(0.1, abs=1e-6)},
+        {"first_frame": 4, "last_frame": 5, "start_seconds": pytest.approx(6 / 30, abs=1e-6),
+         "end_seconds": pytest.approx(10 / 30, abs=1e-6), "interval_seconds": pytest.approx(4 / 30, abs=1e-6)},
+    ]
+    assert receipt["stop_reason"] == "duration_reached"
+    assert receipt["partial"] is False
+    assert "Timestamp gap" in result.stdout + result.stderr
+    assert "0.133" in result.stdout + result.stderr
+    assert len(Path(env["CAPTURE_CALL"]).read_text().splitlines()) == 1
+    assert not (out / "continuation").exists()
+
+
+def test_single_missing_frame_has_no_timestamp_gap_notice(tmp_path, fake_capture):
+    env, _ = fake_capture
+    env.update(CAPTURE_CALL_LOG="1", CAPTURE_SOURCE_DURATION="0.8", CAPTURE_OMIT_FRAMES="2")
+    out = tmp_path / "single-small-gap"
+    result = _run("--out", out, "--seconds", "0.8", "--camera", "2",
+                  "--reconnect-after", "0", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads((out / "capture.json").read_text())
+    assert receipt["timestamp_gaps"] == []
+    assert "Timestamp gap" not in result.stdout + result.stderr
+
+
+def test_timestamp_gap_probe_validation_and_presentation_order():
+    stream = {"nb_frames": "4", "time_base": "1/1000"}
+    # Packet order can differ from presentation order with B frames. Timestamps
+    # are relative to the first displayed frame even when the stream starts later.
+    probe = {"packets": [{"pts": 7200}, {"pts": 7000}, {"pts": 7400}, {"pts": 7100}]}
+    gaps = _record_webcam._timestamp_gaps(probe, stream)
+    assert gaps == [
+        {"first_frame": 0, "last_frame": 1, "start_seconds": pytest.approx(0.0),
+         "end_seconds": pytest.approx(0.1), "interval_seconds": pytest.approx(0.1)},
+        {"first_frame": 1, "last_frame": 2, "start_seconds": pytest.approx(0.1),
+         "end_seconds": pytest.approx(0.2), "interval_seconds": pytest.approx(0.1)},
+        {"first_frame": 2, "last_frame": 3, "start_seconds": pytest.approx(0.2),
+         "end_seconds": pytest.approx(0.4), "interval_seconds": pytest.approx(0.2)},
+    ]
+    assert _record_webcam._timestamp_gaps({}, stream) is None
+    assert _record_webcam._timestamp_gaps({"packets": [{"pts": 1}]}, stream) is None
+    assert _record_webcam._timestamp_gaps(
+        {"packets": [{"pts": 1}, {"pts": 1}, {"pts": 3}, {"pts": 4}]}, stream
+    ) is None
 
 
 def test_existing_destination_and_invalid_arguments_never_open_camera(tmp_path, fake_capture):
