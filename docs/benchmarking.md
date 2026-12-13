@@ -576,6 +576,22 @@ within that group. Rows with missing fits or unclear color evidence are listed
 separately. Registered-color matches also require compatible saved profiles
 or enrollment records.
 
+Open `timing_review.pairs` to see whether a correction moved the estimated
+catch or changed when the live count appeared. Both deltas are in seconds,
+new minus old. Positive values mean later. For example, `estimate_delta_s`
+of 0.048 and `issue_delta_s` of −0.252 mean the estimate moved 48 ms later
+while the count appeared 252 ms earlier. The issue delta uses native
+presentation timestamps. It is null if either confirmation occurred only
+at finalization.
+
+An `exact_geometry` pair has a unique matching fit. A `same_interval`
+pair has different fitted geometry but identical observed start and end
+times. The latter requires a single eligible confirmation with that interval
+and evidence context in each complete ledger. These pairs remain unmatched
+in the geometry counts. Confirm physical identity on video before drawing
+conclusions. Use `unpaired_old` and `unpaired_new` to locate the other
+estimates and their confirmation frames, including ambiguous duplicates.
+
 The script checks the recorded source hashes, final timestamps and native issue
 clocks. Review the indexed frames on the original video to judge whether an
 unmatched catch was real.
