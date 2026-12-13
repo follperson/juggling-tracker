@@ -16,6 +16,48 @@ def load_ledger(path):
     return parse_ledger(Path(path).read_bytes())
 
 
+def _clock_row(index, row):
+    fit = row.get('fit')
+    return dict(index=index, estimated_event_t=row['estimated_event_t'],
+                frame_idx=row['frame_idx'], phase=row['phase'],
+                source_pts_s=row['source_pts_s'], state_t=row['state_t'],
+                observed_interval_s=[fit['t_start'], fit['t_end']] if fit else None)
+
+
+def _timing_review(old, new, retained, intervals):
+    """Keep timing leads separate from the exact geometry regression counts."""
+    links = {r['old_index']: (r['new_index'], 'exact_geometry') for r in retained}
+    # Test uniqueness before removing exact matches. Two simultaneous fits
+    # can otherwise leave a seemingly unique but ambiguous interval behind.
+    for key, left in intervals[0].items():
+        right = intervals[1].get(key, [])
+        if len(left) == len(right) == 1 and left[0] not in links:
+            links[left[0]] = (right[0], 'same_interval')
+
+    pairs = []
+    for i, (j, basis) in sorted(links.items()):
+        a, b = old[i-1], new[j-1]
+        both_live = a['phase'] == b['phase'] == 'feed'
+        pairs.append(dict(
+            old_index=i, new_index=j, basis=basis,
+            old=_clock_row(i, a), new=_clock_row(j, b),
+            estimate_delta_s=b['estimated_event_t'] - a['estimated_event_t'],
+            issue_delta_s=b['source_pts_s'] - a['source_pts_s'] if both_live else None,
+        ))
+    linked_new = {j for j, _ in links.values()}
+    remaining_old = [_clock_row(i, row) for i, row in enumerate(old, 1) if i not in links]
+    remaining_new = [_clock_row(j, row) for j, row in enumerate(new, 1) if j not in linked_new]
+    return dict(
+        pairs=pairs,
+        unpaired_old_indices=[r['index'] for r in remaining_old],
+        unpaired_new_indices=[r['index'] for r in remaining_new],
+        unpaired_old=remaining_old, unpaired_new=remaining_new,
+        interpretation='Seconds, new minus old. Only feed confirmations have live issue times. '
+        'Same-interval pairs share observed time bounds and evidence context. '
+        'They remain unmatched by geometry and need video review for physical identity.',
+    )
+
+
 def compare(old, new):
     a, b = old['catch_events'], new['catch_events']
     if a['source_sha256'] != b['source_sha256']:
@@ -24,6 +66,7 @@ def compare(old, new):
         raise ValueError('incomparable close-out timestamps (different processed horizons)')
     validate_clock_mapping(a['confirmations'] + b['confirmations'])
     groups = [defaultdict(list), defaultdict(list)]
+    intervals = [defaultdict(list), defaultdict(list)]
     unavailable = [[], []]
     for side, (data, block) in enumerate(((old, a), (new, b))):
         has_color, color_key = color_context(data)
@@ -35,6 +78,8 @@ def compare(old, new):
             key = (geometry_key(row['fit']), evidence,
                    color_key if evidence == 'registered_color_cohort' else None)
             groups[side][key].append(index)
+            fit = row['fit']
+            intervals[side][(fit['t_start'], fit['t_end'], *key[1:])].append(index)
     retained, ambiguous, unmatched = [], [], [[], []]
     retained_count = 0
     for key in dict.fromkeys([*groups[0], *groups[1]]):
@@ -67,6 +112,8 @@ def compare(old, new):
                 unmatched_old_count=len(a['confirmations'])-retained_count,
                 unmatched_new_count=len(b['confirmations'])-retained_count,
                 unmatchable_old=unavailable[0], unmatchable_new=unavailable[1],
+                timing_review=_timing_review(a['confirmations'], b['confirmations'],
+                                             retained, intervals),
                 interpretation='Exact matches share fitted coefficients and observed time bounds. '
                 'A refit can describe the same physical flight. Repeated fits retain multiplicity. '
                 'Use the original video to judge an unmatched catch.')

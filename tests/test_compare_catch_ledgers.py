@@ -207,3 +207,97 @@ def test_equal_eight_counts_can_hide_a_geometry_swap():
     assert result['old_count'] == result['new_count'] == 8
     assert result['retained_geometry_count'] == 7
     assert result['unmatched_old_indices'] == result['unmatched_new_indices'] == [1]
+
+
+def test_timing_review_pairs_exact_and_refit_rows_on_native_clocks():
+    a, b = ledger(), ledger()
+    old = a['catch_events']['confirmations'][0]
+    new = b['catch_events']['confirmations'][0]
+    old.update(frame_idx=2, state_t=1.2, source_pts_s=1.2, estimated_event_t=.8)
+    new.update(frame_idx=5, state_t=2.7, source_pts_s=2.7, estimated_event_t=1.1)
+    new['fit']['id'] = 99
+    result = compare(a, b)['timing_review']
+    assert [(p['old_index'], p['new_index'], p['basis']) for p in result['pairs']] == [
+        (1, 1, 'exact_geometry')]
+    assert result['pairs'][0]['estimate_delta_s'] == pytest.approx(.3)
+    assert result['pairs'][0]['issue_delta_s'] == pytest.approx(1.5)
+    assert result['unpaired_old_indices'] == result['unpaired_new_indices'] == []
+
+    new['fit']['cx'] += .01
+    result = compare(a, b)['timing_review']
+    assert [(p['old_index'], p['new_index'], p['basis']) for p in result['pairs']] == [
+        (1, 1, 'same_interval')]
+    assert result['pairs'][0]['estimate_delta_s'] == pytest.approx(.3)
+    assert result['pairs'][0]['issue_delta_s'] == pytest.approx(1.5)
+
+
+def test_timing_review_requires_unique_interval_evidence_and_complete_input_candidates():
+    a, b = ledger(), ledger()
+    old, new = a['catch_events']['confirmations'][0], b['catch_events']['confirmations'][0]
+    new['fit']['cx'] += .01
+    # An exact neighbor makes the interval match ambiguous even after exact matching.
+    exact_neighbor = deepcopy(old)
+    exact_neighbor['fit']['cx'] = .8
+    a['catch_events']['confirmations'].append(exact_neighbor)
+    a['catches_total'] = 2
+    exact_new_neighbor = deepcopy(old)
+    b['catch_events']['confirmations'].append(exact_new_neighbor)
+    b['catches_total'] = 2
+    result = compare(a, b)['timing_review']
+    assert [(p['old_index'], p['new_index'], p['basis']) for p in result['pairs']] == [
+        (1, 2, 'exact_geometry')]
+    assert result['unpaired_old_indices'] == [2]
+    assert result['unpaired_new_indices'] == [1]
+
+    a, b = ledger(), ledger()
+    b['catch_events']['confirmations'][0]['evidence_source'] = 'registered_color_cohort'
+    result = compare(a, b)['timing_review']
+    assert result['pairs'] == []
+    assert result['unpaired_old_indices'] == result['unpaired_new_indices'] == [1]
+
+
+def test_timing_review_reports_additions_removals_and_missing_fits():
+    a, b = ledger(), ledger()
+    b['catch_events']['confirmations'][0]['fit']['cx'] += .1
+    b['catch_events']['confirmations'].append(deepcopy(b['catch_events']['confirmations'][0]))
+    b['catch_events']['confirmations'][1]['fit'] = None
+    b['catches_total'] = 2
+    result = compare(a, b)['timing_review']
+    assert [(p['old_index'], p['new_index']) for p in result['pairs']] == [(1, 1)]
+    assert result['unpaired_old_indices'] == []
+    assert result['unpaired_new_indices'] == [2]
+
+    b['catch_events']['confirmations'][0]['fit']['t_end'] = 1.1
+    result = compare(a, b)['timing_review']
+    assert result['unpaired_old_indices'] == [1]
+    assert result['unpaired_new_indices'] == [1, 2]
+    result = compare(b, a)['timing_review']
+    assert result['unpaired_old_indices'] == [1, 2]
+    assert result['unpaired_new_indices'] == [1]
+
+
+@pytest.mark.parametrize('phase', ['feed', 'finalize'])
+def test_timing_review_issue_delta_only_uses_feed_native_pts(phase):
+    a, b = ledger(), ledger()
+    old, new = a['catch_events']['confirmations'][0], b['catch_events']['confirmations'][0]
+    old.update(frame_idx=2, state_t=1.2, source_pts_s=1.2, estimated_event_t=.7)
+    new.update(frame_idx=5, state_t=2.7, source_pts_s=2.7, estimated_event_t=.7)
+    old['phase'] = new['phase'] = phase
+    if phase == 'finalize':
+        old.update(state_t=4., source_pts_s=4., frame_idx=9)
+        new.update(state_t=4., source_pts_s=4., frame_idx=9)
+    pair = compare(a, b)['timing_review']['pairs'][0]
+    assert pair['estimate_delta_s'] == 0.
+    if phase == 'feed':
+        assert pair['issue_delta_s'] == pytest.approx(1.5)
+    else:
+        assert pair['issue_delta_s'] is None
+
+
+def test_timing_review_can_show_estimate_movement_without_issue_movement():
+    a, b = ledger(), ledger()
+    a['catch_events']['confirmations'][0]['estimated_event_t'] = .8
+    b['catch_events']['confirmations'][0]['estimated_event_t'] = 1.25
+    pair = compare(a, b)['timing_review']['pairs'][0]
+    assert pair['estimate_delta_s'] == pytest.approx(.45)
+    assert pair['issue_delta_s'] == 0.

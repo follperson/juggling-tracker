@@ -1,4 +1,4 @@
-# Practice counter results through December 11, 2026
+# Practice counter results through December 13, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,22 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## Timing after a correction
+
+On the same phone replay described below, the [ledger comparison](benchmarking.md#compare-saved-live-catch-ledgers)
+now shows the change in estimated catch time alongside the change in
+confirmation time for all nine retained fits. The first estimate moved
+48 ms later while the live counter updated 252 ms earlier. Two added
+reports remained unpaired. The previous comparison listed issue times
+but omitted catch estimates.
+
+On 20 saved phone replay configurations, the comparison paired 529 of
+533 confirmations individually. Four shared repeated geometry, so the
+report left their individual timing unresolved. A constructed variable-rate
+case also covered a refit, simultaneous confirmations and a finalization.
+These checks measure what a reviewer can recover from the report. The
+tracker and its catch decisions are unchanged.
 
 ## Reviewing corrected detections
 
