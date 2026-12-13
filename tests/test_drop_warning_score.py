@@ -66,6 +66,14 @@ def test_issue_clock_not_estimated_clock_and_separate_counter_role():
     assert diagnostic['repeated_alarm_count'] == 1
     assert diagnostic['first_issue']['frame_idx'] == 3
     assert diagnostic['first_issue']['issue_minus_onset_interval_s'] == pytest.approx([-0.3, -0.1])
+    early, late = diagnostic['issues']
+    assert early['timing_category'] == 'early'
+    assert early['issue_minus_onset_interval_s'] == pytest.approx([-.3, -.1])
+    assert late['timing_category'] == 'late'
+    assert late['issue_minus_onset_interval_s'] == pytest.approx([.1, .3])
+    counter, = cell(report, COUNTER)['issues']
+    assert counter['timing_category'] == 'late'
+    assert counter['issue_minus_onset_interval_s'] == pytest.approx([.2, .4])
     assert cell(report, COUNTER)['timing_category'] == 'late'
     assert cell(report, COUNTER)['issue_count'] == 1
     assert report['signals'][DIAGNOSTIC]['role'] == 'diagnostic_only_not_a_user_visible_warning'
@@ -76,6 +84,7 @@ def test_issue_clock_not_estimated_clock_and_separate_counter_role():
 def test_inclusive_trial_and_onset_endpoints(frame, category):
     result = score_warning_trials(timeline(starts=[(frame, 0.5)]), PTS, [LOSS])
     assert cell(result)['timing_category'] == category
+    assert cell(result)['issues'][0]['timing_category'] == category
 
 
 def test_estimate_only_in_trial_is_not_a_signal_and_finalize_never_counts():
@@ -91,6 +100,10 @@ def test_false_alarm_rate_uses_disjoint_native_exposure_once():
                     confirmations=[(11, 1.2, 'feed'), (20, 0.5, 'finalize')])
     report = score_warning_trials(data, PTS, [NO_LOSS, LOSS])
     aggregate = report['signals'][DIAGNOSTIC]
+    for signal in cell(report, index=1), cell(report, COUNTER, index=1):
+        for issue in signal['issues']:
+            assert 'timing_category' not in issue
+            assert 'issue_minus_onset_interval_s' not in issue
     assert aggregate['no_loss_exposure_s'] == pytest.approx(0.9)
     assert aggregate['no_loss_false_alarm_count'] == 2
     assert aggregate['no_loss_false_alarms_per_minute'] == pytest.approx(2*60/0.9)

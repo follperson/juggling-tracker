@@ -922,7 +922,7 @@ def drop_warning_eval(
         None, exists=True, dir_okay=False,
         help="Score an assisted replay and list edits relative to this bound raw stream."),
     show_issues: bool = typer.Option(False, "--show-issues",
-        help="List native issue frames, marked-ball fit evidence and unreviewed frame ranges."),
+        help="List native issue frames, timing relative to loss onset, marked-ball fits and unreviewed frames."),
 ) -> None:
     """Measure when a recorded drop signal first appeared in each reviewed trial."""
     import hashlib
@@ -1024,9 +1024,16 @@ def _show_warning_issues(report: dict) -> None:
             else:
                 for issue in signal["issues"]:
                     episode = f", episode {issue['episode_id']}" if "episode_id" in issue else ""
+                    timing = ""
+                    if "timing_category" in issue:
+                        low, high = issue["issue_minus_onset_interval_s"]
+                        category = issue["timing_category"]
+                        if category == "on_bracket":
+                            category = "within onset bracket"
+                        timing = f" — {category} (issue minus onset {low:+.6f} to {high:+.6f} s)"
                     typer.echo(f"  {label}: issued at frame {issue['frame_idx']}{episode} "
                                f"({issue['issue_t']:.6f} s elapsed, "
-                               f"estimated event {issue['estimated_event_t']:.6f} s elapsed)")
+                               f"estimated event {issue['estimated_event_t']:.6f} s elapsed){timing}")
         evidence = trial.get("provisional_source_evidence")
         if evidence and evidence["status"] == "scorable":
             for start in evidence["starts"]:

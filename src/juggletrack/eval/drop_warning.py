@@ -72,16 +72,21 @@ def _score_signal(rows, trial, pts, reason, *, diagnostic):
     category = None
     if issues:
         first = {k: v for k, v in issues[0].items() if k != 'episode_id'}
-        row = rows[0]
         if trial['kind'] == 'loss':
-            onset_lo = pts[trial['onset_first_frame']] - pts[0]
-            onset_hi = pts[trial['onset_last_frame']] - pts[0]
-            first['issue_minus_onset_first_s'] = row['state_t'] - onset_lo
-            first['issue_minus_onset_last_s'] = row['state_t'] - onset_hi
-            first['issue_minus_onset_interval_s'] = [row['state_t'] - onset_hi,
-                                                      row['state_t'] - onset_lo]
-            category = ('early' if row['frame_idx'] < trial['onset_first_frame'] else
-                        'late' if row['frame_idx'] > trial['onset_last_frame'] else 'on_bracket')
+            start, end = trial['onset_first_frame'], trial['onset_last_frame']
+            onset_lo, onset_hi = pts[start] - pts[0], pts[end] - pts[0]
+            for issue in issues:
+                frame = issue['frame_idx']
+                issue['timing_category'] = ('early' if frame < start else
+                                            'late' if frame > end else 'on_bracket')
+                issue['issue_minus_onset_interval_s'] = [
+                    issue['issue_t'] - onset_hi, issue['issue_t'] - onset_lo,
+                ]
+            category = issues[0]['timing_category']
+            interval = issues[0]['issue_minus_onset_interval_s']
+            first['issue_minus_onset_first_s'] = interval[1]
+            first['issue_minus_onset_last_s'] = interval[0]
+            first['issue_minus_onset_interval_s'] = interval.copy()
     elif trial['kind'] == 'loss':
         category = 'no_signal'
     inside = sum(pts[trial['first_frame']]-pts[0] <= row['estimated_event_t']
