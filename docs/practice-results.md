@@ -16,6 +16,23 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Timing repeated drop signals
+
+On ten synthetic replays, six reviewed loss trials contained nine provisional
+episode starts. The earlier JSON summarized the first start in each trial.
+The detailed review now shows the delay range for each of the nine starts
+in both the terminal and JSON. All nine ranges matched the source timestamps.
+In one replay that started just before the loss, the first diagnostic was
+33–133 ms early. Three later diagnostics arrived after the onset bracket.
+The third diagnostic contradicted the marked trajectory.
+
+The matched recovery controls also triggered diagnostics at both tested
+cadences. Intentional stops and the quiet cascade produced none. These
+diagnostics remain separate from live counter changes. The trials test
+the review workflow and provide no evidence of earlier warnings on people.
+
+[Review the timing of each issue](drop-audit.md#measure-when-a-signal-reached-the-live-tracker)
+
 ## Timing after a correction
 
 On the same phone replay described below, the [ledger comparison](benchmarking.md#compare-saved-live-catch-ledgers)

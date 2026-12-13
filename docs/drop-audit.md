@@ -207,6 +207,17 @@ Missing diagnostic telemetry appears as unscorable. A reviewed interval with
 telemetry can have zero recorded issues. The JSON contains the same issue
 records under each signal and inclusive bounds in `unreviewed_frame_ranges`.
 
+For each issue in a reviewed loss, `--show-issues` prints the signed range
+of possible delays. A negative range means the signal arrived early. A
+positive range means it arrived late. An issue within the onset bracket,
+including either endpoint, cannot establish advance notice. Check the episode
+ID against the marked-ball evidence before attributing an early signal to
+the loss. A later episode can have a different fit and delay.
+
+Each loss entry in `issues` includes `timing_category` and
+`issue_minus_onset_interval_s`. The trial summary still describes the first
+issue. No-loss trials have no onset to compare against.
+
 If the scorer reports a duplicate key, check the named review or timeline.
 For a conflicting trial label, revisit the original frames and save one
 `kind` for the trial. Regenerate a conflicting timeline from the same video

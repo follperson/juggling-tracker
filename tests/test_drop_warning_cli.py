@@ -147,6 +147,10 @@ def test_marks_evaluate_actual_live_first_fit_and_reject_malformed_review(tmp_pa
     args = ['drop-warning-eval', str(video), str(timeline), str(raw), str(labels), '--out']
     result = cli.invoke(app, [*args, str(out)])
     assert result.exit_code == 0, result.output
+    details = cli.invoke(app, [*args, str(tmp_path / 'details.json'), '--show-issues'])
+    assert details.exit_code == 0, details.output
+    assert 'within onset bracket (issue minus onset' in details.output
+    assert 'issue minus onset' not in result.output
     evidence = json.loads(out.read_text())['trials'][0]['provisional_source_evidence']
     assert evidence['source_width_px'] == 400 and evidence['source_height_px'] == 200
     assert evidence['starts'][0]['status'] == 'compatible'
