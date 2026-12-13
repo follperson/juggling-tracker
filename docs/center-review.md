@@ -48,6 +48,11 @@ separate annotation workflow. Images fit within 1280 by 760 display pixels. Hove
 press Z for a closer view before clicking. All points use original source
 coordinates at either magnification.
 
+After zooming in, press Z again to see the whole frame before pressing E or
+Enter. Both keys leave the crop open until you zoom out. Your marks stay
+in place so you can check the edges for other balls, including held ones.
+You can still save a partial review with P while zoomed in.
+
 The command defaults to `--method human`. Use `--method model_assisted` for
 model-assisted visual review and `--method synthetic` for scripted fixtures.
 A scripted callback or simulated click is not a human annotation.

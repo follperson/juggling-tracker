@@ -88,7 +88,8 @@ def opencv_review_frame(frame: np.ndarray, idx: int, t: float) -> FrameDecision:
     base = cv2.resize(frame, (shown_width, shown_height))
     points: list[ReviewedCenter] = []
     active = 'visible'
-    message = 'Enter after marking every ball. P saves a partial review. B marks an uncertain ball.'
+    help_text = 'Enter after marking every ball. P saves a partial review. B marks an uncertain ball.'
+    message = help_text
     colors = {'airborne': (80, 240, 80), 'held': (240, 180, 60),
               'visible': (60, 240, 240), 'ambiguous': (230, 100, 230)}
 
@@ -121,9 +122,12 @@ def opencv_review_frame(frame: np.ndarray, idx: int, t: float) -> FrameDecision:
             # A fixed-width footer keeps key help legible on portrait/tiny source frames.
             canvas = np.zeros((shown_height + 125, max(880, shown_width), 3), dtype=np.uint8)
             canvas[:shown_height, :shown_width] = image
+            zoomed = (left, top, view_width, view_height) != full
+            view_help = ('Zoomed | Z full frame to confirm or mark empty' if zoomed else
+                         'Z zoom at pointer | Enter confirm | E empty')
             lines = [f'Frame {idx} | decoded t={t:.6f}s | next click: {active} | {len(points)} points',
                      'A airborne | H held | V visible | B ambiguous | left click adds',
-                     'Z zoom at pointer / full frame | U undo | Enter confirm | E empty',
+                     f'{view_help} | U undo',
                      'P save partial marks | S skip frame | Q quit and keep saved frames', message]
             for i, line in enumerate(lines):
                 cv2.putText(canvas, line, (8, shown_height + 19 + i * 23),
@@ -136,7 +140,8 @@ def opencv_review_frame(frame: np.ndarray, idx: int, t: float) -> FrameDecision:
                 active = {ord('a'): 'airborne', ord('h'): 'held',
                           ord('v'): 'visible', ord('b'): 'ambiguous'}[key]
             elif key == ord('z'):
-                if (left, top, view_width, view_height) == full:
+                message = help_text
+                if not zoomed:
                     view_width, view_height = max(1, width // 4), max(1, height // 4)
                     cx = round(pointer[0] * width / shown_width)
                     cy = round(pointer[1] * height / shown_height)
@@ -148,6 +153,8 @@ def opencv_review_frame(frame: np.ndarray, idx: int, t: float) -> FrameDecision:
                 base = cv2.resize(crop, (shown_width, shown_height))
             elif key in (ord('u'), 8, 127) and points:
                 points.pop()
+            elif zoomed and key in (10, 13, ord('e')):
+                message = 'Press Z and check the whole frame first. P saves partial marks.'
             elif key in (10, 13, ord('p')):
                 if points:
                     return FrameDecision('partial' if key == ord('p') else 'confirm', points)

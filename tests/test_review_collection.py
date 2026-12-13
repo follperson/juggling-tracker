@@ -178,9 +178,9 @@ def test_incomplete_confirmations_refused(tmp_path, decision):
     assert not out.exists()
 
 
-def test_opencv_editor_keyboard_mouse_state_and_explicit_empty(monkeypatch):
+def _edit_frame(monkeypatch, actions):
     callback = None
-    events = iter([ord('h'), 'click', ord('b'), 'click', ord('u'), 13])
+    events = iter(actions)
 
     def register(title, handler):
         nonlocal callback
@@ -199,42 +199,43 @@ def test_opencv_editor_keyboard_mouse_state_and_explicit_empty(monkeypatch):
     monkeypatch.setattr(cv2, 'waitKey', next_key)
     monkeypatch.setattr(cv2, 'getWindowProperty', lambda *args: 1.)
     monkeypatch.setattr(cv2, 'destroyWindow', lambda *args: None)
-    decision = opencv_review_frame(np.zeros((60, 80, 3), dtype=np.uint8), 2, .2)
+    return opencv_review_frame(np.zeros((60, 80, 3), dtype=np.uint8), 2, .2)
+
+
+def test_opencv_editor_keyboard_mouse_state_and_explicit_empty(monkeypatch):
+    decision = _edit_frame(monkeypatch, [ord('h'), 'click', ord('b'), 'click', ord('u'), 13])
     assert decision.action == 'confirm'
     assert len(decision.centers) == 1
     assert decision.centers[0].state == 'held'
     assert decision.centers[0].x == pytest.approx(30/80)
-    events = iter(['click', ord('u'), ord('z'), 'click', ord('z'), 'click', 13])
-    result = opencv_review_frame(np.zeros((60, 80, 3), dtype=np.uint8), 2, .2)
+    result = _edit_frame(monkeypatch, ['click', ord('u'), ord('z'), 'click', ord('z'), 'click', 13])
     zoomed, unzoomed = result.centers
     # The 20x15 crop at (20, 13) fills the 80x60 display.
     assert (zoomed.x, zoomed.y) == pytest.approx(((20 + 30/4)/80, (13 + 20/4)/60))
     assert (unzoomed.x, unzoomed.y) == pytest.approx((30/80, 20/60))
-    events = iter([13, ord('e')])  # Enter with no points must not confirm empty.
-    assert opencv_review_frame(np.zeros((60, 80, 3), dtype=np.uint8), 0, 0).action == 'empty'
+    # Enter with no points must not confirm empty.
+    assert _edit_frame(monkeypatch, [13, ord('e')]).action == 'empty'
 
 
-def test_opencv_p_saves_partial_marks(monkeypatch):
-    callback = None
-    events = iter(['click', ord('p')])
+def test_zoomed_empty_requires_return_to_full_frame(monkeypatch):
+    # A repeated key must not dismiss the crop and certify the next frame.
+    keys = [ord('z'), ord('e'), ord('e')]
+    assert _edit_frame(monkeypatch, [*keys, ord('s')]).action == 'skip'
+    assert _edit_frame(monkeypatch, [*keys, ord('z'), ord('e')]).action == 'empty'
 
-    def register(title, handler):
-        nonlocal callback
-        callback = handler
 
-    def next_key(ms):
-        value = next(events)
-        if value == 'click':
-            callback(cv2.EVENT_LBUTTONDOWN, 30, 20, 0, None)
-            return 255
-        return value
+@pytest.mark.parametrize('enter', [10, 13])
+def test_zoomed_confirm_preserves_marks_until_full_frame_check(monkeypatch, enter):
+    decision = _edit_frame(monkeypatch, [
+        ord('z'), ord('h'), 'click', enter, enter, ord('z'), ord('b'), 'click', enter,
+    ])
+    assert decision.action == 'confirm'
+    assert [c.state for c in decision.centers] == ['held', 'ambiguous']
+    assert [c.x for c in decision.centers] == pytest.approx([(30 + 30/4)/80, 30/80])
 
-    monkeypatch.setattr(cv2, 'namedWindow', lambda *args: None)
-    monkeypatch.setattr(cv2, 'setMouseCallback', register)
-    monkeypatch.setattr(cv2, 'imshow', lambda *args: None)
-    monkeypatch.setattr(cv2, 'waitKey', next_key)
-    monkeypatch.setattr(cv2, 'getWindowProperty', lambda *args: 1.)
-    monkeypatch.setattr(cv2, 'destroyWindow', lambda *args: None)
-    decision = opencv_review_frame(np.zeros((60, 80, 3), dtype=np.uint8), 0, 0)
+
+@pytest.mark.parametrize('prefix', [[], [ord('z')]])
+def test_opencv_p_saves_partial_marks(monkeypatch, prefix):
+    decision = _edit_frame(monkeypatch, [*prefix, 'click', ord('p')])
     assert decision.action == 'partial'
     assert len(decision.centers) == 1

@@ -127,6 +127,23 @@ injected errors. The experiment measured whether a reviewer could see what
 the tracker reported on the marked frames.
 [Compare reviewed frames with fixed-window verdicts](pattern-recognition.md#compare-reviewed-frames-with-fixed-window-verdicts)
 
+## Checking the whole frame after zooming
+
+A scripted reviewer pressed E on an empty crop and Enter on a crop with
+one marked ball. In both frames another ball was outside the crop. The
+old editor saved both reviews as complete. The evaluator then counted
+two correct proposals as false positives.
+
+The editor now keeps the crop open until the reviewer presses Z to
+return to the full frame. On the same six-frame simulation, the reviewer
+could then mark both missing balls. All three known centers matched on
+the four complete frames, including two genuine empty frames. A partial
+ambiguous mark stayed partial and the skipped frame stayed unreviewed.
+The proposals were identical in both runs. This test measures a labeling
+safeguard using scripted controls.
+
+[Review centers and save partial marks](center-review.md)
+
 ## Correcting a frame marked empty
 
 On a six-frame variable-rate recording, a scripted reviewer reopened one frame
