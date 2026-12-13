@@ -11,11 +11,13 @@ import subprocess
 import time
 from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
+from fractions import Fraction
 from pathlib import Path
 from select import select
 
 
 CAMERA_FPS = 30
+GAP_INTERVAL = Fraction(3, CAMERA_FPS)
 ENCODER_TICKS_PER_SECOND = 1_000_000
 FRAME_DURATION_TOLERANCE = 1 / CAMERA_FPS + 1 / ENCODER_TICKS_PER_SECOND
 CAMERA_OPEN_TIMEOUT = 8
@@ -112,6 +114,36 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
     return "user_interrupt" if interrupts else stop_reason
 
 
+def _timestamp_gaps(probe: dict, stream: dict) -> list[dict] | None:
+    """Locate long intervals in the saved MP4, relative to the first displayed frame."""
+    # The recorder writes one H.264 sample per frame. B frames can make packet
+    # order differ from playback order, so use sorted presentation timestamps.
+    packets = probe.get("packets", [])
+    if len(packets) != int(stream["nb_frames"]):
+        return None
+    try:
+        tick = Fraction(stream["time_base"])
+        pts = sorted(packet["pts"] for packet in packets)
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return None
+    if tick <= 0 or any(type(t) is not int for t in pts):
+        return None
+    gaps = []
+    for i, (start, end) in enumerate(zip(pts, pts[1:])):
+        if start == end:
+            return None
+        interval = (end - start) * tick
+        if interval >= GAP_INTERVAL:
+            gaps.append({
+                "first_frame": i,
+                "last_frame": i + 1,
+                "start_seconds": float((start - pts[0]) * tick),
+                "end_seconds": float((end - pts[0]) * tick),
+                "interval_seconds": float(interval),
+            })
+    return gaps
+
+
 def record(out: Path, camera: int, seconds: float, note: str, *,
            continued_from: str | None = None) -> Path:
     for tool in ("ffmpeg", "ffprobe"):
@@ -140,12 +172,14 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
     if stop_reason is not None:
         probe_args.append("-count_frames")
     result = subprocess.run([
-        *probe_args, "-show_entries", "stream=width,height,nb_frames,nb_read_frames,duration",
+        *probe_args, "-show_entries",
+        "stream=width,height,nb_frames,nb_read_frames,duration,time_base:packet=pts",
         "-of", "json", str(partial.resolve()),
     ], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if result.stderr.strip():
         raise ValueError(f"could not read captured video: {result.stderr.strip()}")
-    streams = json.loads(result.stdout)["streams"]
+    probe = json.loads(result.stdout)
+    streams = probe["streams"]
     if not streams or int(streams[0].get("nb_frames", 0)) < 1:
         raise ValueError("the captured MP4 has no video frames")
     stream = streams[0]
@@ -164,6 +198,8 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
         "stop_reason": stop_reason or ("short_capture" if partial_take else "duration_reached"),
         "partial": partial_take,
         "duration_seconds": duration,
+        "timestamp_gap_threshold_seconds": float(GAP_INTERVAL),
+        "timestamp_gaps": _timestamp_gaps(probe, stream),
         "frame_count": int(stream["nb_frames"]),
         "width": int(stream["width"]),
         "height": int(stream["height"]),
@@ -202,6 +238,15 @@ def main() -> None:
                            continued_from="../raw.mp4" if attempt else None)
             print(f"Saved {video}", flush=True)
             receipt = json.loads((destination / "capture.json").read_text(encoding="utf-8"))
+            gaps = receipt["timestamp_gaps"]
+            if gaps is None:
+                print("Could not check frame timestamps for gaps.", flush=True)
+            elif gaps:
+                longest = max(gaps, key=lambda gap: gap["interval_seconds"])
+                print(f"Timestamp gaps: {len(gaps)}. Longest interval "
+                      f"{longest['interval_seconds']:.3f}s from {longest['start_seconds']:.3f}s "
+                      f"to {longest['end_seconds']:.3f}s. Review this part of the take.",
+                      flush=True)
             remaining = seconds - receipt["duration_seconds"]
             if receipt["stopped_early"] or not receipt["partial"]:
                 return

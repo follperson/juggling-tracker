@@ -291,6 +291,22 @@ stall, the frame after the stall first appeared at 2.600 seconds in the source
 and updated overlay. It had appeared at 1.600 seconds in the old overlay.
 A constant-rate control kept its original timing throughout.
 
+## Finding a gap in a full-length recording
+
+A five-second camera simulation saved 90 frames and reached its requested
+duration. The old receipt gave no location for the interruption. The new
+receipt identified the interval from 1.000 to 3.033 seconds, and the terminal
+showed where to check the video. The same test after a reconnect identified
+both long intervals on the continuation's own clock.
+
+Across twelve files from synthetic camera inputs, the recorder identified all
+five intervals of at least 100 ms. Eight files had no qualifying interval
+and produced no notice. All 1,134 decoded frames and their timestamps
+matched the baseline. The cases included a manual stop during a stall,
+a timeout with a successful reopen and a pause in delivery that left the
+video timestamps intact. These tests used real FFmpeg with simulated inputs.
+They do not establish performance on a physical webcam.
+
 ## Finishing a recording after a mistake
 
 Pressing Ctrl-C during webcam capture now finishes the take and writes its
