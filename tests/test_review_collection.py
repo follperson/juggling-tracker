@@ -178,7 +178,7 @@ def test_incomplete_confirmations_refused(tmp_path, decision):
     assert not out.exists()
 
 
-def _edit_frame(monkeypatch, actions):
+def _edit_frame(monkeypatch, actions, *, width=80):
     callback = None
     events = iter(actions)
 
@@ -202,7 +202,7 @@ def _edit_frame(monkeypatch, actions):
     monkeypatch.setattr(cv2, 'waitKey', next_key)
     monkeypatch.setattr(cv2, 'getWindowProperty', lambda *args: 1.)
     monkeypatch.setattr(cv2, 'destroyWindow', lambda *args: None)
-    return opencv_review_frame(np.zeros((60, 80, 3), dtype=np.uint8), 2, .2)
+    return opencv_review_frame(np.zeros((60, width, 3), dtype=np.uint8), 2, .2)
 
 
 def test_opencv_editor_keyboard_mouse_state_and_explicit_empty(monkeypatch):
@@ -268,3 +268,16 @@ def test_marks_outside_zoom_crop_are_hidden(monkeypatch, xy):
         ord('z'), ord('p'),
     ])
     assert markers == [xy, xy]  # Only the two full-frame redraws.
+
+
+def test_point_just_outside_next_crop_does_not_round_into_view(monkeypatch):
+    markers = []
+    monkeypatch.setattr(cv2, 'drawMarker', lambda img, pos, *args: markers.append(pos))
+    # The first crop starts at x=29. The click lands at 29 + 4*20/81,
+    # just outside the second crop, where it would round to display x=0.
+    _edit_frame(monkeypatch, [
+        (cv2.EVENT_MOUSEMOVE, 39, 30), ord('z'),
+        (cv2.EVENT_LBUTTONDOWN, 4, 30), ord('z'),
+        (cv2.EVENT_MOUSEMOVE, 40, 30), ord('z'), ord('p'),
+    ], width=81)
+    assert markers == [(4, 30), (30, 30), (30, 30)]
