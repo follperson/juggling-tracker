@@ -144,6 +144,19 @@ injected errors. The experiment measured whether a reviewer could see what
 the tracker reported on the marked frames.
 [Compare reviewed frames with fixed-window verdicts](pattern-recognition.md#compare-reviewed-frames-with-fixed-window-verdicts)
 
+## Keeping edge marks visible after zooming
+
+A click near the right or bottom edge of a magnified image could disappear
+when the reviewer returned to the full frame. The editor still saved the
+center. Its cross rounded past the last display pixel.
+
+A scripted review placed four marks per video at the right edge, bottom
+edge, bottom right and top left. Across three synthetic videos (640×360,
+720×1280 and 1920×1080), the full view showed **12 of 12 crosses**, up
+from 3 of 12. All 18 frame records were unchanged, including one partial
+review and one confirmed empty frame per video. This measures whether
+reviewers can see their marks. Human labeling time remains unmeasured.
+
 ## Checking the whole frame after zooming
 
 A scripted reviewer pressed E on an empty crop and Enter on a crop with

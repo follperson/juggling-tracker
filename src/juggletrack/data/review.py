@@ -111,10 +111,13 @@ def opencv_review_frame(frame: np.ndarray, idx: int, t: float) -> FrameDecision:
         while True:
             image = base.copy()
             for i, point in enumerate(points, 1):
-                x = round((point.x * width - left) * shown_width / view_width)
-                y = round((point.y * height - top) * shown_height / view_height)
-                if not (0 <= x < shown_width and 0 <= y < shown_height):
+                # Check crop membership before rounding. A zoom click in the
+                # final half pixel can round beyond the full-frame canvas.
+                if not (left / width <= point.x < (left + view_width) / width
+                        and top / height <= point.y < (top + view_height) / height):
                     continue
+                x = min(shown_width - 1, round((point.x * width - left) * shown_width / view_width))
+                y = min(shown_height - 1, round((point.y * height - top) * shown_height / view_height))
                 color = colors[point.state]
                 cv2.drawMarker(image, (x, y), color, cv2.MARKER_CROSS, 12, 1)
                 cv2.putText(image, f'{i}:{point.state[0]}', (x + 6, y - 6),

@@ -188,6 +188,9 @@ def _edit_frame(monkeypatch, actions):
 
     def next_key(ms):
         value = next(events)
+        if isinstance(value, tuple):
+            callback(*value, 0, None)
+            return 255
         if value == 'click':
             callback(cv2.EVENT_LBUTTONDOWN, 30, 20, 0, None)
             return 255
@@ -239,3 +242,29 @@ def test_opencv_p_saves_partial_marks(monkeypatch, prefix):
     decision = _edit_frame(monkeypatch, [*prefix, 'click', ord('p')])
     assert decision.action == 'partial'
     assert len(decision.centers) == 1
+
+
+def test_last_zoom_pixel_stays_visible_on_full_frame(monkeypatch):
+    markers = []
+    monkeypatch.setattr(cv2, 'drawMarker', lambda img, xy, *args: markers.append(xy))
+    result = _edit_frame(monkeypatch, [
+        (cv2.EVENT_MOUSEMOVE, 79, 59), ord('z'),
+        (cv2.EVENT_LBUTTONDOWN, 79, 59), ord('z'), 13,
+    ])
+    # One cross in the crop, then one on the full image. Only the display
+    # position is clipped to the last pixel, never the saved center.
+    assert markers == [(79, 59), (79, 59)]
+    point, = result.centers
+    assert (point.x, point.y) == pytest.approx((79.75 / 80, 59.75 / 60))
+
+
+@pytest.mark.parametrize('xy', [(29, 30), (40, 22), (50, 30), (40, 38)])
+def test_marks_outside_zoom_crop_are_hidden(monkeypatch, xy):
+    markers = []
+    monkeypatch.setattr(cv2, 'drawMarker', lambda img, pos, *args: markers.append(pos))
+    # Zoom at (40, 30) covers [30, 50) x [23, 38).
+    _edit_frame(monkeypatch, [
+        (cv2.EVENT_LBUTTONDOWN, *xy), (cv2.EVENT_MOUSEMOVE, 40, 30),
+        ord('z'), ord('p'),
+    ])
+    assert markers == [xy, xy]  # Only the two full-frame redraws.
