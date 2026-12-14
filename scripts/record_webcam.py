@@ -32,6 +32,10 @@ def _signal_child(process: subprocess.Popen, signum: int) -> None:
             os.killpg(process.pid, signum)
 
 
+class _ReaderError(subprocess.CalledProcessError):
+    """Camera reader exited unsuccessfully after the encoder finished cleanly."""
+
+
 def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float) -> str | None:
     """Return the reason when the recorder stops the camera reader."""
     interrupts = 0
@@ -110,6 +114,8 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
     if forced:
         accepted_camera_codes.add(-signal.SIGKILL)
     if camera_code not in accepted_camera_codes:
+        if camera_code > 0 and stop_reason is None and not interrupts:
+            raise _ReaderError(camera_code, reader_args)
         raise subprocess.CalledProcessError(camera_code, reader_args)
     return "user_interrupt" if interrupts else stop_reason
 
@@ -145,7 +151,7 @@ def _timestamp_gaps(probe: dict, stream: dict) -> list[dict] | None:
 
 
 def record(out: Path, camera: int, seconds: float, note: str, *,
-           continued_from: str | None = None) -> Path:
+           continued_from: str | None = None, recover_reader_error: bool = False) -> Path:
     for tool in ("ffmpeg", "ffprobe"):
         if shutil.which(tool) is None:
             raise ValueError(f"{tool} is required on PATH")
@@ -154,18 +160,27 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
     partial = out / "capture.partial.mp4"
     started = datetime.now(timezone.utc)
     ffmpeg = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-nostdin", "-n"]
-    stop_reason = _run_capture([
+    reader_args = [
         *ffmpeg,
         "-f", "avfoundation", "-framerate", str(CAMERA_FPS), "-video_size", "1280x720",
         "-i", f"{camera}:none", "-t", str(seconds), "-an", "-c:v", "copy",
         "-flush_packets", "1", "-f", "nut", "pipe:1",
-    ], [
+    ]
+    encoder_args = [
         *ffmpeg,
         "-probesize", "32", "-analyzeduration", "1", "-fflags", "+discardcorrupt",
         "-f", "nut", "-i", "pipe:0", "-an", "-c:v", "libx264",
         "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-enc_time_base", f"1:{ENCODER_TICKS_PER_SECOND}",
         "-abort_on", "empty_output", str(partial.resolve()),
-    ], seconds)
+    ]
+    camera_exit_code = None
+    try:
+        stop_reason = _run_capture(reader_args, encoder_args, seconds)
+    except _ReaderError as exc:
+        if not recover_reader_error:
+            raise
+        camera_exit_code = exc.returncode
+        stop_reason = "camera_error"
 
     finished = datetime.now(timezone.utc)
     probe_args = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
@@ -186,6 +201,8 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
     if stop_reason is not None and int(stream.get("nb_read_frames", 0)) != int(stream["nb_frames"]):
         raise ValueError("the stopped take could not be decoded in full")
     duration = float(stream["duration"])
+    if camera_exit_code is not None and (not math.isfinite(duration) or duration <= 0):
+        raise ValueError("the recovered take has no usable duration")
     partial_take = seconds - duration > FRAME_DURATION_TOLERANCE
     video = out / "raw.mp4"
     metadata = {
@@ -205,6 +222,8 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
         "height": int(stream["height"]),
         "note": note,
     }
+    if camera_exit_code is not None:
+        metadata["camera_exit_code"] = camera_exit_code
     if continued_from is not None:
         metadata["continued_from"] = continued_from
     pending = out / "capture.partial.json"
@@ -220,6 +239,8 @@ def main() -> None:
     parser.add_argument("--seconds", type=float, default=30, help="recording duration (default 30)")
     parser.add_argument("--camera", type=int, default=0, help="AVFoundation video device index")
     parser.add_argument("--note", default="", help="optional practice note")
+    parser.add_argument("--recover-reader-error", action="store_true",
+                        help="save a fully decodable take if the camera reader exits with an error")
     parser.add_argument("--reconnect-after", type=float, metavar="SECONDS",
                         help="if the camera ends a take early, wait this long and reopen it once")
     args = parser.parse_args()
@@ -235,9 +256,14 @@ def main() -> None:
     for attempt in range(2):
         try:
             video = record(destination, args.camera, seconds, args.note,
-                           continued_from="../raw.mp4" if attempt else None)
+                           continued_from="../raw.mp4" if attempt else None,
+                           recover_reader_error=args.recover_reader_error)
             print(f"Saved {video}", flush=True)
             receipt = json.loads((destination / "capture.json").read_text(encoding="utf-8"))
+            if receipt["stop_reason"] == "camera_error":
+                print(f"Camera error (reader exit {receipt['camera_exit_code']}). "
+                      f"Recovered {receipt['frame_count']} frames. Check the end of the take.",
+                      flush=True)
             gaps = receipt["timestamp_gaps"]
             if gaps is None:
                 print("Could not check frame timestamps for gaps.", flush=True)

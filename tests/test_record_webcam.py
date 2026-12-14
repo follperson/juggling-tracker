@@ -55,9 +55,10 @@ def fake_capture(tmp_path):
         "        pending = pid_file.with_suffix('.partial')\n"
         "        pending.write_text(str(os.getpid()))\n"
         "        pending.rename(pid_file)\n"
-        "    if mode not in ('interrupt-empty', 'interrupt-corrupt'):\n"
+        "    if mode not in ('interrupt-empty', 'interrupt-corrupt', 'encoder-fail'):\n"
         f"        os.execv({ffmpeg!r}, [{ffmpeg!r}, *args])\n"
         f"    subprocess.run([{ffmpeg!r}, *args], check=True)\n"
+        "    if mode == 'encoder-fail': sys.exit(23)\n"
         "    output = Path(args[-1])\n"
         "    if mode == 'interrupt-empty':\n"
         "        output.write_bytes(b'')\n"
@@ -100,8 +101,10 @@ def fake_capture(tmp_path):
         "selection = '+'.join(rf'eq(n\\,{frame})' for frame in omitted) or '0'\n"
         "args[args.index('-i') + 1] = f'testsrc2=size=1280x720:rate=30:duration={duration},select=not({selection})'\n"
         "args[args.index('-c:v') + 1:args.index('-c:v') + 2] = ['rawvideo', '-threads:v', '1']\n"
-        "if mode.startswith('interrupt') or mode == 'reconnect-second-fail' or os.environ.get('CAPTURE_FAIL'):\n"
+        "if mode.startswith('interrupt') or mode == 'reconnect-second-fail' or os.environ.get('CAPTURE_FAIL') or os.environ.get('CAPTURE_FAIL_FIRST'):\n"
         f"    subprocess.run([{ffmpeg!r}, *args], check=True)\n"
+        "    if os.environ.get('CAPTURE_FAIL_FIRST') and len(call.read_text().splitlines()) == 1:\n"
+        "        sys.exit(1)\n"
         "    if os.environ.get('CAPTURE_FAIL'):\n"
         "        sys.exit(int(os.environ['CAPTURE_FAIL']))\n"
         "    if mode == 'reconnect-second-fail' and len(call.read_text().splitlines()) == 2:\n"
@@ -264,7 +267,7 @@ def test_existing_destination_and_invalid_arguments_never_open_camera(tmp_path, 
 
 
 @pytest.mark.parametrize("returncode", [23, 255])
-def test_encoder_failure_has_no_success_receipt(tmp_path, fake_capture, returncode):
+def test_reader_failure_by_default_has_no_success_receipt(tmp_path, fake_capture, returncode):
     env, _ = fake_capture
     env["CAPTURE_CALL_LOG"] = "1"
     env["CAPTURE_FAIL"] = str(returncode)
@@ -533,3 +536,39 @@ def test_invalid_reconnect_wait_is_rejected_before_camera_open(tmp_path, fake_ca
     result = _run("--out", tmp_path / "invalid-reconnect", "--reconnect-after", value, env=env)
     assert result.returncode != 0
     assert not Path(env["CAPTURE_CALL"]).exists()
+
+
+def test_reader_error_recovery_saves_verified_take_then_reconnects(tmp_path, fake_capture):
+    env, _ = fake_capture
+    env.update(CAPTURE_CALL_LOG="1", CAPTURE_FAIL_FIRST="1", CAPTURE_OMIT_FRAMES="")
+    out = tmp_path / "recovered"
+    result = _run("--out", out, "--seconds", "0.7", "--camera", "2",
+                  "--recover-reader-error", "--reconnect-after", "0", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "reader exit 1" in result.stdout and "Recovered 12 frames" in result.stdout
+    first = json.loads((out / "capture.json").read_text())
+    assert first["stop_reason"] == "camera_error"
+    assert first["camera_exit_code"] == 1
+    assert first["partial"] and not first["stopped_early"]
+    assert first["frame_count"] == 12
+    assert (out / "raw.mp4").is_file()
+    second = json.loads((out / "continuation/capture.json").read_text())
+    assert second["continued_from"] == "../raw.mp4"
+    assert second["requested_seconds"] == pytest.approx(.7 - first["duration_seconds"])
+    assert second["stop_reason"] == "duration_reached"
+    assert "camera_exit_code" not in second
+    assert len(Path(env["CAPTURE_CALL"]).read_text().splitlines()) == 2
+
+
+@pytest.mark.parametrize("mode", ["encoder-fail", "interrupt-empty", "interrupt-corrupt"])
+def test_recovery_rejects_failed_encoder_or_unreadable_take(tmp_path, fake_capture, mode):
+    env, _ = fake_capture
+    env.update(CAPTURE_CALL_LOG="1", CAPTURE_FAIL="255", CAPTURE_MODE=mode)
+    out = tmp_path / "failed"
+    result = _run("--out", out, "--seconds", "0.5", "--camera", "2",
+                  "--recover-reader-error", "--reconnect-after", "0", env=env)
+    assert result.returncode != 0
+    assert (out / "capture.partial.mp4").exists()
+    assert not (out / "capture.json").exists()
+    assert not (out / "raw.mp4").exists()
+    assert len(Path(env["CAPTURE_CALL"]).read_text().splitlines()) == 1

@@ -1,4 +1,4 @@
-# Practice counter results through December 13, 2026
+# Practice counter results through December 14, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,20 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## Recovering a take after a camera reader error
+
+The [webcam recorder](../README.md#record-a-practice-take) recovered both
+playable files in two simulated reader failures. The default command left
+both as partial files without receipts. With `--recover-reader-error`,
+the three-second take kept all 90 frames. A single reconnect recorded
+the remaining 60 frames on a separate clock. The five-second take kept
+all 150 frames without reopening the camera.
+
+Across those files and two clean-reader controls, all 536 decoded frames
+and their presentation times matched the original outputs. The control
+with a timestamp gap still reported it. The tests used recorded synthetic
+inputs and real FFmpeg encoding. Physical webcam behavior remains untested.
 
 ## Timing repeated drop signals
 

@@ -77,8 +77,23 @@ camera EOF and a timestamp gap near the cutoff can produce this result.
 capture fails and any partial output stays in the take's directory. Use the MP4 directly with `analyze` or package it for review
 with [`practice-intake`](docs/research-plan.md#package-a-contributed-recording).
 
-If your webcam sometimes disconnects, add `--reconnect-after 2` to the
-recording command. When the camera ends the input early or times out and the saved take
+If the FFmpeg camera reader exits with an error, the default command fails
+and leaves any partial file in the take directory. To keep usable footage
+and try the camera again once, start the take with both options enabled.
+
+```bash
+python3 scripts/record_webcam.py --out ~/Movies/practice/take-02 \
+  --seconds 30 --camera 0 --recover-reader-error --reconnect-after 2
+```
+
+`--recover-reader-error` lets the recorder save a take after a reader error
+only if the encoder finished successfully and every reported frame decodes.
+The terminal shows the recovered frame count. Check the end of the video.
+The receipt records `camera_error` and the reader's `camera_exit_code` even
+when the file spans the requested duration. Recovery alone does not reopen
+the camera. Empty or unreadable files and encoder failures still fail.
+
+With `--reconnect-after 2`, when a saved take
 falls more than one 30 fps frame short, the helper waits two seconds and
 tries the same camera index once for the remaining recording time. It prints
 the first saved path before waiting. A successful reopen saves
