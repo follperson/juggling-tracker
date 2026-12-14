@@ -24,6 +24,34 @@ def _clock_row(index, row):
                 observed_interval_s=[fit['t_start'], fit['t_end']] if fit else None)
 
 
+def _repeated_feed_issues(old, new, ambiguous):
+    """Compare estimates at identical counter updates without resolving fit identity."""
+    def by_issue(rows, indices):
+        groups = defaultdict(list)
+        for index in indices:
+            row = rows[index - 1]
+            if row['phase'] == 'feed':
+                groups[row['frame_idx'], row['state_t'], row['source_pts_s']].append(index)
+        return groups
+
+    comparisons = []
+    # Each group already shares exact geometry and compatible evidence.
+    for group in ambiguous:
+        left = by_issue(old, group['old_indices'])
+        right = by_issue(new, group['new_indices'])
+        for key, indices in left.items():
+            candidates = right.get(key, [])
+            if len(indices) != 1 or len(candidates) != 1:
+                continue
+            i, j = indices[0], candidates[0]
+            a, b = old[i - 1], new[j - 1]
+            comparisons.append(dict(
+                old_index=i, new_index=j, old=_clock_row(i, a), new=_clock_row(j, b),
+                estimate_delta_s=b['estimated_event_t'] - a['estimated_event_t'],
+            ))
+    return sorted(comparisons, key=lambda row: row['old_index'])
+
+
 def _timing_review(old, new, retained, intervals):
     """Keep timing leads separate from the exact geometry regression counts."""
     links = {r['old_index']: (r['new_index'], 'exact_geometry') for r in retained}
@@ -104,6 +132,9 @@ def compare(old, new):
     for side in (0, 1):
         unmatched[side].extend(r['index'] for r in unavailable[side])
         unmatched[side].sort()
+    timing = _timing_review(a['confirmations'], b['confirmations'], retained, intervals)
+    timing['repeated_feed_issues'] = _repeated_feed_issues(
+        a['confirmations'], b['confirmations'], ambiguous)
     return dict(schema_version=1, source_sha256=a['source_sha256'], close_out_t=old['t'],
                 old_count=len(a['confirmations']), new_count=len(b['confirmations']),
                 retained_geometry_count=retained_count, uniquely_retained=retained,
@@ -112,8 +143,7 @@ def compare(old, new):
                 unmatched_old_count=len(a['confirmations'])-retained_count,
                 unmatched_new_count=len(b['confirmations'])-retained_count,
                 unmatchable_old=unavailable[0], unmatchable_new=unavailable[1],
-                timing_review=_timing_review(a['confirmations'], b['confirmations'],
-                                             retained, intervals),
+                timing_review=timing,
                 interpretation='Exact matches share fitted coefficients and observed time bounds. '
                 'A refit can describe the same physical flight. Repeated fits retain multiplicity. '
                 'Use the original video to judge an unmatched catch.')

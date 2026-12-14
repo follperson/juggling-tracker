@@ -56,9 +56,12 @@ confirmation time for all nine retained fits. The first estimate moved
 reports remained unpaired. The previous comparison listed issue times
 but omitted catch estimates.
 
-On 20 saved phone replay configurations, the comparison paired 529 of
-533 confirmations individually. Four shared repeated geometry, so the
-report left their individual timing unresolved. A constructed variable-rate
+Across 20 saved replay configurations, 529 of 533 confirmations had
+a unique matching fit. Four shared repeated geometry in one familiar
+phone recording. The report now compares their estimates at the four
+distinct counter updates without requiring a manual lookup. All four
+estimates were unchanged. The repeated fits remain ambiguous as physical
+catches. A constructed variable-rate
 case also covered a refit, simultaneous confirmations and a finalization.
 These checks measure what a reviewer can recover from the report. The
 tracker and its catch decisions are unchanged.

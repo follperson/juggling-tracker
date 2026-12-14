@@ -301,3 +301,52 @@ def test_timing_review_can_show_estimate_movement_without_issue_movement():
     pair = compare(a, b)['timing_review']['pairs'][0]
     assert pair['estimate_delta_s'] == pytest.approx(.45)
     assert pair['issue_delta_s'] == 0.
+
+
+def _repeated_fit():
+    data = ledger()
+    rows = data['catch_events']['confirmations']
+    rows.append(deepcopy(rows[0]))
+    rows[1].update(frame_idx=4, state_t=4., source_pts_s=4.)
+    data['catches_total'] = 2
+    return data
+
+
+def test_repeated_feed_estimates_follow_issue_clocks_without_resolving_identity():
+    a, b = _repeated_fit(), _repeated_fit()
+    rows = b['catch_events']['confirmations']
+    rows[0]['estimated_event_t'] += .25
+    rows[1]['estimated_event_t'] -= .125
+    extra = deepcopy(rows[0])
+    extra['fit']['cx'] += .01
+    rows.insert(0, extra)
+    b['catches_total'] += 1
+    result = compare(a, b)
+    timing = result['timing_review']
+    assert result['retained_geometry_count'] == 2
+    assert result['uniquely_retained'] == timing['pairs'] == []
+    assert timing['unpaired_old_indices'] == [1, 2]
+    assert timing['unpaired_new_indices'] == [1, 2, 3]
+    issues = timing['repeated_feed_issues']
+    assert [(p['old_index'], p['new_index'], p['estimate_delta_s']) for p in issues] == [
+        (1, 2, .25), (2, 3, -.125)]
+    assert [p['new']['frame_idx'] for p in issues] == [3, 4]
+
+
+@pytest.mark.parametrize('side', [0, 1])
+def test_repeated_feed_issues_skip_ties_in_either_ledger(side):
+    ledgers = [_repeated_fit(), _repeated_fit()]
+    data = ledgers[side]
+    rows = data['catch_events']['confirmations']
+    rows.append(deepcopy(rows[1]))
+    data['catches_total'] += 1
+    issues = compare(*ledgers)['timing_review']['repeated_feed_issues']
+    assert [(p['old_index'], p['new_index']) for p in issues] == [(1, 1)]
+
+
+def test_repeated_feed_issues_skip_moved_frames_and_finalizations():
+    a, b = _repeated_fit(), _repeated_fit()
+    b['catch_events']['confirmations'][0].update(frame_idx=2, state_t=2., source_pts_s=2.)
+    for data in a, b:
+        data['catch_events']['confirmations'][1]['phase'] = 'finalize'
+    assert compare(a, b)['timing_review']['repeated_feed_issues'] == []

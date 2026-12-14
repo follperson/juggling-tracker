@@ -592,6 +592,17 @@ in the geometry counts. Confirm physical identity on video before drawing
 conclusions. Use `unpaired_old` and `unpaired_new` to locate the other
 estimates and their confirmation frames, including ambiguous duplicates.
 
+If a fit appears more than once, check `timing_review.repeated_feed_issues`.
+Each entry compares two estimates shown at the same live counter update.
+Within the same fit and evidence group, the frame index, processing time
+(`state_t`) and native presentation timestamp must match exactly and occur
+once per ledger during feed. Ties, moved updates and finalizations are
+omitted. Use `old_index` and `new_index` to find the rows and
+`estimate_delta_s` to see how much the estimate moved, in seconds.
+
+The rows remain in the unpaired lists. Matching a counter update cannot
+establish which physical catch it represents or whether it was counted twice.
+
 The script checks the recorded source hashes, final timestamps and native issue
 clocks. Review the indexed frames on the original video to judge whether an
 unmatched catch was real.
