@@ -36,6 +36,13 @@ Live webcam demo (press `q` to quit; prints the session summary):
 uv run juggletrack live 0 --model models/juggletrack-v3/best.pt --display
 ```
 
+Between runs, focus the live window and press `-` once per extra catch.
+Press `u` to undo one subtraction. The practice total appears during breaks
+and in the closing summary. The next streak starts normally. Run history,
+automatic catches and timestamps stay unchanged. With `--out`, the saved
+`live_session.json` includes `practice.catches_total` and
+`practice.manually_removed` only while a correction remains.
+
 ### Record a practice take
 
 To record a practice take on macOS, run the capture helper in a terminal with

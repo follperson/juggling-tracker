@@ -1,4 +1,4 @@
-# Practice counter results through December 14, 2026
+# Practice counter results through December 15, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,21 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## Correcting a practice total between runs
+
+On one familiar outdoor phone replay, the tracker credited a dropped ball
+as the third catch. With the live window focused, pressing `-` during the
+first break changed the displayed practice score from three to two.
+The next streak began at zero. The saved practice total ended at eight,
+alongside all nine automatic confirmations. Pressing `u` in a separate
+replay restored the original total and left no adjustment in the file.
+
+The test used scripted keys and the same saved detections on both versions.
+The previous version ignored the key. All 353 frames retained the same
+automatic counts and run history, and every confirmation kept its fit and
+issue time. This changes the session score only. The tracker still credits
+the dropped ball, and a subtraction does not identify an individual event.
 
 ## Counting a fitted flight once when the hand line moves
 

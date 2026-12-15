@@ -1027,3 +1027,41 @@ def test_live_max_frames_stops_the_replay_early(workspace):
     saved = json.loads((out / "live_session.json").read_text())
     assert saved["t"] < 2.0
     assert saved["catches_total"] < 12
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_live_break_correction_keeps_automatic_counts(workspace, monkeypatch, undo):
+    import cv2
+
+    import juggletrack.pipeline.live as live
+    from juggletrack.cli import app
+
+    sim, _, dets, tmp = workspace
+    video = tmp / "with-break.mp4"
+    write_test_video(video, n_frames=sim.detections[-1].frame_idx + 180, fps=30.0)
+    lines = []
+    keys = [ord("-"), ord("u")] if undo else [ord("-")]
+
+    def press(delay):
+        if keys and any(line.startswith(("[-]", "Practice ")) for line in lines[-3:]):
+            return keys.pop(0)
+        return -1
+
+    monkeypatch.setattr(live, "draw_hud", lambda frame, text, **kw: lines.append(text))
+    monkeypatch.setattr(cv2, "imshow", lambda *args: None)
+    monkeypatch.setattr(cv2, "waitKey", press)
+    monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
+    result = runner.invoke(app, ["live", str(video), "--detections", str(dets),
+                                 "--display", "--out", str(tmp)])
+    assert result.exit_code == 0, result.output
+    assert not keys
+    report = json.loads((tmp / "live_session.json").read_text())
+    total = report["catches_total"]
+    assert f"{total} catches," in result.output
+    assert any(line.startswith(f"Practice {total - 1} ") for line in lines)
+    if undo:
+        assert "practice" not in report
+        assert "Practice total" not in result.output
+    else:
+        assert report["practice"] == {"catches_total": total - 1, "manually_removed": 1}
+        assert f"Practice total: {total - 1} catches" in result.output
