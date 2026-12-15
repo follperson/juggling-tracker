@@ -194,6 +194,7 @@ class RealtimeAnalyzer:
         self._now = 0.0
         self._confirmed: dict[str, list[float]] = {"throw": [], "catch": [], "drop": []}
         self._source_frame = 0
+        self._confirmed_catch_fits: set[tuple[float, ...]] = set()
         self._pending_catches: list[_CatchObservation] = []
         self._persistent_known: list[_CatchObservation] = []
         self._persistent_recent: list[_CatchObservation] = []
@@ -399,12 +400,23 @@ class RealtimeAnalyzer:
                         observation.event, observation.arc, observation.hand_line,
                     )
         else:
-            accepted = self._confirm("catch", [e.t for e in catches], self._now - freeze)
-            if self.on_catch_confirmed is not None and accepted:
-                arc_by_id = {a.id: a for a in session.arcs}
+            # A moving hand line can shift the crossing of an unchanged fit
+            # beyond the time tolerance. Arc IDs are local to each window.
+            arc_by_id = {a.id: a for a in session.arcs}
+            candidates = []
+            for event in catches:
+                arc = arc_by_id[event.arc_id]
+                fit = (arc.t_start, arc.t_end, arc.ay, arc.by, arc.cy, arc.bx, arc.cx)
+                if fit not in self._confirmed_catch_fits:
+                    candidates.append((event, arc, fit))
+            times = [event.t for event, _, _ in candidates]
+            accepted = self._confirm("catch", times, self._now - freeze)
+            # Only prior cycles suppress matches. Preserve same-cycle pairs.
+            self._confirmed_catch_fits.update(candidates[i][2] for i in accepted)
+            if self.on_catch_confirmed is not None:
                 for index in accepted:
-                    event = catches[index]
-                    self.on_catch_confirmed(event, arc_by_id[event.arc_id], hand_line)
+                    event, arc, _ = candidates[index]
+                    self.on_catch_confirmed(event, arc, hand_line)
         self._confirm("drop", [d.t for d in drops], self._now - drop_freeze)
 
         # Run liveness: the naive `end_t > now - freeze` check is exactly
