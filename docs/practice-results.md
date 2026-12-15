@@ -16,6 +16,24 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Counting a fitted flight once when the hand line moves
+
+In the default live counter, a change in the estimated hand height can
+move the estimated catch time by more than the 150 ms matching tolerance.
+The same fitted flight could then add a second catch to the streak. The
+counter now remembers the observed time span and all five coefficients
+of a confirmed flight. If exactly that fit returns in a later update, it
+keeps the first confirmation. Distinct fits in the same update still count
+separately. Persistent matching is unchanged.
+
+On one familiar phone recording at 1,280 pixels, the live total fell from
+16 to 14. Updates at frames 254 and 320 had repeated the flights already
+reported at frames 98 and 245. The remaining reports retained their exact
+paths, catch estimates and issue times. The previously reviewed slip at
+the end still received a catch. Eliminating repeated fits does not verify
+the physical outcome of every flight. The historical totals below describe
+the versions tested at the time.
+
 ## Recovering a take after a camera reader error
 
 The [webcam recorder](../README.md#record-a-practice-take) recovered both
