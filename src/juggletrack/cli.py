@@ -1504,8 +1504,10 @@ def live(
         False, help="Experimental expert timeline: provisional candidate lifecycle; requires --drop-timeline",
     ),
 ) -> None:
-    """Live juggling tracker: webcam or file, realtime HUD."""
-    from juggletrack.pipeline.live import SourceOpenError, run_live
+    """Track juggling live. Between runs, press - to remove an extra practice
+    catch or u to undo. Automatic counts and events stay unchanged.
+    """
+    from juggletrack.pipeline.live import PracticeScore, SourceOpenError, run_live
     from juggletrack.pipeline.realtime import RealtimeConfig
 
     # S4: str.isdigit() is true for various non-ASCII digit characters
@@ -1649,10 +1651,11 @@ def live(
         from juggletrack.pipeline.color_preview import ColorCatchPreview
 
         preview = ColorCatchPreview(record=out is not None, config=config.analyze)
+    practice = PracticeScore()
     try:
         final, fps = run_live(
             src, detector, config=config,
-            display=display, max_frames=max_frames,
+            display=display, max_frames=max_frames, practice=practice,
             **({"recovery_profiles": profiles, "recovery_after": live_recovery_after} if profiles else {}),
             **({"learn_colors_for": learn_colors_for, "color_enrollment": enrollment,
                 "calibration_detector": calibration_detector}
@@ -1679,12 +1682,17 @@ def live(
         timeline.report.update(provenance)
         with _atomic_report(drop_timeline) as temporary:
             temporary.write_text(json.dumps(timeline.report, indent=2) + "\n")
+    practice_total = final.catches_total - practice.removed
     if calibration_info is not None:
         enrollment["calibration_detector"] = calibration_info
     if out is not None:
         with _atomic_report(out / "live_session.json") as temporary:
-            if catch_events or catch_matching != CatchMatching.time or profiles or learn_colors_for is not None:
+            if (practice.removed or catch_events or catch_matching != CatchMatching.time
+                    or profiles or learn_colors_for is not None):
                 report = final.model_dump()
+                if practice.removed:
+                    report["practice"] = dict(catches_total=practice_total,
+                                              manually_removed=practice.removed)
                 if preview is not None:
                     report["color_catch_previews"] = dict(schema_version=1, source=src,
                         clock="live_source_relative_seconds", events=preview.records, **provenance)
@@ -1724,6 +1732,8 @@ def live(
         f"{final.runs_completed} runs, {final.catches_total} catches, "
         f"{final.drops_total} drops @ {fps:.0f} fps"
     )
+    if practice.removed:
+        typer.echo(f"Practice total: {practice_total} catches ({practice.removed} manually removed)")
 
 
 

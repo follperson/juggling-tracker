@@ -430,3 +430,24 @@ def test_run_live_webcam_source_retries_transient_read_failures(monkeypatch):
         f"only {len(states)} frames processed -- the transient failures at "
         "reads 2-3 should have been retried, not treated as end-of-stream"
     )
+
+
+def test_practice_only_adjusts_between_runs_and_within_bounds():
+    from juggletrack.pipeline.live import PracticeScore
+
+    score = PracticeScore()
+    idle = RealtimeState(t=1, catches_total=1)
+    active = RealtimeState(t=2, run_active=True, catches_total=2)
+    score.handle_key(ord("-"), RealtimeState(t=0))
+    score.handle_key(ord("-"), active)
+    assert score.removed == 0
+    for _ in range(2):
+        score.handle_key(ord("-"), idle)
+    assert score.hint(idle).startswith("Practice 0 ")
+    assert not score.hint(active)
+    score.handle_key(ord("u"), active)
+    assert score.removed == 1
+    for _ in range(2):
+        score.handle_key(ord("u"), idle)
+    assert score.removed == 0
+    assert idle.catches_total == 1

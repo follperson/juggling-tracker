@@ -8,6 +8,7 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -64,6 +65,29 @@ def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list
     return lines
 
 
+@dataclass
+class PracticeScore:
+    """Session-only corrections. The automatic streak and evidence stay intact."""
+
+    removed: int = 0
+
+    def handle_key(self, key: int, state: RealtimeState) -> None:
+        if state.run_active:
+            return
+        if key == ord("-") and self.removed < state.catches_total:
+            self.removed += 1
+        elif key == ord("u") and self.removed:
+            self.removed -= 1
+
+    def hint(self, state: RealtimeState) -> str:
+        if state.run_active or not state.catches_total:
+            return ""
+        if not self.removed:
+            return "[-] remove extra catch"
+        score = state.catches_total - self.removed
+        return f"Practice {score}  [-] remove  [u] undo"
+
+
 class SourceOpenError(ValueError):
     """The capture could not open the source."""
 
@@ -85,6 +109,7 @@ def run_live(
     calibration_detector: BallDetector | None = None,
     color_support_evidence: dict | None = None,
     color_preview=None,
+    practice: PracticeScore | None = None,
 ) -> tuple[RealtimeState, float]:
     """Run the realtime engine over a webcam (``source: int``) or file
     (``source: str``) until the stream ends, ``max_frames`` is reached,
@@ -343,6 +368,8 @@ def run_live(
             frame_ts.append(now_wall)
 
             hud = _hud_lines(state, run_history, fps_ema)
+            if display and practice is not None and (hint := practice.hint(state)):
+                hud.insert(1, hint)
             if color_preview is not None:
                 hud.append(f"Tentative color catches: {color_preview.pending}")
             for i, line in enumerate(hud):
@@ -359,7 +386,10 @@ def run_live(
                 # normally either way.
                 try:
                     cv2.imshow("juggletrack live", frame)
-                    quit_pressed = cv2.waitKey(1) & 0xFF == ord("q")
+                    key = cv2.waitKey(1) & 0xFF
+                    quit_pressed = key == ord("q")
+                    if practice is not None:
+                        practice.handle_key(key, state)
                 except cv2.error as exc:
                     print(
                         f"warning: cv2.imshow failed ({exc}); continuing headless",
