@@ -17,13 +17,15 @@ def test_catch_events_requires_an_output():
     assert result.exit_code == 2 and 'requires --out' in cli_words(result.output)
 
 
-def test_cli_records_exact_fit_and_confirmation_frame(tmp_path):
+@pytest.mark.parametrize("matching", [[], ["--catch-matching", "shared"]])
+def test_cli_records_exact_fit_and_confirmation_frame(tmp_path, matching):
     sim = simulate_cascade(n_throws=10, fps=30, seed=2)
     video = tmp_path / 'source.mp4'
     write_test_video(video, n_frames=max(d.frame_idx for d in sim.detections) + 1, fps=30)
     detections = tmp_path / 'detections.jsonl'
     detections.write_text(''.join(d.model_dump_json() + '\n' for d in sim.detections))
     command = ['live', str(video), '--detections', str(detections), '--no-display']
+    command.extend(matching)
     outputs = []
     for name, flags in [('plain', []), ('observed', ['--catch-events'])]:
         directory = tmp_path / name
@@ -33,6 +35,7 @@ def test_cli_records_exact_fit_and_confirmation_frame(tmp_path):
         state.pop('last_analysis_ms')
         outputs.append(state)
     plain, observed = outputs
+    assert plain.get('catch_matching', 'time') == ('shared' if matching else 'time')
     report = observed.pop('catch_events')
     assert observed == plain
     assert report['source_sha256'] == sha256_file(video)
