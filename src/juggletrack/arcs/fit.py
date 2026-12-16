@@ -1,9 +1,19 @@
 """Weighted least-squares parabola fitting for ballistic arcs."""
 from __future__ import annotations
 
+from contextvars import ContextVar
+
 import numpy as np
 
 from juggletrack.types import Arc, Detection
+
+record_members = ContextVar("record_members", default=False)
+
+
+class SupportedArc(Arc):
+    """Rolling fit with transient source points, preserved by model_copy."""
+
+    _members: frozenset[tuple[float, float, float]] = frozenset()
 
 
 def points_array(dets: list[Detection]) -> np.ndarray:
@@ -42,11 +52,15 @@ def fit_arc(arr: np.ndarray, arc_id: int = -1) -> Arc:
     # polyfit minimizes sum((w*resid)^2), so the consistent diagnostic
     # averages resid^2 with weights w^2 (uniform-confidence data unaffected).
     rmse = float(np.sqrt(np.average(resid**2, weights=w**2)))
-    return Arc(
+    model = SupportedArc if record_members.get() else Arc
+    result = model(
         id=arc_id, t_start=float(t0), t_end=float(arr[-1, 0]),
         ay=float(ay), by=float(by), cy=float(cy), bx=float(bx), cx=float(cx),
         n_points=len(arr), rmse=rmse,
     )
+    if isinstance(result, SupportedArc):
+        result._members = frozenset(zip(arr[:, 0], arr[:, 1], arr[:, 2]))
+    return result
 
 
 def y_residuals(arc: Arc, arr: np.ndarray) -> np.ndarray:

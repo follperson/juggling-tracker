@@ -27,6 +27,7 @@ from typing import Literal, NamedTuple
 from pydantic import BaseModel, Field, model_validator
 
 from juggletrack.analyze import AnalyzeConfig, _events_from_arcs, analyze_detections
+from juggletrack.arcs.fit import SupportedArc, record_members
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.types import Arc, CatchEvent, Detection, DropEvent
@@ -60,7 +61,7 @@ class RealtimeConfig(BaseModel):
     event_match_tol: float = 0.15
     # Persistent matching compares fitted flight geometry across analysis windows
     # and can retain a repeated observation during a continuing regular cascade.
-    catch_matching: Literal["time", "persistent"] = "time"
+    catch_matching: Literal["time", "persistent", "shared"] = "time"
     # Left-edge guard (symmetric with the freeze horizon's right-edge guard):
     # an arc whose t_start falls within `edge_pad` of the window's trailing
     # cut (`now - window_s`) had its early history trimmed by the sliding
@@ -195,6 +196,7 @@ class RealtimeAnalyzer:
         self._confirmed: dict[str, list[float]] = {"throw": [], "catch": [], "drop": []}
         self._source_frame = 0
         self._confirmed_catch_fits: set[tuple[float, ...]] = set()
+        self._issued_arcs: list[Arc] = []
         self._pending_catches: list[_CatchObservation] = []
         self._persistent_known: list[_CatchObservation] = []
         self._persistent_recent: list[_CatchObservation] = []
@@ -268,7 +270,12 @@ class RealtimeAnalyzer:
 
     def _analyze(self, *, freeze: float, drop_freeze: float) -> None:
         t0 = time.perf_counter()
-        session = analyze_detections(list(self._buffer), self.cfg.analyze, whole_recording=False)
+        use_members = self.cfg.catch_matching == "shared"
+        token = record_members.set(use_members)
+        try:
+            session = analyze_detections(list(self._buffer), self.cfg.analyze, whole_recording=False)
+        finally:
+            record_members.reset(token)
 
         # Left-edge guard: any arc whose t_start is within edge_pad of the
         # window's trailing cut (`left_edge = now - window_s`, matching
@@ -403,15 +410,24 @@ class RealtimeAnalyzer:
             # A moving hand line can shift the crossing of an unchanged fit
             # beyond the time tolerance. Arc IDs are local to each window.
             arc_by_id = {a.id: a for a in session.arcs}
+            if use_members:
+                self._issued_arcs = [a for a in self._issued_arcs
+                                     if a.t_end >= self._now - self.cfg.window_s]
             candidates = []
             for event in catches:
                 arc = arc_by_id[event.arc_id]
                 fit = (arc.t_start, arc.t_end, arc.ay, arc.by, arc.cy, arc.bx, arc.cx)
-                if fit not in self._confirmed_catch_fits:
-                    candidates.append((event, arc, fit))
+                if fit in self._confirmed_catch_fits:
+                    continue
+                if use_members and any(self._same_members(old, arc) for old in self._issued_arcs):
+                    continue
+                candidates.append((event, arc, fit))
             times = [event.t for event, _, _ in candidates]
             accepted = self._confirm("catch", times, self._now - freeze)
             # Only prior cycles suppress matches. Preserve same-cycle pairs.
+            if use_members:
+                # Callbacks and returned state may expose mutable fits.
+                self._issued_arcs.extend(candidates[i][1].model_copy() for i in accepted)
             self._confirmed_catch_fits.update(candidates[i][2] for i in accepted)
             if self.on_catch_confirmed is not None:
                 for index in accepted:
@@ -500,6 +516,20 @@ class RealtimeAnalyzer:
             window_arcs=session.arcs,
             last_analysis_ms=(time.perf_counter() - t0) * 1000.0,
         )
+
+    def _same_members(self, old: Arc, new: Arc) -> bool:
+        """Use the points that built each fit, including both sides of the apex."""
+        if not isinstance(old, SupportedArc) or not isinstance(new, SupportedArc):
+            return False
+        shared = old._members & new._members
+        if 2 * len(shared) <= max(len(old._members), len(new._members)):
+            return False
+        times = {t for t, _, _ in shared}
+        if len(times) < self.cfg.analyze.min_points:
+            return False
+        first, last = min(times), max(times)
+        return (first < old.apex_t() < last and first < new.apex_t() < last
+                and last - first >= self.cfg.analyze.min_duration)
 
     def _confirm(self, kind: str, times: list[float], horizon: float) -> list[int]:
         known = self._confirmed[kind]

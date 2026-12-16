@@ -1,4 +1,4 @@
-# Practice counter results through December 15, 2026
+# Practice counter results through December 16, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,41 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## Repeated catches when the same flight is fitted again
+
+If live mode counts the same landing twice, try the experimental option
+`juggletrack live practice.mp4 --catch-matching shared --catch-events --out review`.
+The default remains `time`. The new mode keeps the time check and compares
+the actual observations used in successive fits. A strict majority of each
+fit must agree on time and position. Shared points must cover both sides
+of both apexes and meet the configured minimum duration and point count.
+Only earlier confirmation cycles can suppress a catch. The observations
+stay in memory and are omitted from saved reports.
+
+On five familiar detector replays from four recordings, the default issued
+544 confirmations and shared matching issued 477. Two replays used the
+same long cascade. All 477 retained reports kept their original fits,
+event times and issue times. Run and drop totals were unchanged.
+
+| Recording | Default | Shared |
+| --- | ---: | ---: |
+| ss3_id_016 | 208 | 176 |
+| Same recording with alternate detections | 202 | 176 |
+| ss8040_id_070 | 30 | 26 |
+| ss90501_id_145 | 15 | 11 |
+| ss42_id_010 | 89 | 88 |
+
+The one-to-one scorer credited one fewer reference flight on each of
+8040 and 90501. Comparing the curves to the labeled ball positions showed
+that the scorer had assigned two reports of one ball to different balls.
+These replays informed development. Performance on new jugglers is unknown.
+
+A scripted 194 ms repeat disappeared while distinct crossing balls stayed
+separate, including when visible on alternate frames. Two catches confirmed
+in different cycles only 50 ms apart still counted as one in both modes.
+A sequence of refits can still count twice when the last fit shares too
+few points with the first confirmed fit. A slip can still receive credit.
 
 ## Accounting for catches confirmed during a break
 

@@ -56,6 +56,7 @@ class DotsMode(str, enum.Enum):
 class CatchMatching(str, enum.Enum):
     time = "time"
     persistent = "persistent"
+    shared = "shared"
 
 
 def _resolve_model(model: str | None) -> str:
@@ -1515,7 +1516,9 @@ def live(
     out: Path | None = typer.Option(None, help="Directory to write live_session.json into"),
     catch_events: bool = typer.Option(False, help="Save individual catch fits and confirmation frames in --out"),
     catch_matching: CatchMatching = typer.Option(
-        CatchMatching.time, help="Persistent matching checks flight geometry and can retain recurring cascade catches.",
+        CatchMatching.time,
+        help="Experimental shared matching suppresses repeat counts from overlapping fits. "
+             "Persistent matching checks flight geometry and can retain recurring cascade catches.",
     ),
     preview_color_catches: bool = typer.Option(False, "--preview-color-catches",
         help="Show tentative color catches before confirmation and save their outcomes in --out."),
