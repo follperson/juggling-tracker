@@ -6,6 +6,16 @@
 
 Can a juggler trust the reported streak, tell where it ended, and correct a mistake by replaying the recording? Start with normal-speed phone video of a solo three-ball cascade. Preserve separate evidence for other ball counts, patterns and camera setups as they enter the study. The unit of generalization is a new practice session.
 
+## Sampling a practice video
+
+A scripted 60-throw cascade at 30 fps yielded 60, 60, 60, 7, 6 and 0
+catches at strides 1 through 6. The CLI warns when skipping frames exceeds
+the static filter or linking interval. It also suggests a full-rate retry
+when strided analysis reports zero catches. These warnings leave the
+counts unchanged. Even below the warning thresholds a short flight can
+have too few samples. [Issue #42](https://github.com/follperson/juggling-tracker/issues/42)
+tracks recovering those flights without adding spurious catches.
+
 ## What led to this plan
 
 | Observation | Decision | Evidence |
