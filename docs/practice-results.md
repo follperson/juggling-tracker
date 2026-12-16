@@ -16,6 +16,19 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Accounting for catches confirmed during a break
+
+On the same outdoor replay used for the correction test below, the first
+streak closed at three. A fourth confirmation arrived 63 frames later,
+before the next streak began. After two streaks, the live window showed
+three and five in history and nine in the automatic total.
+
+The window now shows one other catch during the break. The displayed
+breakdown accounted for the automatic total on all 60 affected idle
+frames, up from zero on the previous version. This was one replay with
+a simulated window. The tracker still reports the same nine events.
+The late confirmation alone cannot establish which streak it belongs to.
+
 ## Correcting a practice total between runs
 
 On one familiar outdoor phone replay, the tracker credited a dropped ball

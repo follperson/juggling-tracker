@@ -95,6 +95,8 @@ def test_aggregate_catches_leave_primary_throw_run_and_active_counts_unchanged()
     assert lines[0].startswith('primary runs 2  catches 4')
     assert lines[1] == 'color cohorts 1  catches 6'
     assert lines[-1] == 'primary history: 4, 6'
+    assert _hud_lines(state, [1, 2], 30.)[-1] == 'other primary catches: 1'
+    assert _hud_lines(state, [1, 3], 30.)[-1] == 'primary history: 1, 3'
 
 
 def test_activation_validated_and_cli_requires_profiles():
