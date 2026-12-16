@@ -178,6 +178,36 @@ def _write_patterns(out: Path, evidence: list[RunPattern]) -> None:
         path.write_text(json.dumps([r.model_dump() for r in evidence], indent=2) + "\n")
 
 
+_STRIDE_HELP = (
+    "Sample every Nth frame. Keep N / fps at or below 0.18 seconds "
+    "(at most 5 at 30 fps). Use 1 for best coverage."
+)
+
+
+def _warn_sparse_stride(video: Path, stride: int, link_max_dt: float) -> bool:
+    """Check the requested sampling grid before starting a costly detector pass."""
+    if stride == 1:
+        return False
+    from juggletrack.arcs.extract import _STATIC_RUN_GAP_S
+    from juggletrack.video.reader import VideoReader
+
+    with VideoReader(video) as reader:
+        fps = reader.info.fps
+    gap = stride / fps
+    if gap > link_max_dt:
+        risk = f"Balls may not link across frames (limit {link_max_dt:g} s)"
+    elif gap > _STATIC_RUN_GAP_S:
+        risk = f"Stationary objects may pass the background filter (limit {_STATIC_RUN_GAP_S:g} s)"
+    else:
+        return False
+    typer.echo(
+        f"warning: --stride {stride} at {fps:g} fps gives a nominal gap of {gap:.3f} s. "
+        f"{risk}. Try --stride 1 for more reliable results.",
+        err=True,
+    )
+    return True
+
+
 @app.command()
 def analyze(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
@@ -212,7 +242,7 @@ def analyze(
     model: str | None = typer.Option(None, help="Weights (default: env or local v3 model)"),
     conf: float = typer.Option(0.05, min=0, max=1, help="Detector confidence threshold"),
     imgsz: int = typer.Option(640, min=32, help="Detector input size"),
-    stride: int = typer.Option(1, min=1, help="Detect every Nth frame"),
+    stride: int = typer.Option(1, min=1, help=_STRIDE_HELP),
     device: str | None = typer.Option(None, help="Torch device (mps/cpu/cuda)"),
     link_max_dist: float = typer.Option(
         0.08, help="Linker max normalized distance per step (extract_arcs knob)"
@@ -279,6 +309,7 @@ def analyze(
                 profiles.append(BallProfile.model_validate_json(path.read_bytes()))
         except (OSError, ValueError) as exc:
             raise typer.BadParameter(str(exc), param_hint="--recovery-profile") from exc
+    warned = _warn_sparse_stride(video, stride, config.link_max_dt)
     if detections is not None:
         # Let run_offline reuse any recovery decode for validation and retain
         # the observed span when a stale header requires an EOF check.
@@ -302,6 +333,12 @@ def analyze(
         if detections is not None:
             raise typer.BadParameter(str(exc), param_hint="--detections") from exc
         raise
+    if stride > 1 and not warned and not any(run.catches for run in session.runs):
+        typer.echo(
+            f"warning: --stride {stride} produced no catches. "
+            "If you were juggling, try --stride 1 to keep more of each flight.",
+            err=True,
+        )
     if "frames_decoded" in session.meta:
         _warn_if_short(video, session.meta["frames_decoded"], info.frame_count)
 
@@ -724,7 +761,7 @@ def label(
     model: str | None = typer.Option(None, help="Weights (default: env or local v3 model)"),
     conf: float = typer.Option(0.05, min=0, max=1),
     imgsz: int = typer.Option(640, min=32),
-    stride: int = typer.Option(1, min=1),
+    stride: int = typer.Option(1, min=1, help=_STRIDE_HELP + " Ignored with --detections."),
     device: str | None = typer.Option(None),
     link_max_dist: float = typer.Option(
         0.08, help="Linker max normalized distance per step (extract_arcs knob)"
@@ -756,8 +793,11 @@ def label(
     from juggletrack.detect.cluster import cluster_detections
 
     out_dir = _check_out_dir(out or Path("outputs") / "labels" / video.stem)
+    cfg = AnalyzeConfig()
+    if detections is None:
+        _warn_sparse_stride(video, stride, cfg.link_max_dt)
     if detector == DetectorBackend.motion:
-        if stride > 1:
+        if detections is None and stride > 1:
             typer.echo(
                 "warning: --detector motion degrades at stride>1 (the "
                 "background model expects consecutive frames); recommend "
@@ -771,7 +811,6 @@ def label(
             dets = _detect(video, MotionDetector(), stride)[0]
     else:
         dets = _get_detections(video, detections, model, conf, imgsz, stride, device)
-    cfg = AnalyzeConfig()
     label_dets = cluster_detections(dets, merge_dist=cfg.cluster_merge_dist)
     label_arcs = dedup_parallel_arcs(
         extract_arcs(label_dets, link_max_dist=link_max_dist),

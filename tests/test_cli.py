@@ -82,6 +82,63 @@ def test_analyze_with_saved_detections(workspace):
     assert "catches" in result.output
 
 
+@pytest.mark.parametrize("replay", [False, True])
+def test_analyze_warns_when_stride_exceeds_link_limit(workspace, monkeypatch, replay):
+    from juggletrack.cli import app
+
+    sim, video, dets, tmp = workspace
+    _replay_as_yolo(monkeypatch, sim.detections)
+    source = ["--detections", str(dets)] if replay else ["--model", "x.pt"]
+    result = runner.invoke(app, [
+        "analyze", str(video), *source, "--no-overlay", "--out", str(tmp / "stride6"),
+        "--stride", "6",
+    ])
+    assert result.exit_code == 0, result.output
+    assert "--stride 1" in result.stderr
+    assert "0.18" in result.stderr and "0.200" in result.stderr
+
+
+@pytest.mark.parametrize("stride", [1, 3])
+def test_analyze_dense_sampling_does_not_warn(workspace, monkeypatch, stride):
+    from juggletrack.cli import app
+
+    sim, video, _, tmp = workspace
+    _replay_as_yolo(monkeypatch, sim.detections)
+    result = runner.invoke(app, [
+        "analyze", str(video), "--model", "x.pt", "--no-overlay", "--out", str(tmp / f"stride{stride}"),
+        "--stride", str(stride),
+    ])
+    assert result.exit_code == 0, result.output
+    assert "warning: --stride" not in result.stderr
+
+
+def test_zero_catches_after_skipping_frames_suggests_retry(workspace):
+    from juggletrack.cli import app
+
+    _, video, dets, tmp = workspace
+    save_detections_jsonl([], dets)
+    result = runner.invoke(app, [
+        "analyze", str(video), "--detections", str(dets), "--no-overlay",
+        "--stride", "2", "--out", str(tmp / "out"),
+    ])
+    assert result.exit_code == 0, result.output
+    assert "no catches" in result.stderr and "--stride 1" in result.stderr
+    assert "nominal gap" not in result.stderr
+
+
+def test_stride_can_break_static_filter_before_linking(workspace):
+    from juggletrack.cli import app
+
+    _, video, dets, tmp = workspace
+    result = runner.invoke(app, [
+        "analyze", str(video), "--detections", str(dets), "--no-overlay",
+        "--stride", "5", "--out", str(tmp / "out"),
+    ])
+    assert result.exit_code == 0, result.output
+    assert "background filter" in result.stderr
+    assert "link across frames" not in result.stderr
+
+
 def _replay_as_yolo(monkeypatch, dets):
     monkeypatch.setattr(
         "juggletrack.detect.yolo.YOLODetector",
@@ -434,6 +491,32 @@ def test_label_command_with_saved_detections(workspace):
     assert (out / "review_manifest.json").exists()
     assert any((out / "images").iterdir())
     assert "boxes" in result.output and "review" in result.output
+
+
+def test_label_warns_when_stride_exceeds_link_limit(workspace, monkeypatch):
+    from juggletrack.cli import app
+
+    sim, video, _, tmp = workspace
+    _replay_as_yolo(monkeypatch, sim.detections)
+    result = runner.invoke(app, [
+        "label", str(video), "--model", "x.pt", "--out", str(tmp / "label_stride6"),
+        "--stride", "6",
+    ])
+    assert result.exit_code == 0, result.output
+    assert "--stride 1" in result.stderr
+    assert "0.18" in result.stderr and "0.200" in result.stderr
+
+
+def test_label_saved_replay_stride_does_not_emit_sampling_warning(workspace):
+    from juggletrack.cli import app
+
+    _, video, dets, tmp = workspace
+    result = runner.invoke(app, [
+        "label", str(video), "--out", str(tmp / "label_replay_stride6"),
+        "--detections", str(dets), "--stride", "6",
+    ])
+    assert result.exit_code == 0, result.output
+    assert "warning: --stride" not in result.stderr
 
 
 def test_label_command_negatives_option(workspace_with_junk):

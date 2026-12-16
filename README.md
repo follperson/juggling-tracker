@@ -172,6 +172,13 @@ Analyze a recorded video (writes `analysis.json` + debug overlay):
 uv run juggletrack analyze path/to/video.mp4 --model models/juggletrack-v3/best.pt
 ```
 
+Keep `--stride 1` for counting. Skipping frames can turn a real run into zero
+catches. At 30 fps, sampling every fifth frame can let stationary clutter
+through, and every sixth frame puts samples 0.20 seconds apart, beyond the
+0.18-second linking limit. The warning uses average fps. Actual frame times
+can vary. If you recorded detections sparsely, rerun the detector on the
+original video at stride 1 to recover the skipped frames.
+
 The detector runs on CUDA when it is available, otherwise on the Apple Silicon
 GPU (MPS), otherwise on the CPU. Pass `--device cpu` to force the CPU.
 
