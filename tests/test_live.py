@@ -451,3 +451,23 @@ def test_practice_only_adjusts_between_runs_and_within_bounds():
         score.handle_key(ord("u"), idle)
     assert score.removed == 0
     assert idle.catches_total == 1
+
+
+def test_idle_hud_accounts_for_late_catch_without_changing_streaks():
+    history = [3, 5]
+    idle = RealtimeState(t=14, runs_completed=2, catches_total=9)
+    assert _hud_lines(idle, history, 30) == [
+        "runs 2  catches 9  drops 0  fps 30", "history: 3, 5", "other catches: 1",
+    ]
+    assert history == [3, 5]
+    for state in (idle.model_copy(update={"catches_total": 8}),
+                  idle.model_copy(update={"run_active": True, "catches_current_run": 1})):
+        assert len(_hud_lines(state, history, 30)) == 2
+
+
+def test_idle_hud_distinguishes_older_streaks_from_other_catches():
+    idle = RealtimeState(t=99, runs_completed=7, catches_total=30)
+    assert _hud_lines(idle, [4, 6, 1, 2, 3, 4, 5], 30)[1:] == [
+        "history: 1, 2, 3, 4, 5", "catches in earlier runs: 10", "other catches: 5",
+    ]
+    assert _hud_lines(RealtimeState(t=2, catches_total=1), [], 30)[-1] == "other catches: 1"

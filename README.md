@@ -43,6 +43,13 @@ automatic catches and timestamps stay unchanged. With `--out`, the saved
 `live_session.json` includes `practice.catches_total` and
 `practice.manually_removed` only while a correction remains.
 
+Between runs, `history` shows the last five completed streaks. The live
+window totals older streaks under `catches in earlier runs`. If the automatic total
+includes catches missing from those streaks, such as a confirmation that
+arrives during a break, the difference appears as `other catches`.
+These catches are already in the total. Press `-` only for a counting
+mistake you spotted.
+
 ### Record a practice take
 
 To record a practice take on macOS, run the capture helper in a terminal with

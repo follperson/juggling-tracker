@@ -62,6 +62,16 @@ def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list
     if run_history:
         label = "primary history: " if hasattr(state, "supplemental_catches_total") else "history: "
         lines.append(label + ", ".join(str(c) for c in run_history[-5:]))
+    # Confirmations can arrive after a run closes. Keep the streak the
+    # juggler saw, and account for the difference only between runs.
+    if not state.run_active and len(run_history) == state.runs_completed:
+        total = getattr(state, "primary_catches_total", state.catches_total)
+        other = total - sum(run_history)
+        prefix = "primary " if hasattr(state, "supplemental_catches_total") else ""
+        if other >= 0 and len(run_history) > 5:
+            lines.append(f"{prefix}catches in earlier runs: {sum(run_history[:-5])}")
+        if other > 0:
+            lines.append(f"other {prefix}catches: {other}")
     return lines
 
 
