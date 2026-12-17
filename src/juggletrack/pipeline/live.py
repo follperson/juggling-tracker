@@ -102,6 +102,46 @@ class SourceOpenError(ValueError):
     """The capture could not open the source."""
 
 
+class SetupCancelled(Exception):
+    """Camera setup ended before practice started."""
+
+
+def _camera_setup(cap, detector: BallDetector) -> None:
+    from juggletrack.pipeline.framing import FramingCheck
+
+    check = FramingCheck()
+    start = time.monotonic()
+    idx = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            raise SetupCancelled("Camera stopped during setup")
+        t = time.monotonic() - start
+        message = check.feed(t, detector.detect(frame, idx, t))
+        idx += 1
+        preview = frame.copy()
+        lines = ("Setup: toss one ball repeatedly", message, "R reset   SPACE start   Q quit")
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        width = max(cv2.getTextSize(line, font, 1, 2)[0][0] for line in lines)
+        h, w = preview.shape[:2]
+        scale = min(w * .94 / width, h / 160)
+        for i, line in enumerate(lines, 1):
+            pos = (int(w * .03), int(i * 36 * scale))
+            for color, thickness in [((0, 0, 0), 4), ((255, 255, 255), 1)]:
+                cv2.putText(preview, line, pos, font, scale, color, thickness, cv2.LINE_AA)
+        try:
+            cv2.imshow("juggletrack live", preview)
+            key = cv2.waitKey(1) & 0xFF
+        except cv2.error as exc:
+            raise SetupCancelled("Camera setup requires a working display") from exc
+        if key == ord(" "):
+            return
+        if key in (ord("q"), ord("Q"), 27):
+            raise SetupCancelled("Setup cancelled")
+        if key in (ord("r"), ord("R")):
+            check = FramingCheck()
+
+
 def run_live(
     source: int | str,
     detector: BallDetector,
@@ -120,6 +160,7 @@ def run_live(
     color_support_evidence: dict | None = None,
     color_preview=None,
     practice: PracticeScore | None = None,
+    check_framing: bool = False,
 ) -> tuple[RealtimeState, float]:
     """Run the realtime engine over a webcam (``source: int``) or file
     (``source: str``) until the stream ends, ``max_frames`` is reached,
@@ -143,6 +184,8 @@ def run_live(
         from juggletrack.pipeline.live_enrollment import StreamingColorEnrollment
 
         learner = StreamingColorEnrollment(learn_colors_for, config or RealtimeConfig())
+    if check_framing and (not display or isinstance(source, str)):
+        raise ValueError("camera setup requires a webcam and display")
     cap = cv2.VideoCapture(source)
     if not cap.isOpened():
         raise SourceOpenError(f"could not open source: {source!r}")
@@ -262,6 +305,11 @@ def run_live(
     # not a transient hiccup.
     read_retries_left = 3
     try:
+        if check_framing:
+            try:
+                _camera_setup(cap, detector)
+            except KeyboardInterrupt as exc:
+                raise SetupCancelled("Setup cancelled") from exc
         while True:
             if max_frames is not None and idx >= max_frames:
                 stop_reason = "max_frames"

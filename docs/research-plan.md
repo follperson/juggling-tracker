@@ -188,3 +188,19 @@ recording. Prioritize the gaps along real flights and the final hand contact.
 Report the number of performers, sessions, labeled runs, true drops and minutes of non-juggling exposure. Use all labeled runs in the catch-within-one and boundary-overlap denominators, including unmatched runs. Report extra runs, drop TP/FP/FN, false catches per non-juggling minute, and catch errors per run. Compute both pooled and session-level results. Show condition-level denominators. For cross-performer uncertainty, resample performers first and sessions within each sampled performer when there are enough independent performers. For pilot data, publish raw fractions and individual failures. For live use include frame throughput, event confirmation delay and duplicate counts on full sessions.
 
 Before a candidate sees the final dataset, freeze its commit, weights, decoder, settings, label version, split and release criteria. The [product roadmap](product-roadmap.md) gives the proposed gates. For every experiment preserve the question, preselected comparison, exact command, input and implementation digests, result, decision and reason to revisit. Archive predictions separately from user corrections. A future reviewer should be able to explain a changed count at its time in the source video.
+
+## Webcam framing pilot (#136)
+
+The optional `live 0 --check-framing` preview looks for a single ball moving
+outward and disappearing near an edge on repeated throws. The practice
+clock starts after Space. In a scripted camera loop, guidance appeared
+in 24 of 24 clipped sequences and zero of 36 controls. Default live mode
+showed no framing prompts. These are four exit directions and six controls
+at 15, 30 and 60 fps on two canvas sizes with the same normalized paths.
+They exercise the UI with simulated detections and cannot establish
+detector reliability or time saved on real devices.
+
+Next, counterbalance setup with and without hints on portrait and landscape
+cameras. Time from preview to the first fully visible run, count retries,
+and review missed clipping and unnecessary prompts against original video.
+Include a single high save, poor contrast, hand occlusion and camera moves.
