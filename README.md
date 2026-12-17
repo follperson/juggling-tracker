@@ -36,6 +36,15 @@ Live webcam demo (press `q` to quit; prints the session summary):
 uv run juggletrack live 0 --model models/juggletrack-v3/best.pt --display
 ```
 
+On a new webcam, add `--check-framing` to try an experimental setup check.
+Toss one ball several times at practice height. If it repeatedly disappears
+near an edge, the preview may suggest tilting up or stepping back. Press
+`r` after moving the camera to clear the hint. **Inconclusive** means you
+should check that your hands and the highest point are visible yourself.
+Poor contrast can look like clipping. Press Space to start counting from
+the next frame or `q` to cancel. Warm-up throws stay out of the session
+and the frame limit. This requires a display and a webcam index.
+
 Between runs, focus the live window and press `-` once per extra catch.
 Press `u` to undo one subtraction. The practice total appears during breaks
 and in the closing summary. The next streak starts normally. Run history,

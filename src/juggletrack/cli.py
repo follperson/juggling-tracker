@@ -1512,6 +1512,9 @@ def live(
     imgsz: int = typer.Option(640, min=32),
     device: str | None = typer.Option(None),
     display: bool = typer.Option(True, "--display/--no-display"),
+    check_framing: bool = typer.Option(
+        False, "--check-framing", help="Experimental webcam warm-up before counting. Space starts practice.",
+    ),
     max_frames: int | None = typer.Option(None, min=1),
     out: Path | None = typer.Option(None, help="Directory to write live_session.json into"),
     catch_events: bool = typer.Option(False, help="Save individual catch fits and confirmation frames in --out"),
@@ -1549,7 +1552,7 @@ def live(
     """Track juggling live. Between runs, press - to remove an extra practice
     catch or u to undo. Automatic counts and events stay unchanged.
     """
-    from juggletrack.pipeline.live import PracticeScore, SourceOpenError, run_live
+    from juggletrack.pipeline.live import PracticeScore, SetupCancelled, SourceOpenError, run_live
     from juggletrack.pipeline.realtime import RealtimeConfig
 
     # S4: str.isdigit() is true for various non-ASCII digit characters
@@ -1560,6 +1563,8 @@ def live(
     # digits first so `source` only ever takes the int() branch for what a
     # user actually typed as an ordinary webcam index.
     src: int | str = int(source) if source.isascii() and source.isdigit() else source
+    if check_framing and (not isinstance(src, int) or not display):
+        raise typer.BadParameter("requires a webcam and display", param_hint="--check-framing")
     # S7: --detections replays a saved detections.jsonl keyed by frame_idx
     # against file-source frame timestamps (see FakeDetector); a webcam
     # index has no frames to replay against.
@@ -1698,6 +1703,7 @@ def live(
         final, fps = run_live(
             src, detector, config=config,
             display=display, max_frames=max_frames, practice=practice,
+            **({"check_framing": True} if check_framing else {}),
             **({"recovery_profiles": profiles, "recovery_after": live_recovery_after} if profiles else {}),
             **({"learn_colors_for": learn_colors_for, "color_enrollment": enrollment,
                 "calibration_detector": calibration_detector}
@@ -1707,6 +1713,9 @@ def live(
             **({"color_preview": preview} if preview is not None else {}),
             **({"color_support_evidence": support} if profiles or learn_colors_for is not None else {}),
         )
+    except SetupCancelled as exc:
+        typer.echo(f"{exc}. No practice session saved.")
+        raise typer.Exit(1) from exc
     except SourceOpenError as exc:
         if isinstance(src, int):
             message = f"{exc}; check the camera index and that this terminal may use the camera"
