@@ -638,6 +638,12 @@ def test_live_command_file_replay(workspace):
     assert "catches" in result.output and "fps" in result.output
     saved = json.loads((out / "live_session.json").read_text())
     assert saved["catches_total"] == 12
+    assert "Primary runs: last 12 catches, best 12 catches" in result.output
+    assert saved["primary_runs"]["schema_version"] == 1
+    record, = saved["primary_runs"]["records"]
+    assert record["catches"] == 12
+    assert record["end_reason"] == "finalize"
+    assert record["end_t"] == saved["t"]
 
 
 def test_live_command_detections_with_webcam_index_rejected(workspace):

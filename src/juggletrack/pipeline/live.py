@@ -23,7 +23,7 @@ from juggletrack.pipeline.draw import (
     draw_hud,
 )
 from juggletrack.pipeline.drop_timeline import DropTimeline
-from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState
+from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState, RunRecord
 from juggletrack.types import Arc, CatchEvent
 
 
@@ -80,6 +80,7 @@ class PracticeScore:
     """Session-only corrections. The automatic streak and evidence stay intact."""
 
     removed: int = 0
+    primary_runs: tuple[RunRecord, ...] = ()
 
     def handle_key(self, key: int, state: RealtimeState) -> None:
         if state.run_active:
@@ -216,8 +217,7 @@ def run_live(
     frame_ts: list[float] = []
     fps_ema = 0.0
     run_history: list[int] = []
-    prev_runs_completed = 0
-    prev_catches_current_run = 0
+    best_run = 0
     stream_ended = False
     stop_reason = "source_end"
     last_frame_idx: int | None = None
@@ -393,21 +393,10 @@ def run_live(
                     source_pts_s=drop_pts,
                 )
 
-            # Track completed-run catch counts for the HUD's run-history
-            # line. RealtimeState only exposes the CURRENT run's catch
-            # count (catches_current_run resets to 0 the instant
-            # runs_completed increments), so the last value observed
-            # before a close IS that run's final count. If more than one
-            # run closes within a single cycle (only possible across a
-            # very long freeze/debounce gap), the same last-seen count is
-            # recorded for each -- an accepted approximation for a
-            # display-only history.
-            if state.runs_completed > prev_runs_completed:
-                run_history.extend(
-                    [prev_catches_current_run] * (state.runs_completed - prev_runs_completed)
-                )
-            prev_runs_completed = state.runs_completed
-            prev_catches_current_run = state.catches_current_run
+            if state.runs_completed > len(run_history):
+                for run in analyzer.run_records[len(run_history):]:
+                    run_history.append(run.catches)
+                    best_run = max(best_run, run.catches)
 
             draw_hand_line(frame, state.hand_line_y)
             if dets:
@@ -425,7 +414,14 @@ def run_live(
                     fps_ema = inst_fps if fps_ema == 0.0 else 0.2 * inst_fps + 0.8 * fps_ema
             frame_ts.append(now_wall)
 
-            hud = _hud_lines(state, run_history, fps_ema)
+            # The raw rolling window can include catches already credited to
+            # a closed run. Keep the original state for callbacks and replay.
+            shown = state
+            if state.run_active and run_history:
+                shown = state.model_copy(update={"catches_current_run": analyzer.current_streak})
+            hud = _hud_lines(shown, run_history, fps_ema)
+            if run_history and not state.run_active:
+                hud.append(f"Best primary run: {best_run} catches")
             if display and practice is not None and (hint := practice.hint(state)):
                 hud.insert(1, hint)
             if color_preview is not None:
@@ -491,6 +487,8 @@ def run_live(
         mean_fps = 0.0
     phase = "finalize"
     final = analyzer.finalize()
+    if practice is not None:
+        practice.primary_runs = analyzer.run_records if final.runs_completed else ()
     if color is not None:
         catch_source = "registered_color_cohort"
         for event, arc, hand in color.finalize(last_feed_t):

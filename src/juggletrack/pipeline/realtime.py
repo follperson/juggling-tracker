@@ -138,6 +138,17 @@ class RealtimeConfig(BaseModel):
         return self
 
 
+class RunRecord(BaseModel, frozen=True):
+    """Primary confirmations at close. end_t is the decision clock, including debounce."""
+
+    start_t: float
+    end_t: float
+    catches: int
+    throws: int
+    drops: int
+    end_reason: Literal["close", "finalize"]
+
+
 class RealtimeState(BaseModel):
     t: float
     catches_total: int = 0
@@ -200,7 +211,8 @@ class RealtimeAnalyzer:
         self._pending_catches: list[_CatchObservation] = []
         self._persistent_known: list[_CatchObservation] = []
         self._persistent_recent: list[_CatchObservation] = []
-        self._runs_completed = 0
+        self._run_records: list[RunRecord] = []
+        self._closed_offsets = dict.fromkeys(self._confirmed, 0)
         self._run_start: float | None = None
         self._pending_close_t: float | None = None
         self._finalized = False
@@ -246,6 +258,37 @@ class RealtimeAnalyzer:
             self._analyze(freeze=self.cfg.freeze_s, drop_freeze=self.cfg.drop_freeze_s)
         return self._state()
 
+    @property
+    def run_records(self) -> tuple[RunRecord, ...]:
+        """Snapshot completed primary streaks without exposing mutable analyzer state."""
+        return tuple(self._run_records)
+
+    def _run_count(self, kind: str) -> int:
+        # Refits can backdate a new start. Each confirmation belongs to at
+        # most one streak, even if two fitted intervals overlap. Count through
+        # the decision clock, including a final fit landing beyond the video.
+        start = self._run_start
+        if start is None:
+            return 0
+        times = self._confirmed[kind]
+        return sum(t >= start for t in times[self._closed_offsets[kind]:])
+
+    @property
+    def current_streak(self) -> int:
+        """HUD count using the same attribution as completed records."""
+        return self._run_count("catch")
+
+    def _close_run(self, reason: Literal["close", "finalize"]) -> None:
+        start = self._run_start
+        assert start is not None
+        self._run_records.append(RunRecord(
+            start_t=start, end_t=self._now, catches=self.current_streak,
+            throws=self._run_count("throw"), drops=self._run_count("drop"), end_reason=reason,
+        ))
+        self._closed_offsets = {k: len(v) for k, v in self._confirmed.items()}
+        self._run_start = None
+        self._pending_close_t = None
+
     def finalize(self) -> RealtimeState:
         if not self._finalized:
             self._analyze(freeze=-1.0, drop_freeze=-1.0)  # horizon past the end
@@ -256,11 +299,9 @@ class RealtimeAnalyzer:
                 # frame's snapshot with the run still open (the debounce
                 # hadn't committed yet), and _state() below only refreshes
                 # `t`, not the fields this closing actually changes.
-                self._runs_completed += 1
-                self._run_start = None
-                self._pending_close_t = None
+                self._close_run("finalize")
                 self._last_state = self._last_state.model_copy(update={
-                    "runs_completed": self._runs_completed,
+                    "runs_completed": len(self._run_records),
                     "run_active": False,
                     "catches_current_run": 0,
                 })
@@ -497,16 +538,14 @@ class RealtimeAnalyzer:
             if self._pending_close_t is None:
                 self._pending_close_t = self._now
             elif self._now - self._pending_close_t > self.RUN_CLOSE_DEBOUNCE_S + _CLOCK_EPS_S:
-                self._runs_completed += 1
-                self._run_start = None
-                self._pending_close_t = None
+                self._close_run("close")
 
         self._last_state = RealtimeState(
             t=self._now,
             catches_total=len(self._confirmed["catch"]),
             throws_total=len(self._confirmed["throw"]),
             drops_total=len(self._confirmed["drop"]),
-            runs_completed=self._runs_completed,
+            runs_completed=len(self._run_records),
             run_active=self._run_start is not None,
             catches_current_run=sum(
                 1 for ct in self._confirmed["catch"]

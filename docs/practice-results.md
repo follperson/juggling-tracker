@@ -1,4 +1,4 @@
-# Practice counter results through December 16, 2026
+# Practice counter results through December 17, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -63,6 +63,21 @@ breakdown accounted for the automatic total on all 60 affected idle
 frames, up from zero on the previous version. This was one replay with
 a simulated window. The tracker still reports the same nine events.
 The late confirmation alone cannot establish which streak it belongs to.
+
+## Keeping the last and best run when practice stops
+
+A scripted two-run replay with a three-second break previously saved only
+the session totals. It now keeps both ten-catch streaks, including the one
+still active when the video ended. With a one-second break the tracker
+still treated the same attempts as a single twenty-catch streak.
+
+On the familiar long cascade, the recorded-clock live replay kept nine
+primary streaks. The last had 21 catches and the best had 49. All 208
+automatic confirmations kept their fitted paths and issue times. A
+half-rate phone replay had 12 confirmations, but only six belonged to
+streaks at close. Late confirmations stay in the total without rewriting
+a completed streak. These checks measure what the tracker retains. They
+do not establish the true streak lengths.
 
 ## Correcting a practice total between runs
 

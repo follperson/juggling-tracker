@@ -95,36 +95,7 @@ def test_hud_lines_includes_run_history_when_present():
 
 
 def test_run_live_hud_run_history_tracks_completed_runs(tmp_path, monkeypatch):
-    """S2 integration: live.py's own run-history bookkeeping (comparing
-    consecutive states' runs_completed/catches_current_run) records the
-    right per-run catch count as runs close DURING the loop.
-
-    Re-review follow-up (fixed properly, not renamed): the original version
-    of this test used a single 12-throw cascade whose only run closes
-    inside finalize() -- called AFTER the loop returns, with on_state (and
-    therefore _hud_lines, run_history's only consumer) never invoked again
-    for the finalized state -- so run_history stayed empty for the entire
-    test and the `state.runs_completed > prev_runs_completed` bookkeeping
-    branch in run_live's loop (live.py) was never exercised. The test only
-    ever checked final totals, which finalize()'s own force-close logic
-    (already covered by
-    test_finalize_clears_run_active_and_catches_current_run in
-    test_realtime.py) satisfies regardless of whether run_history
-    bookkeeping works at all.
-
-    This builds a genuine two-run detection stream (same shift/gap pattern
-    as test_realtime.py's _two_run_stream) with gap_s=3.0s -- comfortably
-    above freeze_s(1.5) + RUN_CLOSE_DEBOUNCE_S(0.5) = 2.0s, so run 1's close
-    is not a merge-band edge case (mirrors
-    test_two_runs_with_wide_gap_counted_separately) -- over a video spanning
-    both runs. Run 1 closes mid-loop, well before run 2 even starts, so this
-    reaches the loop's run_history bookkeeping directly rather than only
-    finalize()'s force-close path. `_hud_lines` (the only consumer of
-    `run_history` inside the loop) is monkeypatched to a thin recording spy
-    (still delegating to the real implementation, so HUD rendering itself
-    is unchanged) so the test can assert on the actual `run_history` list
-    `run_live` built, rather than inferring it from rendered pixels.
-    """
+    """The first streak reaches the HUD before the second closes at finalize."""
     import juggletrack.pipeline.live as live_module
     from juggletrack.types import Detection
 
@@ -158,6 +129,8 @@ def test_run_live_hud_run_history_tracks_completed_runs(tmp_path, monkeypatch):
         return real_hud_lines(state, run_history, fps)
 
     monkeypatch.setattr(live_module, "_hud_lines", spy)
+    labels = []
+    monkeypatch.setattr(live_module, "draw_hud", lambda frame, line, y: labels.append(line))
 
     final, _ = run_live(str(video), FakeDetector(dets), display=False)
 
@@ -169,10 +142,11 @@ def test_run_live_hud_run_history_tracks_completed_runs(tmp_path, monkeypatch):
     mid_loop_with_history = [(rc, hist) for rc, hist in recorded if hist]
     assert mid_loop_with_history, (
         "run_history stayed empty for the whole loop -- the "
-        "runs_completed > prev_runs_completed bookkeeping in run_live's "
+        "completed run bookkeeping in run_live's "
         "loop was never exercised"
     )
     first_rc, first_hist = mid_loop_with_history[0]
+    assert f"Best primary run: {off_catches[0]} catches" in labels
     assert first_rc == 1, f"run_history first appeared at runs_completed={first_rc}, want 1"
     assert first_hist == [off_catches[0]], (
         f"run_history={first_hist} right after run 1 closed; want "

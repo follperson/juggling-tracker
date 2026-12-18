@@ -1738,9 +1738,13 @@ def live(
         enrollment["calibration_detector"] = calibration_info
     if out is not None:
         with _atomic_report(out / "live_session.json") as temporary:
-            if (practice.removed or catch_events or catch_matching != CatchMatching.time
+            if (practice.primary_runs or practice.removed or catch_events or catch_matching != CatchMatching.time
                     or profiles or learn_colors_for is not None):
                 report = final.model_dump()
+                if practice.primary_runs:
+                    report["primary_runs"] = dict(
+                        schema_version=1, records=[r.model_dump() for r in practice.primary_runs],
+                    )
                 if practice.removed:
                     report["practice"] = dict(catches_total=practice_total,
                                               manually_removed=practice.removed)
@@ -1783,6 +1787,12 @@ def live(
         f"{final.runs_completed} runs, {final.catches_total} catches, "
         f"{final.drops_total} drops @ {fps:.0f} fps"
     )
+    if practice.primary_runs:
+        counts = [r.catches for r in practice.primary_runs]
+        typer.echo(f"Primary runs: last {counts[-1]} catches, best {max(counts)} catches")
+        other = getattr(final, "primary_catches_total", final.catches_total) - sum(counts)
+        if other:
+            typer.echo(f"Other primary catches already in the total: {other}")
     if practice.removed:
         typer.echo(f"Practice total: {practice_total} catches ({practice.removed} manually removed)")
 
