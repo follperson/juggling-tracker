@@ -59,6 +59,21 @@ arrives during a break, the difference appears as `other catches`.
 These catches are already in the total. Press `-` only for a counting
 mistake you spotted.
 
+After a streak closes, the live window shows your best completed primary
+run. Stopping practice also finishes an open run. The terminal prints the
+last and best primary counts, including that final run. These are automatic
+estimates. Color recovery and manual corrections stay separate.
+
+With `live --out DIR`, sessions with completed runs include
+`primary_runs` in `live_session.json`. Version 1 records the fitted start
+(which may precede the recording or overlap a previous run), the time the
+tracker closed the run, and confirmed catches, throws and drops. Each
+confirmation counts at most once. The last confirmed catch may have a
+fitted landing just past the final frame. Events before a fitted start or confirmed late
+can leave the run totals below the session totals. A short pause can merge
+two attempts. The end reason is `close` after the waiting period or
+`finalize` when you stop, so the end time is approximate.
+
 ### Record a practice take
 
 To record a practice take on macOS, run the capture helper in a terminal with
