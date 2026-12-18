@@ -200,6 +200,18 @@ at 15, 30 and 60 fps on two canvas sizes with the same normalized paths.
 They exercise the UI with simulated detections and cannot establish
 detector reliability or time saved on real devices.
 
+The preview now discards old throws when several background patches
+move together on both sides. With scripted detections at 30 fps, a stale
+hint previously stayed up for all 30 frames after a shift began. It now
+remains for zero frames on four abrupt translations and three frames on
+four gradual translations. Each set covers horizontal and vertical moves
+in portrait and landscape. A four-degree rotation went undetected. On two
+familiar phone recordings, the hint cleared within a second on 5/9 and
+6/9 digitally shifted excerpts. It stayed up on all ten unshifted excerpts and six
+stationary synthetic controls. These are development checks with repeated
+backgrounds. They do not measure setup time or real camera motion. Keep
+the manual reset for small moves, large jumps and low-texture scenes.
+
 Next, counterbalance setup with and without hints on portrait and landscape
 cameras. Time from preview to the first fully visible run, count retries,
 and review missed clipping and unnecessary prompts against original video.

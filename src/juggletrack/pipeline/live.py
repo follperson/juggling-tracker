@@ -118,7 +118,7 @@ def _camera_setup(cap, detector: BallDetector) -> None:
         if not ok:
             raise SetupCancelled("Camera stopped during setup")
         t = time.monotonic() - start
-        message = check.feed(t, detector.detect(frame, idx, t))
+        message = check.preview(frame, t, detector.detect(frame, idx, t))
         idx += 1
         preview = frame.copy()
         lines = ("Setup: toss one ball repeatedly", message, "R reset   SPACE start   Q quit")
