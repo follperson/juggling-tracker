@@ -414,7 +414,12 @@ def run_live(
                     fps_ema = inst_fps if fps_ema == 0.0 else 0.2 * inst_fps + 0.8 * fps_ema
             frame_ts.append(now_wall)
 
-            hud = _hud_lines(state, run_history, fps_ema)
+            # The raw rolling window can include catches already credited to
+            # a closed run. Keep the original state for callbacks and replay.
+            shown = state
+            if state.run_active and run_history:
+                shown = state.model_copy(update={"catches_current_run": analyzer.current_streak})
+            hud = _hud_lines(shown, run_history, fps_ema)
             if run_history and not state.run_active:
                 hud.append(f"Best primary run: {best_run} catches")
             if display and practice is not None and (hint := practice.hint(state)):

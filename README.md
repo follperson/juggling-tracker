@@ -68,7 +68,10 @@ With `live --out DIR`, sessions with completed runs include
 `primary_runs` in `live_session.json`. Version 1 records the fitted start
 (which may precede the recording or overlap a previous run), the time the
 tracker closed the run, and confirmed catches, throws and drops. Each
-confirmation counts at most once. The last confirmed catch may have a
+confirmation counts at most once. The streak uses confirmations issued
+since the previous close whose estimated times are at or after the fitted
+start. When starts overlap a previous streak, a late confirmation can
+therefore belong to the newer one. The last confirmed catch may have a
 fitted landing just past the final frame. Events before a fitted start or confirmed late
 can leave the run totals below the session totals. A short pause can merge
 two attempts. The end reason is `close` after the waiting period or

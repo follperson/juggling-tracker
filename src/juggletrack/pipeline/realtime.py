@@ -263,21 +263,27 @@ class RealtimeAnalyzer:
         """Snapshot completed primary streaks without exposing mutable analyzer state."""
         return tuple(self._run_records)
 
+    def _run_count(self, kind: str) -> int:
+        # Refits can backdate a new start. Each confirmation belongs to at
+        # most one streak, even if two fitted intervals overlap. Count through
+        # the decision clock, including a final fit landing beyond the video.
+        start = self._run_start
+        if start is None:
+            return 0
+        times = self._confirmed[kind]
+        return sum(t >= start for t in times[self._closed_offsets[kind]:])
+
+    @property
+    def current_streak(self) -> int:
+        """HUD count using the same attribution as completed records."""
+        return self._run_count("catch")
+
     def _close_run(self, reason: Literal["close", "finalize"]) -> None:
         start = self._run_start
         assert start is not None
-
-        # Refits can backdate a new start. Each confirmation belongs to at
-        # most one streak, even if two fitted intervals overlap.
-        def count(kind: str) -> int:
-            times = self._confirmed[kind]
-            # Like catches_current_run, count confirmations through this
-            # decision. A finalized fit can land just beyond the last frame.
-            return sum(t >= start for t in times[self._closed_offsets[kind]:])
-
         self._run_records.append(RunRecord(
-            start_t=start, end_t=self._now, catches=count("catch"),
-            throws=count("throw"), drops=count("drop"), end_reason=reason,
+            start_t=start, end_t=self._now, catches=self.current_streak,
+            throws=self._run_count("throw"), drops=self._run_count("drop"), end_reason=reason,
         ))
         self._closed_offsets = {k: len(v) for k, v in self._confirmed.items()}
         self._run_start = None

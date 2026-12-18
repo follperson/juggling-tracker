@@ -60,6 +60,8 @@ def test_backdated_open_does_not_reuse_confirmations_or_rewrite_closed_streak():
     analyzer._run_start = 1.5
     analyzer._now = 6.0
     analyzer._confirmed["catch"].extend([1.2, 5.0])
+    assert analyzer.current_streak == 1
     analyzer._close_run("finalize")
+    assert analyzer.current_streak == 0
     assert [r.catches for r in first] == [2]
     assert [r.catches for r in analyzer.run_records] == [2, 1]
