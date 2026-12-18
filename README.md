@@ -38,8 +38,10 @@ uv run juggletrack live 0 --model models/juggletrack-v3/best.pt --display
 
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears
-near an edge, the preview may suggest tilting up or stepping back. Press
-`r` after moving the camera to clear the hint. **Inconclusive** means you
+near an edge, the preview may suggest tilting up or stepping back. When
+the background shifts across both sides of the preview, the check can
+clear the old hint and start fresh. If the hint sticks after you move
+the camera, press `r` to reset it. **Inconclusive** means you
 should check that your hands and the highest point are visible yourself.
 Poor contrast can look like clipping. Press Space to start counting from
 the next frame or `q` to cancel. Warm-up throws stay out of the session

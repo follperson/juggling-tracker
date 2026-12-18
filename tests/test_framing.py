@@ -98,3 +98,44 @@ def test_reset_clears_advice_and_quit_leaves_frames_untouched(monkeypatch):
     assert messages[-3].startswith("Tilt up")
     assert messages[-1].startswith("Inconclusive")
     assert not raw.any()
+
+
+@pytest.mark.parametrize("dx,dy", [(16, 0), (0, -16), (-12, 9)])
+def test_reframing_discards_both_the_hint_and_prior_exits(dx, dy):
+    check = FramingCheck()
+    room = np.random.default_rng(7).integers(0, 256, (200, 200, 3), dtype=np.uint8)
+
+    def toss(frame, start):
+        for i in range(4):
+            t = start + i/30
+            point = Detection(frame_idx=i, t=t, x=.5, y=(3.5-i)/30)
+            check.preview(frame, t, [point])
+        return check.preview(frame, start + 4/30, [])
+
+    assert toss(room, 0).startswith("Inconclusive")
+    assert toss(room, 1).startswith("Tilt up")
+    # Moving just one side of the image should not be treated as a pan.
+    moved = np.roll(room, (dy, dx), axis=(0, 1))
+    person = room.copy()
+    person[:, :100] = moved[:, :100]
+    assert check.preview(person, 1.2, []).startswith("Tilt up")
+    assert check.preview(moved, 1.3, []).startswith("Inconclusive")
+    assert toss(moved, 2).startswith("Inconclusive")
+    assert toss(moved, 3).startswith("Tilt up")
+
+
+def test_setup_does_not_combine_exits_across_a_gradual_camera_move(monkeypatch):
+    room = np.random.default_rng(4).integers(0, 256, (200, 200, 3), dtype=np.uint8)
+    frames = iter((True, np.roll(room, min(20, max(0, i-5)), axis=0)) for i in range(36))
+    points = [Detection(frame_idx=i, t=i/30, x=.5, y=(3.5-i%30)/30)
+              for i in range(36) if i%30 < 4]
+    ticks = iter([0] + [i/30 for i in range(36)])
+    keys = iter([-1]*35 + [ord(" ")])
+    messages = []
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(live.cv2, "imshow", lambda *args: None)
+    monkeypatch.setattr(live.cv2, "waitKey", lambda _: next(keys))
+    monkeypatch.setattr(live.cv2, "putText", lambda frame, text, *args: messages.append(text))
+    live._camera_setup(SimpleNamespace(read=frames.__next__), FakeDetector(points))
+    assert any(text.startswith("Inconclusive") for text in messages)
+    assert not any(text.startswith("Tilt up") for text in messages)

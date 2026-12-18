@@ -13,6 +13,25 @@ class FramingCheck:
         self._path: deque[Detection] = deque(maxlen=4)
         self._exits: deque[tuple[float, str]] = deque()
         self._last_seen: float | None = None
+        self._reference = None
+
+    def preview(self, frame, t: float, detections: list[Detection]) -> str:
+        """Forget pre-adjustment throws without treating a moving ball as a pan."""
+        import cv2
+
+        if self._reference is not None or detections:
+            gray = cv2.cvtColor(cv2.resize(frame, (200, 200)), cv2.COLOR_BGR2GRAY)
+            if self._reference is not None and _background_shifted(self._reference, gray):
+                self._path.clear()
+                self._exits.clear()
+                self._last_seen = None
+                self._reference = None
+            if self._reference is None:
+                self._reference = gray
+        message = self.feed(t, detections)
+        if not self._path and not self._exits:
+            self._reference = None
+        return message
 
     def feed(self, t: float, detections: list[Detection]) -> str:
         if self._last_seen is not None and t - self._last_seen > .15:
@@ -55,3 +74,33 @@ class FramingCheck:
                     and all(a > b for a, b in zip(distances, distances[1:]))):
                 return edge
         return None
+
+
+def _background_shifted(reference, current) -> bool:
+    """Require matching translations in three separated parts of the preview."""
+    import cv2
+
+    offsets = []
+    # Both frames are 200px square, so offsets are relative to each image axis.
+    # Leave room to search 15% in either direction around each patch.
+    for y in (30, 82, 134):
+        for x in (30, 134):
+            patch = reference[y:y+36, x:x+36]
+            if patch.std() < 4:
+                continue
+            region = current[y-30:y+66, x-30:x+66]
+            scores = cv2.matchTemplate(region, patch, cv2.TM_CCOEFF_NORMED)
+            _, score, _, (u, v) = cv2.minMaxLoc(scores)
+            # Prefer the stationary explanation on repetitive backgrounds.
+            if score >= .8 and score > scores[30, 30] + .1:
+                offsets.append((x, u-30, v-30))
+
+    # A moving person can cover multiple patches on one side. Require
+    # coherent motion in both axes across the width of the preview.
+    for _, dx, dy in offsets:
+        if max(abs(dx), abs(dy)) < 8:
+            continue
+        sides = [x for x, u, v in offsets if max(abs(dx-u), abs(dy-v)) <= 2]
+        if len(sides) >= 3 and len(set(sides)) == 2:
+            return True
+    return False
