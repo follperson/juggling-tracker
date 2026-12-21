@@ -11,6 +11,106 @@ contain the final per-video results and corrected denominators. References below
 to `.superpowers/` describe historical local notes; use the committed findings
 for portable evidence.
 
+## Flight seeding, the witness margin and drop timing
+
+Measured on 2026-12-21. These rules were built against the same 22 Meschke
+clips, so the same overfitting caveat applies.
+
+**Flight seeding.** A detector that never loses a ball hands the linker one
+fragment per ball: flight, carry, flight. `_split_ballistic` cuts such a
+fragment left to right, so a piece can join half a flight to part of a carry. It
+then fits too low a gravity and is pruned. In a fragment where one of those pieces
+ends inside a flight, `extract_arcs` seeds each flight from its apex instead and
+grows it outward while the next point stays on the fit (`_seed_pieces`,
+`_grow_flight`). A flight must be seen over its top and keep every x within
+`2 * resid_tol` of one line.
+
+The points between two flights, and those after the last one while the ball sinks
+with the hand, stay out of the fits, with three exceptions:
+
+- A stretch where the track tops out but no flight grew goes to
+  `_split_ballistic`. Detector noise can hide the curvature at a top.
+- Points that fall on one parabola with the flights' gravity become a piece of
+  their own (`_keeps_falling`). The hand did not hold that ball.
+- A point that a flight in another fragment explains stays in the fits
+  (`_in_hand`). The linker gave it to the wrong ball.
+
+**Enclosed flights.** A flight can still vanish when a long carry in the same
+fragment flattens the fit. `_restore_enclosed_flights` keeps the flight found at the
+apex and restores it once the other arcs have settled. Its points must be
+unclaimed, its gravity must agree with at least four other flights, and it must
+not cost a catch that already counted. `recovery_mode="off"` leaves this step out.
+
+**Witness margin.** A catch counts when its falling hand-line crossing lies within
+`catch_witness_margin` of the arc's last detection. The margin is
+`max(0.15 s, 0.15 x flight)`, where the flight runs from the rising to the falling
+crossing. The video-end check uses the same margin, with
+`AnalyzeConfig.video_end_margin` as its floor.
+
+**Hand carries.** `trim_hand_carry` ends a floor-bound arc at the hand when
+consecutive observations show the ball turning sideways and falling slower than
+the flight predicts. The arc keeps the endpoint heights of the longer fit in
+`carry_fit_start_y` and `carry_fit_end_y`, as evidence of hand depth.
+
+**Drop timing.** `detect_drops` times a floor-bound flight against the median of
+the lower endpoints of the run's other flights, bounded by the deepest plausible
+hand. The flight must descend past that height by more than its fit error.
+
+### Measured result
+
+Offline figures come from `scripts/flight_score.py`. Live figures replay the whole
+clip through `RealtimeAnalyzer` and use the same reference.
+
+| 22 clips, 1,485 flights | Matched | Duplicates | Unmatched | Runs | Drops |
+|---|---:|---:|---:|---:|---:|
+| Offline, before | 1,160 | 2 | 8 | 22 | 0 |
+| Offline, after | 1,273 | 1 | 13 | 22 | 0 |
+| Live, before | 1,223 | 64 | 40 | 33 | 33 |
+| Live, after | 1,319 | 45 | 42 | 23 | 5 |
+
+On 14 labelled clips outside that set, with 728 flights, offline matches rose
+from 476 to 537 with five new unmatched catches and one duplicate. Live matches
+rose from 410 to 541 and live drops fell from 71 to 15.
+
+Live replay lost one match on each of two clips:
+
+- `ss8040_id_070`: the earlier match was the second of two reports of one
+  landing, 0.17 s apart, credited to another ball's flight. That second report is
+  gone.
+- `ss75_id_910`: a real catch at 25.0 s is no longer confirmed. Its arc is
+  unchanged, but a run needs three arcs in the 8 s window. Two poor fits that
+  made up the number before (rmse 0.016 and 0.019) are no longer extracted.
+
+Offline analysis of 111 saved detection streams, which include several copies
+of the same recordings, went from 5,013 to 5,592 catches, 147 to 142 runs and 30
+to 24 drops. No stream lost a catch overall. Drops at 17.5 and 36.1 s on one field
+recording and at 10.4 s on three streams of another are new. Drops on a three-ball
+tutorial fell from 15 to seven, but two of the seven, at 296.9 and 297.2 s, are
+new, and an earlier frame check found no drop there.
+
+### Limits
+
+- A held ball moved up and down is counted as caught at most of its tops, because
+  each top of a smooth motion is close to a parabola. On 20 s of a simulated held ball
+  at 30 fps, with noise of 0.005, the counter now reports catches where it
+  reported none:
+
+  | Motion | Before | After |
+  |---|---:|---:|
+  | 5% of the frame, 1 Hz | 0 | 19 |
+  | 5% of the frame, 2 Hz | 0 | 33 |
+  | 3% of the frame, 0.5 Hz | 0 | 8 |
+  | 10% of the frame, 0.5 Hz | 0 | 10 |
+
+  `test_a_held_ball_moved_up_and_down_counts_no_catch` states the wanted behaviour
+  as a strict expected failure.
+- On `ss531_id_005` live replay reports a drop at 6.2 s that it did not report
+  before. No ball is dropped there in the labels.
+- A point after a catch that belongs to a ball with no grown flight is still left out
+  of the fits, as if it were in a hand.
+- The contact-time estimator accepts fewer transitions on the long cascade. See
+  [the timing change](cascade-apex-recovery.md#after-flight-seeding).
+
 ## Historical parameter rationale
 
 Per-frame duplicate-box clustering radius (see detect/cluster.py's

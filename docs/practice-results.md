@@ -1762,9 +1762,11 @@ saved detections alone therefore does not reproduce an analysis that used it.
 Across 22 Meschke development recordings, geometric complete-flight matches
 rose from 1,016/1,485 to 1,160/1,485. Both versions produced ten duplicate
 or unmatched reports. An independent comparison over the shared recording span
-found the same 144 recoveries with one fewer reference flight. Detector choice
-mattered on the long cascade. The 1,280-pixel variant matched 109/177, and
-a different checkpoint matched 176/177. [Detector comparison](cascade-apex-recovery.md)
+found the same 144 recoveries with one fewer reference flight. Seeding each
+flight from its own apex later raised the matches to 1,273, with 14 duplicate or
+unmatched reports. [Results after flight seeding](cascade-apex-recovery.md#after-flight-seeding)
+Before that change, detector choice mattered on the long cascade. The
+1,280-pixel variant matched 109/177, and a different checkpoint matched 176/177. [Detector comparison](cascade-apex-recovery.md)
 
 Motion-based timing brought three reviewed cascade events closer to first
 contact. Their distances from the contact intervals fell from 249, 315 and
