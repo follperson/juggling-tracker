@@ -147,8 +147,8 @@ def accept_stable_flights(
         if crossings is None:
             continue
         launch, landing = crossings
-        # Both ends need observed support within the counter's existing
-        # 150 ms extrapolation allowance; this stage never widens it.
+        # Both ends need observed support within 150 ms, the smallest
+        # extrapolation the counter allows; this stage never widens it.
         if launch < trial.t_start - .15 or landing > trial.t_end + .15:
             continue
         if abs((landing - launch) - typical_duration) > .2 * typical_duration:
