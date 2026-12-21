@@ -2,6 +2,7 @@
 
 import datetime as dt
 import errno
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -11,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import termios
 import time
 
 import cv2
@@ -572,3 +574,119 @@ def test_recovery_rejects_failed_encoder_or_unreadable_take(tmp_path, fake_captu
     assert not (out / "capture.json").exists()
     assert not (out / "raw.mp4").exists()
     assert len(Path(env["CAPTURE_CALL"]).read_text().splitlines()) == 1
+
+
+def _start_in_terminal(env, *args):
+    """Run the recorder as the foreground job of its own terminal."""
+    master, slave = os.openpty()
+    proc = subprocess.Popen(
+        [sys.executable, str(SCRIPT), *map(str, args)], env=env,
+        stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+        preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
+    )
+    os.close(slave)
+    return proc, master
+
+
+def _wait_for(condition, proc, what):
+    deadline = time.monotonic() + 10
+    while not condition():
+        if proc.poll() is not None or time.monotonic() >= deadline:
+            pytest.fail(f"recorder never reached: {what}")
+        time.sleep(0.01)
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("frames", [12, 0])
+def test_closing_the_terminal_stops_a_stalled_camera(tmp_path, fake_capture, frames):
+    env, _ = fake_capture
+    fifo = tmp_path / "camera.fifo"
+    pid_file = tmp_path / "reader.pid"
+    encoder_pid_file = tmp_path / "encoder.pid"
+    os.mkfifo(fifo)
+    env.update(CAPTURE_CALL_LOG="1", CAPTURE_MODE="stall", CAPTURE_FIFO=str(fifo),
+               CAPTURE_READER_PID=str(pid_file), CAPTURE_ENCODER_PID=str(encoder_pid_file))
+    out = tmp_path / "hung-up"
+    # Long enough that only the hang-up can end the take within the test's limits.
+    proc, terminal = _start_in_terminal(
+        env, "--out", out, "--seconds", "60", "--camera", "2", "--reconnect-after", "0")
+    writer = None
+    pids = []
+    try:
+        def camera_opened():
+            nonlocal writer
+            try:
+                writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError as exc:
+                if exc.errno != errno.ENXIO:
+                    raise
+            return writer is not None
+
+        _wait_for(camera_opened, proc, "camera open")
+        pids.append(int(pid_file.read_text()))
+        if frames:
+            os.set_blocking(writer, True)
+            data = memoryview(bytes(160 * 120 * 3 // 2) * frames)
+            while data:
+                data = data[os.write(writer, data):]
+            _wait_for(encoder_pid_file.exists, proc, "encoder start")
+            pids.append(int(encoder_pid_file.read_text()))
+            time.sleep(0.5)
+        os.close(terminal)
+        terminal = None
+        proc.wait(timeout=10)
+        if encoder_pid_file.exists():
+            pids.append(int(encoder_pid_file.read_text()))
+        assert not [pid for pid in pids if _alive(pid)]
+    finally:
+        if terminal is not None:
+            os.close(terminal)
+        if writer is not None:
+            os.close(writer)
+        for pid in [proc.pid, *pids]:
+            if _alive(pid):
+                os.kill(pid, signal.SIGKILL)
+        proc.wait(timeout=10)
+    assert len(Path(env["CAPTURE_CALL"]).read_text().splitlines()) == 1
+    assert not (out / "continuation").exists()
+    if not frames:
+        assert not (out / "raw.mp4").exists()
+        assert not (out / "capture.json").exists()
+        return
+    receipt = json.loads((out / "capture.json").read_text())
+    assert receipt["stop_reason"] == "user_interrupt"
+    assert receipt["stopped_early"] is True
+    assert receipt["frame_count"] == frames
+    assert (out / "raw.mp4").stat().st_size > 0
+
+
+@pytest.mark.parametrize("ignored", [False, True])
+def test_hangup_during_the_video_check_does_not_reopen_camera(tmp_path, fake_capture, ignored):
+    env, ffprobe = fake_capture
+    env["CAPTURE_CALL_LOG"] = "1"
+    # A short take would normally reopen the camera. Hang up while it is being checked.
+    probe = tmp_path / "bin" / "ffprobe"
+    probe.write_text(
+        f"#!{sys.executable}\n"
+        "import os, signal, sys, time\n"
+        "os.kill(os.getppid(), signal.SIGHUP)\n"
+        "time.sleep(0.2)\n"
+        f"os.execv({ffprobe!r}, [{ffprobe!r}, *sys.argv[1:]])\n")
+    probe.chmod(0o755)
+    out = tmp_path / "late-hangup"
+    previous = signal.signal(signal.SIGHUP, signal.SIG_IGN if ignored else signal.SIG_DFL)
+    try:
+        result = _run("--out", out, "--seconds", "1", "--camera", "2",
+                      "--reconnect-after", "0", env=env)
+    finally:
+        signal.signal(signal.SIGHUP, previous)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (out / "capture.json").exists() and (out / "raw.mp4").exists()
+    assert len(Path(env["CAPTURE_CALL"]).read_text().splitlines()) == (2 if ignored else 1)

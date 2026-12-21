@@ -36,8 +36,12 @@ class _ReaderError(subprocess.CalledProcessError):
     """Camera reader exited unsuccessfully after the encoder finished cleanly."""
 
 
-def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float) -> str | None:
-    """Return the reason when the recorder stops the camera reader."""
+def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float,
+                 hangups: list[int]) -> str | None:
+    """Return the reason when the recorder stops the camera reader.
+
+    ``hangups`` fills when the terminal closes, which ends the take like Ctrl-C.
+    """
     interrupts = 0
     terminating = False
 
@@ -61,7 +65,7 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
                 open_deadline = time.monotonic() + CAMERA_OPEN_TIMEOUT
                 camera_deadline = open_deadline
                 # Give the camera time to open before starting the recording clock.
-                while not (interrupts or terminating) and time.monotonic() < open_deadline:
+                while not (interrupts or hangups or terminating) and time.monotonic() < open_deadline:
                     readable, _, _ = select([camera_pipe], [], [], 0.05)
                     if readable:
                         camera_deadline = time.monotonic() + seconds + CAPTURE_CLOCK_GRACE
@@ -80,7 +84,7 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
             while not terminating:
                 if interrupts > 1:
                     raise KeyboardInterrupt
-                if interrupts:
+                if interrupts or hangups:
                     stop_reason = "user_interrupt"
                 now = time.monotonic()
                 camera_code, encoder_code = reader.poll(), encoder.poll()
@@ -93,7 +97,7 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
                         drain_deadline = now + ENCODER_DRAIN_GRACE
                     elif now >= drain_deadline:
                         raise ValueError("FFmpeg did not finish writing the take after the camera closed")
-                elif stop_deadline is None and (interrupts or now >= camera_deadline):
+                elif stop_deadline is None and (interrupts or hangups or now >= camera_deadline):
                     stop_reason = stop_reason or "capture_timeout"
                     _signal_child(reader, signal.SIGINT)
                     stop_deadline = now + CAMERA_STOP_GRACE
@@ -114,10 +118,10 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
     if forced:
         accepted_camera_codes.add(-signal.SIGKILL)
     if camera_code not in accepted_camera_codes:
-        if camera_code > 0 and stop_reason is None and not interrupts:
+        if camera_code > 0 and stop_reason is None and not (interrupts or hangups):
             raise _ReaderError(camera_code, reader_args)
         raise subprocess.CalledProcessError(camera_code, reader_args)
-    return "user_interrupt" if interrupts else stop_reason
+    return "user_interrupt" if interrupts or hangups else stop_reason
 
 
 def _timestamp_gaps(probe: dict, stream: dict) -> list[dict] | None:
@@ -151,7 +155,8 @@ def _timestamp_gaps(probe: dict, stream: dict) -> list[dict] | None:
 
 
 def record(out: Path, camera: int, seconds: float, note: str, *,
-           continued_from: str | None = None, recover_reader_error: bool = False) -> Path:
+           continued_from: str | None = None, recover_reader_error: bool = False,
+           hangups: list[int] | None = None) -> Path:
     for tool in ("ffmpeg", "ffprobe"):
         if shutil.which(tool) is None:
             raise ValueError(f"{tool} is required on PATH")
@@ -175,7 +180,8 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
     ]
     camera_exit_code = None
     try:
-        stop_reason = _run_capture(reader_args, encoder_args, seconds)
+        stop_reason = _run_capture(reader_args, encoder_args, seconds,
+                                   [] if hangups is None else hangups)
     except _ReaderError as exc:
         if not recover_reader_error:
             raise
@@ -186,11 +192,13 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
     probe_args = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
     if stop_reason is not None:
         probe_args.append("-count_frames")
+    # Its own session keeps a closing terminal from killing the check of a finished take.
     result = subprocess.run([
         *probe_args, "-show_entries",
         "stream=width,height,nb_frames,nb_read_frames,duration,time_base:packet=pts",
         "-of", "json", str(partial.resolve()),
-    ], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    ], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True)
     if result.stderr.strip():
         raise ValueError(f"could not read captured video: {result.stderr.strip()}")
     probe = json.loads(result.stdout)
@@ -253,11 +261,16 @@ def main() -> None:
         parser.error("--reconnect-after must be finite and nonnegative")
     destination = args.out
     seconds = args.seconds
+    # The camera processes run in their own sessions, so a closing terminal signals only
+    # this process. Under nohup the signal stays ignored and the take runs on.
+    hangups: list[int] = []
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+        signal.signal(signal.SIGHUP, lambda signum, _frame: hangups.append(signum))
     for attempt in range(2):
         try:
             video = record(destination, args.camera, seconds, args.note,
                            continued_from="../raw.mp4" if attempt else None,
-                           recover_reader_error=args.recover_reader_error)
+                           recover_reader_error=args.recover_reader_error, hangups=hangups)
             print(f"Saved {video}", flush=True)
             receipt = json.loads((destination / "capture.json").read_text(encoding="utf-8"))
             if receipt["stop_reason"] == "camera_error":
@@ -274,7 +287,7 @@ def main() -> None:
                       f"to {longest['end_seconds']:.3f}s. Review this part of the take.",
                       flush=True)
             remaining = seconds - receipt["duration_seconds"]
-            if receipt["stopped_early"] or not receipt["partial"]:
+            if hangups or receipt["stopped_early"] or not receipt["partial"]:
                 return
             print(f"Camera supplied {receipt['duration_seconds']:.3f} of {seconds:g} requested seconds.",
                   flush=True)
@@ -283,6 +296,8 @@ def main() -> None:
             print(f"Reopening camera {args.camera} once after {args.reconnect_after:g}s. "
                   "The next take has its own clock.", flush=True)
             time.sleep(args.reconnect_after)
+            if hangups:
+                return
             destination = args.out / "continuation"
             seconds = remaining
         except KeyboardInterrupt:

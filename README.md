@@ -93,6 +93,7 @@ python3 scripts/record_webcam.py --out ~/Movies/practice/take-01 \
 The helper requests 720p at 30 fps and saves a silent, unannotated `raw.mp4`.
 Press Ctrl-C once to finish a take early. Let the recorder check the video
 and print its saved path before starting the next take.
+Closing the terminal window also finishes the take and releases the camera.
 The video retains gaps in the camera timestamps. `capture.json` records the
 note, start time, requested duration, and the finished video's dimensions,
 duration and frame count.
@@ -142,6 +143,7 @@ tries the same camera index once for the remaining recording time. It prints
 the first saved path before waiting. A successful reopen saves
 `continuation/raw.mp4` with its own source clock and receipt. Ctrl-C during
 capture ends the session, and Ctrl-C during the wait cancels the reopen.
+Closing the terminal ends the session without reopening the camera.
 The helper allows eight seconds for the camera to start sending data. Once
 data arrives, it allows the requested duration plus two seconds before
 stopping the reader. Writing and checking the MP4 can take a little longer.
