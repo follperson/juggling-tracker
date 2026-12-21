@@ -99,6 +99,11 @@ class PracticeScore:
         return f"Practice {score}  [-] remove  [u] undo"
 
 
+# Consecutive failed reads a webcam is allowed before it counts as gone: a
+# dropped frame is a transient hiccup, not a stopped camera.
+_WEBCAM_READ_RETRIES = 3
+
+
 class SourceOpenError(ValueError):
     """The capture could not open the source."""
 
@@ -113,10 +118,15 @@ def _camera_setup(cap, detector: BallDetector) -> None:
     check = FramingCheck()
     start = time.monotonic()
     idx = 0
+    read_retries_left = _WEBCAM_READ_RETRIES
     while True:
         ok, frame = cap.read()
         if not ok:
+            if read_retries_left > 0:
+                read_retries_left -= 1
+                continue
             raise SetupCancelled("Camera stopped during setup")
+        read_retries_left = _WEBCAM_READ_RETRIES
         t = time.monotonic() - start
         message = check.preview(frame, t, detector.detect(frame, idx, t))
         idx += 1
@@ -299,11 +309,9 @@ def run_live(
     prev_msec = 0.0
     last_good_t = 0.0
     last_good_idx = 0
-    # Bounded retry for a transient webcam read failure (a dropped frame
-    # shouldn't immediately conclude the camera is gone); file sources
-    # never retry -- a file read failure is end-of-stream or corruption,
-    # not a transient hiccup.
-    read_retries_left = 3
+    # File sources never retry: a file read failure is end-of-stream or
+    # corruption, not a transient hiccup.
+    read_retries_left = _WEBCAM_READ_RETRIES
     try:
         if check_framing:
             try:
@@ -321,7 +329,7 @@ def run_live(
                     continue
                 stream_ended = True
                 break
-            read_retries_left = 3
+            read_retries_left = _WEBCAM_READ_RETRIES
             now_wall = time.monotonic()
             if t_wall0 is None:
                 # Anchor AFTER the first successful read, not before

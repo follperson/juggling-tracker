@@ -139,3 +139,54 @@ def test_setup_does_not_combine_exits_across_a_gradual_camera_move(monkeypatch):
     live._camera_setup(SimpleNamespace(read=frames.__next__), FakeDetector(points))
     assert any(text.startswith("Inconclusive") for text in messages)
     assert not any(text.startswith("Tilt up") for text in messages)
+
+
+def _setup_session(monkeypatch, reads, keys, made=None):
+    """run_live with camera setup over a fake webcam whose reads succeed or
+    fail as `reads` says, then succeed. Each read's outcome is added to
+    `made`. Returns (states counted, reads made)."""
+    raw = np.zeros((240, 320, 3), dtype=np.uint8)
+    pending, states = iter(reads), []
+    made = [] if made is None else made
+    keys = iter(keys)
+
+    def read():
+        made.append(next(pending, True))
+        return (True, raw.copy()) if made[-1] else (False, None)
+
+    cap = SimpleNamespace(isOpened=lambda: True, read=read, get=lambda _: 30,
+                          release=lambda: None)
+    monkeypatch.setattr(live.cv2, "VideoCapture", lambda _: cap)
+    monkeypatch.setattr(live.cv2, "imshow", lambda *args: None)
+    monkeypatch.setattr(live.cv2, "waitKey", lambda _: next(keys, -1))
+    monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
+    live.run_live(0, FakeDetector([]), check_framing=True, max_frames=2,
+                  on_state=lambda state, frame: states.append(state))
+    return len(states), len(made)
+
+
+@pytest.mark.parametrize("reads", [
+    [False], [False] * 2, [False] * 3,
+    # The allowance is for consecutive failures: a good frame restores it.
+    [False] * 3 + [True] + [False] * 3,
+])
+def test_setup_survives_a_camera_hiccup(monkeypatch, reads):
+    keys = [-1] * reads.count(True) + [ord(" ")]
+    counted, made = _setup_session(monkeypatch, reads, keys)
+    assert counted == 2
+    assert made == len(reads) + 3
+
+
+@pytest.mark.parametrize("before", [[], [True]])
+def test_setup_ends_when_the_camera_stops(monkeypatch, before):
+    reads = before + [False] * 4
+    made = []
+    with pytest.raises(live.SetupCancelled, match="Camera stopped during setup"):
+        _setup_session(monkeypatch, reads + [False] * 100, [], made)
+    assert made == reads
+
+
+@pytest.mark.parametrize("key", [ord("q"), ord("Q"), 27])
+def test_setup_can_be_quit_after_a_hiccup(monkeypatch, key):
+    with pytest.raises(live.SetupCancelled, match="Setup cancelled"):
+        _setup_session(monkeypatch, [False] * 3, [key])
