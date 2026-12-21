@@ -190,3 +190,24 @@ def test_setup_ends_when_the_camera_stops(monkeypatch, before):
 def test_setup_can_be_quit_after_a_hiccup(monkeypatch, key):
     with pytest.raises(live.SetupCancelled, match="Setup cancelled"):
         _setup_session(monkeypatch, [False] * 3, [key])
+
+
+@pytest.mark.parametrize("ok,message", [
+    (True, "Camera setup requires a working display"),
+    (False, "Camera stopped during setup"),
+])
+def test_setup_message_survives_opencv_without_windows(monkeypatch, ok, message):
+    raw = np.zeros((240, 320, 3), dtype=np.uint8)
+    released = []
+    cap = SimpleNamespace(isOpened=lambda: True, read=lambda: (ok, raw.copy() if ok else None),
+                          get=lambda _: 30, release=lambda: released.append(True))
+
+    def no_windows(*args):
+        raise live.cv2.error("The function is not implemented")
+
+    monkeypatch.setattr(live.cv2, "VideoCapture", lambda _: cap)
+    monkeypatch.setattr(live.cv2, "imshow", no_windows)
+    monkeypatch.setattr(live.cv2, "destroyAllWindows", no_windows)
+    with pytest.raises(live.SetupCancelled, match=message):
+        live.run_live(0, FakeDetector([]), check_framing=True)
+    assert released

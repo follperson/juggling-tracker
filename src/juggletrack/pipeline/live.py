@@ -8,6 +8,7 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -468,7 +469,10 @@ def run_live(
     finally:
         cap.release()
         if display:
-            cv2.destroyAllWindows()
+            # OpenCV without window support raises here, which would replace
+            # whatever error is already ending the session.
+            with suppress(cv2.error):
+                cv2.destroyAllWindows()
         # A file whose reads failed well short of its own reported frame
         # count likely hit a decode problem partway through, not a clean
         # end-of-stream. 90%: tolerates a handful of trailing frames a
