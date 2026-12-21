@@ -72,10 +72,13 @@ With `live --out DIR`, sessions with completed runs include
 tracker closed the run, and confirmed catches, throws and drops. Each
 confirmation counts at most once. The streak uses confirmations issued
 since the previous close whose estimated times are at or after the fitted
-start. When starts overlap a previous streak, a late confirmation can
-therefore belong to the newer one. The last confirmed catch may have a
-fitted landing just past the final frame. Events before a fitted start or confirmed late
-can leave the run totals below the session totals. A short pause can merge
+start. When starts overlap a previous streak, a late catch or throw can
+therefore belong to the newer one. A drop takes longer to confirm than a
+streak takes to close, so a late drop is added to the streak that was active
+when the ball fell, even after that streak closed. The last confirmed catch
+may have a fitted landing just past the final frame. Catches and throws
+confirmed late, and events outside every streak, can leave the run totals
+below the session totals. A short pause can merge
 two attempts. The end reason is `close` after the waiting period or
 `finalize` when you stop, so the end time is approximate.
 
