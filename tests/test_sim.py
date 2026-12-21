@@ -39,6 +39,23 @@ def test_detections_geometry():
     assert ys.min() == pytest.approx(p.hand_y - p.v0**2 / (2 * p.g), abs=0.02)
 
 
+def test_high_throws_leave_the_frame_and_return():
+    result = simulate_cascade(params=CascadeParams(n_balls=5))
+    assert all(d.y > 0 for d in result.detections)
+    assert len(result.throw_times) == len(result.catch_times) == 20
+    first = [d for d, ball in zip(result.detections, result.ball_ids, strict=True)
+             if ball == 1 and d.t <= result.catch_times[0]]
+    assert first[0].t == result.throw_times[0]
+    assert first[-1].t == result.catch_times[0]
+    assert any(b.frame_idx > a.frame_idx + 1 for a, b in zip(first, first[1:]))
+
+
+def test_noise_cannot_bring_an_offscreen_ball_into_view():
+    result = simulate_cascade(params=CascadeParams(center_x=-0.2), noise=0.5, include_held=True)
+    assert result.detections == []
+    assert result.ball_ids == []
+
+
 def test_airborne_ball_count_bounded():
     r = simulate_cascade(n_throws=20, fps=30.0, seed=1)
     from collections import Counter
