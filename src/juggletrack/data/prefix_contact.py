@@ -28,7 +28,8 @@ def validate_prefix_contact(candidate: dict) -> None:
         raise ValueError("prefix candidate must be a mapping")
     fit = candidate.get("fit")
     if (not isinstance(fit, dict)
-            or any(not _finite_number(fit.get(key)) for key in Arc.model_fields)):
+            or any(not _finite_number(fit.get(key)) for key, field in Arc.model_fields.items()
+                   if field.is_required() or key in fit)):
         raise ValueError("prefix contact requires a complete finite fitted arc")
     # Strict validation rejects boolean/inexact integer fields and numeric strings.
     arc = Arc.model_validate(fit, strict=True)
