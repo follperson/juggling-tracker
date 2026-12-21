@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from statistics import median
 
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import hand_line_crossings
@@ -14,6 +15,8 @@ class DropCandidateDiagnostic:
 
     A global continuation can belong to another ball, and a low fitted
     endpoint can be a retained ball. Neither establishes prop contact.
+    ``miss_line_y`` is the hand height read from the run's other flights. An
+    endpoint that is not below it by more than the fit error is never emitted.
     """
 
     run_index: int
@@ -21,6 +24,7 @@ class DropCandidateDiagnostic:
     miss_t: float
     endpoint_y: float
     floor_threshold_y: float
+    miss_line_y: float
     terminal_vy: float
     collapse_window_end_t: float
     run_continuation_ids: tuple[int, ...]
@@ -55,8 +59,8 @@ def detect_drops(
 ) -> tuple[list[DropEvent], list[Run]]:
     """Classify fitted arcs; optionally append evidence without altering decisions.
 
-    ``diagnostics`` includes every floor-bound candidate, even those with
-    too few signals to emit. It appends to the caller's list. Global
+    ``diagnostics`` includes every floor-bound candidate, even those that are
+    not emitted. It appends to the caller's list. Global
     continuation is diagnostic only: another ball can fly after a true miss.
     """
     drops: list[DropEvent] = []
@@ -65,6 +69,9 @@ def detect_drops(
     for run_index, run in enumerate(runs):
         period = run.period_s or 0.5
         run_arcs = [by_id[i] for i in run.arc_ids if i in by_id]
+        candidates = [a for a in run_arcs if is_floor_bound(a, hand_line, floor_margin=floor_margin)]
+        if not candidates:
+            continue
         # Bounce candidates only need to be considered within this run's own
         # span (padded generously on both sides for slack in boundary
         # estimates): a bounce, by definition, follows shortly after a
@@ -75,10 +82,31 @@ def detect_drops(
             b for b in arcs
             if run.start_t - 1.0 <= b.t_start <= run.end_t + bounce_window + 1.0
         ]
-        for cand in run_arcs:
-            if not is_floor_bound(cand, hand_line, floor_margin=floor_margin):
-                continue  # ended near the hands: caught, not dropped
-
+        peer_heights = {a.id: (a.cy, a.y_at(a.t_end)) for a in run_arcs}
+        fall_ends = [peer_heights[a.id][1] for a in run_arcs if a.vy_at(a.t_end) > 0]
+        lowest_end = max(fall_ends, default=hand_line)
+        hand_heights = [y for y in fall_ends if y <= hand_line + floor_margin
+                        or y < lowest_end - floor_margin]
+        # A common low endpoint may be the floor. Bound hand depth using
+        # ordinary landings and rising starts. When no landing distinguishes
+        # the hand, starts alone are evidence only for a group already in
+        # flight together. A longer sequence may repeatedly start tracking
+        # each ball late in the air and end at an ordinary catch.
+        if hand_heights or max(a.t_start for a in run_arcs) < min(a.t_end for a in run_arcs):
+            hand_heights.extend(peer_heights[a.id][0] for a in run_arcs if a.vy_at(a.t_start) < 0)
+        deepest_hand = max(hand_heights, default=float("inf"))
+        for cand in candidates:
+            # A flight that is only partly tracked can have one endpoint up in
+            # the air. Use its lower endpoint as the hand observation. Exclude
+            # the candidate itself, whose last observation may be on the floor.
+            heights = [max(ends) for arc_id, ends in peer_heights.items() if arc_id != cand.id]
+            miss_line = min(median(heights), deepest_hand) if len(heights) >= 3 else hand_line
+            # A crossing at the last observation, within the fit error, also
+            # describes an ordinary catch. Confirm the descent past this line
+            # in the observed arc before putting a missed catch on the clock.
+            fell_past_hand = cand.y_at(cand.t_end) - miss_line > cand.rmse
+            if not fell_past_hand and diagnostics is None:
+                continue
             signals = []
             if cand.vy_at(cand.t_end) > 0:
                 signals.append("floor_descent")
@@ -93,43 +121,50 @@ def detect_drops(
                     signals.append("bounce")
                     break
 
-            crossings = hand_line_crossings(cand, hand_line)
+            crossings = hand_line_crossings(cand, miss_line)
             miss_t = crossings[1] if crossings else cand.t_end
+            shared = hand_line_crossings(cand, hand_line)
+            # Keep the shared event clock when the two estimated crossings
+            # differ by at most half an observed sampling interval.
+            half_sample = cand.duration() / (2 * (cand.n_points - 1)) if cand.n_points > 1 else 0.0
+            if shared and abs(shared[1] - miss_t) <= half_sample:
+                miss_t = shared[1]
             # "Continued" here means a *new* throw was made after the miss —
             # i.e. the juggler kept the pattern going. Arcs already in flight
             # from before the miss (thrown pre-drop, landing shortly after
             # due to reaction latency) don't count: they're artifacts of the
             # drop itself, not evidence the pattern survived it.
-            pattern_continued = any(
-                a.id != cand.id and miss_t < a.t_start <= miss_t + collapse_factor * period
-                for a in run_arcs
+            # A new start within the crossing's sampling uncertainty gives
+            # insufficient evidence that the pattern stopped at this instant.
+            window_end = miss_t + collapse_factor * period
+            continuation_ids = tuple(
+                a.id for a in run_arcs
+                if a.id != cand.id and miss_t - half_sample < a.t_start <= window_end
             )
-            if not pattern_continued:
+            if not continuation_ids:
                 signals.append("periodicity_collapse")
 
+            emitted = fell_past_hand and len(signals) >= 2
             if diagnostics is not None:
-                window_end = miss_t + collapse_factor * period
                 diagnostics.append(DropCandidateDiagnostic(
                     run_index=run_index,
                     arc_id=cand.id,
                     miss_t=miss_t,
                     endpoint_y=cand.y_at(cand.t_end),
                     floor_threshold_y=hand_line + floor_margin,
+                    miss_line_y=miss_line,
                     terminal_vy=cand.vy_at(cand.t_end),
                     collapse_window_end_t=window_end,
-                    run_continuation_ids=tuple(
-                        a.id for a in run_arcs
-                        if a.id != cand.id and miss_t < a.t_start <= window_end
-                    ),
+                    run_continuation_ids=continuation_ids,
                     global_continuation_ids=tuple(
                         a.id for a in arcs
-                        if a.id != cand.id and miss_t < a.t_start <= window_end
+                        if a.id != cand.id and miss_t - half_sample < a.t_start <= window_end
                     ),
                     signals=tuple(signals),
-                    emitted=len(signals) >= 2,
+                    emitted=emitted,
                 ))
 
-            if len(signals) >= 2:
+            if emitted:
                 drops.append(DropEvent(
                     t=miss_t, x=cand.x_at(miss_t), arc_id=cand.id, signals=signals,
                 ))
