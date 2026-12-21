@@ -690,3 +690,89 @@ def test_hangup_during_the_video_check_does_not_reopen_camera(tmp_path, fake_cap
     assert result.returncode == 0, result.stdout + result.stderr
     assert (out / "capture.json").exists() and (out / "raw.mp4").exists()
     assert len(Path(env["CAPTURE_CALL"]).read_text().splitlines()) == (2 if ignored else 1)
+
+
+@pytest.mark.parametrize("presses", [(0.0,), (0.0, 0.2), (0.0, 1.3)])
+def test_ctrl_c_repeats_during_the_video_check(tmp_path, fake_capture, presses):
+    env, ffprobe = fake_capture
+    env["CAPTURE_MODE"] = "interrupt"
+    ready = tmp_path / "reader-ready"
+    checking = tmp_path / "checking"
+    env["CAPTURE_READY"] = str(ready)
+    probe = tmp_path / "bin" / "ffprobe"
+    probe.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        f"Path({str(checking)!r}).write_text('checking')\n"
+        "time.sleep(2.5)\n"
+        f"os.execv({ffprobe!r}, [{ffprobe!r}, *sys.argv[1:]])\n")
+    probe.chmod(0o755)
+    out = tmp_path / "pressed"
+    proc, terminal = _start_in_terminal(env, "--out", out, "--seconds", "0.5", "--camera", "2")
+    try:
+        _wait_for(ready.exists, proc, "recording")
+        os.write(terminal, b"\x03")
+        pressed = time.monotonic()
+        _wait_for(checking.exists, proc, "video check")
+        for after in presses[1:]:
+            time.sleep(max(0, pressed + after - time.monotonic()))
+            os.write(terminal, b"\x03")
+        returncode = proc.wait(timeout=20)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+        os.close(terminal)
+    abandoned = presses[-1] > 1
+    assert returncode == (130 if abandoned else 0)
+    assert (out / "raw.mp4").exists() is not abandoned
+    assert (out / "capture.json").exists() is not abandoned
+
+
+def test_double_ctrl_c_while_the_encoder_drains_saves_the_take(tmp_path, fake_capture):
+    env, _ = fake_capture
+    fifo = tmp_path / "camera.fifo"
+    pid_file = tmp_path / "reader.pid"
+    encoder_pid_file = tmp_path / "encoder.pid"
+    os.mkfifo(fifo)
+    env.update(CAPTURE_CALL_LOG="1", CAPTURE_MODE="stall", CAPTURE_FIFO=str(fifo),
+               CAPTURE_READER_PID=str(pid_file), CAPTURE_ENCODER_PID=str(encoder_pid_file))
+    out = tmp_path / "double-press"
+    proc, terminal = _start_in_terminal(env, "--out", out, "--seconds", "60", "--camera", "2")
+    writer = None
+    try:
+        def camera_opened():
+            nonlocal writer
+            try:
+                writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError as exc:
+                if exc.errno != errno.ENXIO:
+                    raise
+            return writer is not None
+
+        _wait_for(camera_opened, proc, "camera open")
+        os.set_blocking(writer, True)
+        data = memoryview(bytes(160 * 120 * 3 // 2) * 12)
+        while data:
+            data = data[os.write(writer, data):]
+        _wait_for(encoder_pid_file.exists, proc, "encoder start")
+        time.sleep(0.5)
+        # The stalled reader ignores the stop, so both presses land before the drain.
+        os.write(terminal, b"\x03")
+        time.sleep(0.2)
+        os.write(terminal, b"\x03")
+        returncode = proc.wait(timeout=20)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+        os.close(terminal)
+        if writer is not None:
+            os.close(writer)
+    assert returncode == 0
+    receipt = json.loads((out / "capture.json").read_text())
+    assert receipt["stop_reason"] == "user_interrupt"
+    assert receipt["frame_count"] == 12
+    assert not _alive(int(pid_file.read_text()))
+    assert not _alive(int(encoder_pid_file.read_text()))

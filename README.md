@@ -92,7 +92,9 @@ python3 scripts/record_webcam.py --out ~/Movies/practice/take-01 \
 
 The helper requests 720p at 30 fps and saves a silent, unannotated `raw.mp4`.
 Press Ctrl-C once to finish a take early. Let the recorder check the video
-and print its saved path before starting the next take.
+and print its saved path before starting the next take. A second press within
+a second of the first is ignored. A later one abandons the save and can leave
+an unreadable `capture.partial.mp4`.
 Closing the terminal window also finishes the take and releases the camera.
 The video retains gaps in the camera timestamps. `capture.json` records the
 note, start time, requested duration, and the finished video's dimensions,
