@@ -90,7 +90,8 @@ def simulate_cascade(
     """Schedule the throws and sample their positions for the requested number of frames.
 
     The default clip continues through the ending. Event times refer to the
-    whole schedule even when the caller requests a shorter clip.
+    whole schedule even when the caller requests a shorter clip. Only centers
+    inside the frame are sampled. Noise can move a visible center to the edge.
     """
     if frame_count is not None and frame_count < 1:
         raise ValueError("frame_count must be positive")
@@ -180,6 +181,8 @@ def simulate_cascade(
             positions.append((None, float(rng.uniform()), float(rng.uniform())))
 
         for ball_id, x, y in positions:
+            if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+                continue
             if dropout > 0.0 and rng.random() < dropout:
                 continue
             if noise > 0.0:
