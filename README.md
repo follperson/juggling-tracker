@@ -216,6 +216,20 @@ Analyze a recorded video (writes `analysis.json` + debug overlay):
 uv run juggletrack analyze path/to/video.mp4 --model models/juggletrack-v3/best.pt
 ```
 
+If a dot disappears mid-throw, try the experimental `--dots tracked` overlay.
+
+```bash
+uv run juggletrack analyze practice.mp4 --dots tracked --out tracked-review
+```
+
+In `tracked-review/overlay.mp4`, white dots show detections assigned to a
+flight. Orange rings estimate where the ball was during a gap of one to
+three frames. Pause or step through the throw to check them. The tracker
+checks the image against both ends of the gap and skips uncertain positions,
+including those near the hands. Blur, camera movement and low contrast can
+leave a gap empty. Rendering takes extra work. The estimates affect only
+the saved video. Detections, catches, drops and live tracking stay unchanged.
+
 If you held a ball still while setting up the camera, the tracker can
 mistake later flights through that spot for background. Choose a time in
 the pause before your first throw. For example, to ignore the first four
