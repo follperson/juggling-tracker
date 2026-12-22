@@ -1,4 +1,4 @@
-# Practice counter results through December 17, 2026
+# Practice counter results through December 21, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,50 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## Earlier feedback while catches are pending
+
+Use `juggletrack live 0 --preview-catches` to see pending catches on a
+separate line. The option waits for two successive analyses to support
+a landing. It also waits until the estimated catch time has arrived
+and the flight no longer extends to the latest frame. A preview can
+disappear. It never adds to a streak or changes the saved session.
+
+I replayed the three single-run examples from [issue #10](https://github.com/follperson/juggling-tracker/issues/10)
+with `live --detections --catch-events` on the recorded clock. For each
+catch in order of estimated landing time, I measured the wait until the
+confirmed total first reached that number. For the preview comparison
+I added the separate pending count for the calculation only. Both columns
+use the same positions reached before the replay stopped. Finalization
+added three, one and one more confirmations respectively.
+
+| Replay | Paired positions | Median wait, confirmed | Median wait with preview | Pending decreases / analysis cycles | Combined decreases |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ss3_id_086 | 24 | 1.55 s | 0.14 s | 20/133 | 3 |
+| ss42_id_010 | 88 | 1.56 s | 0.08 s | 90/1,900 | 5 |
+| ss50505_id_012 | 146 | 1.56 s | 0.18 s | 149/2,400 | 27 |
+
+The three replays retained all 263 confirmations, including the same
+fits, estimates and issue frames. A pending count often falls as a catch
+confirms. A decrease in the combined number shows how often the apparent
+progress went backwards. Feedback was less stable on the multi-run
+ss3_id_016 replay. Its session-wide median fell from 1.93 s to 1.54 s
+and the combined number fell in 130 of 2,050 cycles. During an active run
+the HUD shows the current streak, so this session-wide measure only
+approximates what a juggler sees across breaks.
+
+These are timing comparisons against tracker estimates. In three cases
+across the single-run clips the preview reached a position before its
+final estimated landing time. A different ball can supply that position.
+
+A missing detection can briefly make a falling ball look caught. In a
+scripted miss with noisy detections, four of 15 development seeds and
+three of 30 further seeds showed the miss as pending for one analysis
+cycle. None confirmed it. Waiting an extra cycle for a ball that crossed
+hand height suppressed those hints but raised the third replay's median
+to 0.25 s, above the 0.20 s target. Starting mid-take also produced a
+preview estimate 156 ms early for a later catch. Readability during
+actual practice and performance on unfamiliar cameras remain untested.
 
 ## Repeated catches when the same flight is fitted again
 

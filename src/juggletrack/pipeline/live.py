@@ -173,6 +173,7 @@ def run_live(
     color_preview=None,
     practice: PracticeScore | None = None,
     check_framing: bool = False,
+    preview_catches: bool = False,
 ) -> tuple[RealtimeState, float]:
     """Run the realtime engine over a webcam (``source: int``) or file
     (``source: str``) until the stream ends, ``max_frames`` is reached,
@@ -214,6 +215,7 @@ def run_live(
             expected_file_frames=expected_frames if is_file else None,
         )
     analyzer = RealtimeAnalyzer(config)
+    analyzer.preview_catches = preview_catches
     color = None
     if recovery_profiles:
         from juggletrack.pipeline.live_color import LiveColorRecovery
@@ -429,6 +431,9 @@ def run_live(
             if state.run_active and run_history:
                 shown = state.model_copy(update={"catches_current_run": analyzer.current_streak})
             hud = _hud_lines(shown, run_history, fps_ema)
+            if preview_catches:
+                label = "Pending primary catches" if color is not None else "Pending catches"
+                hud.insert(1, f"{label}: {len(analyzer.pending_catch_times)}")
             if run_history and not state.run_active:
                 hud.append(f"Best primary run: {best_run} catches")
             if display and practice is not None and (hint := practice.hint(state)):

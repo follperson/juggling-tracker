@@ -222,6 +222,11 @@ class RealtimeAnalyzer:
         self._finalized = False
         self._last_state = RealtimeState(t=0.0)
         self._hand_line_ema: float | None = None
+        # Recomputed for each HUD refresh. These estimates can disappear and
+        # must never reach the streak, callbacks or serialized state.
+        self.preview_catches = False
+        self.pending_catch_times: tuple[float, ...] = ()
+        self._preview_previous: tuple[float, ...] = ()
         self.capture_drop_candidates = False
         self.on_catch_confirmed: Callable[[CatchEvent, Arc, float], None] | None = None
         self.drop_candidate_snapshot: dict | None = None
@@ -470,6 +475,7 @@ class RealtimeAnalyzer:
                 ) for d in drops],
             )
 
+        self.pending_catch_times = ()
         self._confirm("throw", [e.t for e in throws], self._now - freeze)
         if self.cfg.catch_matching == "persistent":
             observations = self._confirm_persistent_catches(
@@ -503,6 +509,13 @@ class RealtimeAnalyzer:
                 # Callbacks and returned state may expose mutable fits.
                 self._issued_arcs.extend(candidates[i][1].model_copy() for i in accepted)
             self._confirmed_catch_fits.update(candidates[i][2] for i in accepted)
+            if self.preview_catches:
+                self._update_preview([
+                    (event.t, arc.t_end) for event, arc, _ in candidates
+                    if event.t > self._now - freeze + _CLOCK_EPS_S
+                    and not any(abs(event.t - c) <= self.cfg.event_match_tol
+                                for c in self._confirmed["catch"])
+                ])
             if self.on_catch_confirmed is not None:
                 for index in accepted:
                     event, arc, _ = candidates[index]
@@ -801,8 +814,33 @@ class RealtimeAnalyzer:
         self._persistent_recent = sorted(
             self._persistent_recent + accepted, key=lambda o: o.event.t,
         )[-6:]
+        if self.preview_catches:
+            # Retained losses may still confirm later, but are no longer
+            # visible in this window. Preview only current observations.
+            self._update_preview([
+                (o.event.t, o.arc.t_end) for o in current
+                if o.event.t > horizon + _CLOCK_EPS_S
+                and not o.contradicted
+                and not any(self._same_persistent_flight(o, c) for c in self._persistent_known)
+            ])
         self._pending_catches = current + vanished
         return accepted
+
+    def _update_preview(self, estimates: list[tuple[float, float]]) -> None:
+        """Require a second sighting before showing an unconfirmed catch."""
+        previous = list(self._preview_previous)
+        visible = []
+        for t, end in sorted(estimates):
+            # A ball still descending through the hand might be a miss.
+            # Wait for both the crossing and the end of observed flight.
+            if t > self._now or end >= self._now - _CLOCK_EPS_S or not previous:
+                continue
+            nearest = min(previous, key=lambda old: abs(old - t))
+            if abs(nearest - t) <= self.cfg.event_match_tol:
+                previous.remove(nearest)
+                visible.append(t)
+        self._preview_previous = tuple(t for t, _ in estimates)
+        self.pending_catch_times = tuple(visible)
 
     def _state(self) -> RealtimeState:
         return self._last_state.model_copy(update={"t": self._now})

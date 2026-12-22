@@ -36,6 +36,13 @@ Live webcam demo (press `q` to quit; prints the session summary):
 uv run juggletrack live 0 --model models/juggletrack-v3/best.pt --display
 ```
 
+To see an early estimate while you juggle, add `--preview-catches`.
+The live window shows **Pending catches** separately while the tracker
+checks recent landings. The number can fall when a catch confirms or
+a candidate disappears. A dropped ball may briefly show as pending.
+The streak, history and saved totals still use confirmed catches.
+With color recovery, the preview covers primary catches only.
+
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears
 near an edge, the preview may suggest tilting up or stepping back. When
