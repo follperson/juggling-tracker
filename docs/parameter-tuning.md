@@ -142,8 +142,7 @@ These clips have throws of 0.5 to 1.6 m and one miss each:
 | `_restore_enclosed_flights` | 1,270, 1 | 1,318, 43 | 537, 1 | 541, 42 |
 
 Unmatched catches and drops did not change. `_follow_falls` and the split of two balls
-that meet near their tops change no total in this table. Their effect shows on
-simulated clips, below.
+that meet near their tops change no total in this table.
 
 ### Limits
 
@@ -185,7 +184,7 @@ simulated clips, below.
 
   | Speed and mode | Misses | Counted as a catch, before | After | Reported as a drop, before | After |
   |---|---:|---:|---:|---:|---:|
-  | Normal, offline | 1,440 | 12 | 0 | 1,350 | 1,422 |
+  | Normal, offline | 1,440 | 12 | 0 | 1,350 | 1,423 |
   | 1/2 and 1/3, offline | 160 | 2 | 0 | 104 | 149 |
   | 1/5, offline | 80 | 1 | 2 | 20 | 20 |
   | 1/2 and 1/3, live | 160 | 6 | 0 | 127 | 156 |
@@ -211,11 +210,13 @@ simulated clips, below.
   |---|---:|---:|---:|
   | 3 | 2,400 | 2,234 | 2,338 |
   | 5 | 3,600 | 3,058 | 3,065 |
-  | 7 | 1,200 | 1,111 | 1,050 |
+  | 7 | 1,200 | 1,111 | 1,051 |
 
-  No labelled five- or seven-ball clip matches fewer flights than before at its
-  recorded speed. With every second or third frame kept, to stand for faster juggling,
-  `ss5_id_098` matches 92 of 128 flights instead of 95, and 54 of 192 instead of 62.
+  Some five-ball patterns lose catches too. With a beat of 0.4 s and hands 0.22 of the
+  frame apart, offline matches fall from 407 to 378 of 480 at normal speed. No labelled
+  five- or seven-ball clip matches fewer flights than before at its recorded speed. With
+  every second or third frame kept, to stand for faster juggling, `ss5_id_098` matches
+  92 of 128 flights instead of 95, and 54 of 192 instead of 62.
 - On `ss531_id_005` live replay reports a drop at 6.2 s that it did not report
   before. No ball is dropped there in the labels.
 - A point after a catch that belongs to a ball with no grown flight is still left out

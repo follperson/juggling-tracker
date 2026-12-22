@@ -73,6 +73,12 @@ and the combined number fell in 130 of 2,050 cycles. During an active run
 the HUD shows the current streak, so this session-wide measure only
 approximates what a juggler sees across breaks.
 
+The table predates [flight seeding](parameter-tuning.md#measured-result). With it, the
+same three replays confirm 28, 89 and 165 catches. The median wait with the preview is
+0.10, 0.10 and 0.09 s, and the combined number falls 3, 0 and 2 times. The ss3_id_016
+replay is one run, its median wait falls from 1.55 s to 0.06 s, and the combined number
+falls in 1 of 2,050 cycles.
+
 These are timing comparisons against tracker estimates. In three cases
 across the single-run clips the preview reached a position before its
 final estimated landing time. A different ball can supply that position.
