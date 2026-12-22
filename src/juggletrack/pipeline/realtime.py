@@ -70,7 +70,8 @@ class RealtimeConfig(BaseModel):
     event_match_tol: float = 0.15
     # How a landing that a later window fits again is recognized. "flight" calls
     # two landings one when they agree in time and place, or when their flights
-    # have the same apex, and treats throws alike. "time" compares times only.
+    # have the same apex and put the ball in the same place as it lands. It
+    # treats throws alike. "time" compares times only.
     # Persistent matching compares fitted flight geometry across analysis windows
     # and can retain a repeated observation during a continuing regular cascade.
     catch_matching: Literal["flight", "time", "persistent", "shared"] = "flight"

@@ -168,14 +168,22 @@ landing that `flight` also reports. Halving or doubling any one limit of the
 comparison changed the matches by at most three.
 
 Two flights can still merge when their tops nearly coincide. These simulated
-recordings show where that costs catches:
+recordings compare the two modes where balls fly close together:
 
 | Simulated recordings | Landings | `time` found | `flight` found |
 | --- | ---: | ---: | ---: |
 | 50 of two balls thrown from one hand 0.05 to 0.4 s apart | 1,600 | 1,244 | 1,243 |
 | 36 of two balls thrown together, slowed four or eight times | 834 | 419 | 408 |
 | 18 of seven balls seen from the side | 1,120 | 721 | 712 |
+| 30 of nine balls in a frame 7 to 14 m wide | 2,088 | 1,232 | 1,195 |
 | 6 of two jugglers side by side | 572 | 389 | 563 |
+
+`flight` gains most with two jugglers because balls that land at the same moment
+in different places count separately. Throw totals can run high in either mode
+when throws go far above the top of the frame, because the rise and the fall are
+fitted separately. In six simulated recordings whose throws reached at least 1.6
+times the visible height, `time` reported 275 throws, `flight` 332, and there
+were 252.
 
 The experimental option `--catch-matching shared` keeps the time check and compares
 the actual observations used in successive fits. A strict majority of each

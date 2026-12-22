@@ -7,20 +7,21 @@ from juggletrack.pipeline import realtime
 from juggletrack.types import Detection, SessionResult
 
 
-def _fit(start, end, x, speed, top, y=.4):
+def _fit(start, end, x, speed, top, y=.4, arc_id=0):
     """A fit to one ball from frame `start` to `end` at 25 fps, with its apex at (x, y) at `top` seconds."""
     ts = [frame / 25 for frame in range(start, end + 1)]
     return fit_arc(points_array([Detection(frame_idx=0, t=t, x=x + speed * (t - top),
-                                           y=y + .5 * (t - top)**2) for t in ts]))
+                                           y=y + .5 * (t - top)**2) for t in ts]), arc_id=arc_id)
 
 
 def _replay(monkeypatch, matcher, first, second, hand_lines=(.53, .53), change_s=4.12, end_s=4.2):
-    """Run live mode while the window's one fit is `first`, then `second` from change_s on.
+    """Run live mode while the window holds the fits in `first`, then those in `second` from change_s on.
 
     Returns the final state and the pending catches shown after each frame from change_s on.
     """
     def analyze(dets, config, *, whole_recording):
-        arcs = [] if now < 3.84 else [_fit(*(second if now >= change_s else first))]
+        fits = () if now < 3.84 else second if now >= change_s else first
+        arcs = [_fit(*fit, arc_id=i) for i, fit in enumerate(fits)]
         return SessionResult(arcs=arcs, hand_line_y=hand_lines[now >= change_s], meta={"t_last": now})
 
     monkeypatch.setattr(realtime, "analyze_detections", analyze)
@@ -45,8 +46,8 @@ def _replay(monkeypatch, matcher, first, second, hand_lines=(.53, .53), change_s
     return final, pending
 
 
-def _count(*args, **kwargs):
-    final, _ = _replay(*args, **kwargs)
+def _count(monkeypatch, matcher, first, second, *args, **kwargs):
+    final, _ = _replay(monkeypatch, matcher, [first], [second], *args, **kwargs)
     return final.catches_total, final.throws_total
 
 
@@ -61,7 +62,7 @@ def test_a_flight_fitted_again_counts_once(monkeypatch, matcher, expected):
 def test_a_confirmed_flight_is_not_pending_when_its_landing_moves_later(monkeypatch):
     # The landing confirms at 2.32 s, then moves to 2.51 s, which is too recent to confirm.
     fits = (42, 58, .5, .1, 2.), (45, 61, .5, .1, 2.)
-    final, pending = _replay(monkeypatch, "flight", *fits, (.45, .53), change_s=3.88)
+    final, pending = _replay(monkeypatch, "flight", *([fit] for fit in fits), (.45, .53), change_s=3.88)
     assert final.catches_total == 1
     assert not any(pending)
 
@@ -91,6 +92,13 @@ def test_balls_landing_in_both_hands_at_once_both_count(monkeypatch, matcher, ex
     assert _count(monkeypatch, matcher, *fits) == expected
 
 
+@pytest.mark.parametrize("matcher", ["time", "flight"])
+def test_two_balls_first_seen_together_both_count(monkeypatch, matcher):
+    pair = [(38, 62, .5, .01, 2.), (38, 62, .52, .01, 2.01)]
+    final, _ = _replay(monkeypatch, matcher, pair, pair)
+    assert (final.catches_total, final.throws_total) == (2, 2)
+
+
 NARROW = (33, 67, .5, .01, 2.), (37, 71, .5, .01, 2.16)  # the next ball in a narrow, high pattern
 
 
@@ -109,8 +117,8 @@ def test_neighboring_flights_both_count(monkeypatch, first, second, hand_y):
 
 def test_persistent_matching_keeps_its_own_limits(monkeypatch):
     # A quarter of a half flight between apexes, and .1 of the width between landings.
-    final, _ = _replay(monkeypatch, "persistent", *NARROW, (.72, .72), change_s=4.6, end_s=4.8)
-    assert final.catches_total == 1
+    catches, _ = _count(monkeypatch, "persistent", *NARROW, (.72, .72), change_s=4.6, end_s=4.8)
+    assert catches == 1
     wide = (41, 59, .5, .8, 2.)
-    final, _ = _replay(monkeypatch, "persistent", wide, wide, (.45, .53))
-    assert final.catches_total == 2
+    catches, _ = _count(monkeypatch, "persistent", wide, wide, (.45, .53))
+    assert catches == 2
