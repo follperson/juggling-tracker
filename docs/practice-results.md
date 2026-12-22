@@ -29,10 +29,15 @@ counter inputs unchanged.
 On one familiar phone recording, ten new rings matched previously reviewed
 airborne positions. One of the six missed positions selected before this
 trial gained a ring. The other nine rings were elsewhere in the take.
-Two additional phone replays gained none. In one timed pass using saved
-detections, rendering the 753-frame take took 7.2 seconds with the default
-dots and 7.3 seconds with tracking. On that take all 21 live catch reports
-kept their estimates, fits and issue times.
+Before [flight seeding](parameter-tuning.md#measured-result), two additional
+phone replays gained none. Rendering the 753-frame take with saved
+detections took 7.2 seconds with default dots and 7.3 with tracking.
+All 21 live catch reports kept their estimates, fits and issue times.
+
+After flight seeding, the same ten rings appeared at the same positions.
+Both overlay modes produced byte-identical analysis and detection files.
+Rendering took 20.0 and 23.9 seconds respectively under concurrent test
+load. Load differed between the two pairs of runs.
 
 In portrait and landscape simulations with textured backgrounds, the overlay
 filled 24 of 24 missing positions, including crossings. Starting halfway
@@ -40,9 +45,9 @@ through these flights removed the earlier observations and filled none.
 Across 24 scripted transitions from flight to a held ball, an earlier
 whole-gap check added four false rings. Checking adjacent frames added
 zero and also skipped the airborne portion of those gaps. It filled none
-of 36 missing airborne positions on noisy compressed
-controls. These results describe review on development material. Count
-accuracy and performance on new cameras remain unverified.
+of 36 missing airborne positions on noisy compressed controls. These
+results describe review on development material. Count accuracy and
+performance on new cameras remain unverified.
 
 ## Starting after camera setup
 
