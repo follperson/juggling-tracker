@@ -170,6 +170,12 @@ def extract_arcs(
     # is, so the fall test reads the median over every grown flight.
     gravities = [g for cut in cuts for g in cut.gravities]
     gravity = float(np.median(gravities)) if gravities else 0.0
+    if len(gravities) >= 4:  # the quorum `_gravity_prune` needs for its median
+        cuts = [
+            _seed_pieces(arr, frag, resid_tol, gravity)
+            if any(abs(g - gravity) > _GRAVITY_BAND * gravity for g in cut.gravities) else cut
+            for frag, cut in zip(fragments, cuts)
+        ]
 
     # (points, fragment, grown flight) per seed, and (point, fragment) per
     # point that may be a ball in a hand
@@ -423,7 +429,9 @@ class _Cut(NamedTuple):
     enclosed: tuple[_EnclosedFlight, ...] = ()
 
 
-def _seed_pieces(arr: np.ndarray, idxs: list[int], resid_tol: float) -> _Cut:
+def _seed_pieces(
+    arr: np.ndarray, idxs: list[int], resid_tol: float, gravity: float | None = None,
+) -> _Cut:
     """Cut one fragment into seed pieces, and name the points in it that may
     be a ball in a hand.
 
@@ -451,6 +459,11 @@ def _seed_pieces(arr: np.ndarray, idxs: list[int], resid_tol: float) -> _Cut:
     tells them apart because it needs every fragment's flights to do so: a
     ball that keeps falling between or after grown flights (`_keeps_falling`),
     and a point the linker took from another ball (`_in_hand`).
+
+    Two balls that meet near their tops can grow into one run, when the
+    linker leaves one ball for the other there. Given the flights' ``gravity``,
+    a run that misses it and turns back in x (`_turns_in_x`) is no flight, and
+    `_split_ballistic` seeds that stretch.
     """
     rows = arr[idxs].tolist()
     ys = [row[2] for row in rows]
@@ -463,6 +476,10 @@ def _seed_pieces(arr: np.ndarray, idxs: list[int], resid_tol: float) -> _Cut:
         if apex < free:
             continue
         grown = _grow_flight(rows, apex, free, swing, resid_tol)
+        if (grown is not None and gravity is not None
+                and abs(grown[2] - gravity) > _GRAVITY_BAND * gravity
+                and _turns_in_x(rows[grown[0] : grown[1] + 1], resid_tol)):
+            grown = None
         if grown is not None:
             lo, hi, ay = grown
             flights.append((lo, hi))
@@ -804,6 +821,18 @@ def _grow_flight(
     if any(abs(bx * (t - mom.t0) + cx - x) > 2 * resid_tol for t, x, _, _ in rows[lo : hi + 1]):
         return None
     return lo, hi, fit[0]
+
+
+def _turns_in_x(rows: list[list[float]], resid_tol: float) -> bool:
+    """Whether the two halves of a run each travel more than ``resid_tol`` in x,
+    in opposite directions."""
+    pts = np.array(rows)
+    half = (pts[-1, 0] - pts[0, 0]) / 2
+    late = pts[:, 0] > pts[0, 0] + half
+    if late.sum() < 3 or (~late).sum() < 3:
+        return False
+    first, second = (float(np.polyfit(h[:, 0], h[:, 1], 1)[0]) * half for h in (pts[~late], pts[late]))
+    return first * second < 0 and min(abs(first), abs(second)) > resid_tol
 
 
 def _split_ballistic(arr: np.ndarray, idxs: list[int], resid_tol: float) -> list[list[int]]:

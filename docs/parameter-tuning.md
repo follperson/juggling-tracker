@@ -25,6 +25,11 @@ grows it outward while the next point stays on the fit (`_seed_pieces`,
 `_grow_flight`). A flight must be seen over its top and keep every x within
 `2 * resid_tol` of one line.
 
+With five or more balls, two can pass through one point near their tops, and the
+linker can leave one for the other there. The two half flights then grow into one run.
+Once four flights have grown, a run whose gravity is more than `_GRAVITY_BAND` off
+their median and that turns back in x is left to `_split_ballistic`.
+
 The points between two flights, and those after the last one while the ball sinks
 with the hand, stay out of the fits, with three exceptions:
 

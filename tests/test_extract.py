@@ -448,6 +448,15 @@ def test_a_missed_ball_is_a_drop_and_not_a_catch(slowed, held, noise, dropout, s
     assert [d.t for d in result.drops] == [pytest.approx(r.missed_catch_t, abs=tol)]
 
 
+def test_five_balls_that_meet_near_their_tops_keep_every_flight():
+    """Neighbouring balls of this cascade pass through one point near their
+    tops, where the linker can leave one ball for the other."""
+    params = CascadeParams(n_balls=5, period_s=0.35, dwell_s=0.25, g=1.2)
+    for seed in range(5):
+        sim = simulate_cascade(n_throws=20, noise=0.002, dropout=0.05, seed=seed, params=params)
+        assert sum(run.catches for run in analyze_detections(sim.detections).runs) == 20
+
+
 @pytest.mark.parametrize("depth, followed", [(0.17, False), (0.25, True)])
 def test_a_deep_catch_is_not_followed_as_a_fall(depth, followed):
     """A ball sinking with a deep hand stays on its parabola for a while."""

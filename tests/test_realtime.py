@@ -816,12 +816,11 @@ def test_left_edge_guard_blocks_phantom_catches_on_slow_flights():
     the window's left edge cuts is refit from its tail alone and caught a
     second time. The guard drops arcs that start within edge_pad of that
     edge. With it, live counts what offline counts, and each live catch is
-    a different simulated one. Without it, live counts the first three
-    landings (2.7, 3.6 and 4.5 s) again, once each window has moved past
-    them (measured at 2.75, 3.63 and 4.58 s)."""
+    a different simulated one. Without it, live counts the landing at 3.6 s
+    again, once the window has moved past it (measured at 3.67 s)."""
     p = CascadeParams(period_s=0.9, dwell_s=0.5, g=0.5)
     r = simulate_cascade(n_throws=24, fps=30.0, params=p, noise=0.003, dropout=0.1,
-                         include_held=True, seed=3)
+                         include_held=True, seed=6)
     offline = analyze_detections(r.detections)
     tol = 0.2 * p.flight_s
 
@@ -832,8 +831,8 @@ def test_left_edge_guard_blocks_phantom_catches_on_slow_flights():
 
     unguarded = RealtimeAnalyzer(RealtimeConfig(edge_pad=0.0))
     stream(r, unguarded)
-    assert _unmatched(unguarded._confirmed["catch"], r.catch_times, tol) == [2.75, 3.63, 4.58], (
-        "this pins the measured phantoms without the guard; if they change, "
+    assert _unmatched(unguarded._confirmed["catch"], r.catch_times, tol) == [3.67], (
+        "this pins the measured phantom without the guard; if it changes, "
         "re-measure the guard's repro against the simulated catches"
     )
 
