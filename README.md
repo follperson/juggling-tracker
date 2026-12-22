@@ -44,9 +44,9 @@ The streak, history and saved totals still use confirmed catches.
 With color recovery, the preview covers primary catches only.
 
 Place the camera so that the picture shows at least 0.8 m from bottom to top
-and 1.4 m from side to side where you juggle. A closer view can count nothing.
-Low, quick throws need more room. A portrait picture is narrow, so stand
-farther back.
+and 1.4 m from side to side where you juggle. A closer view may not count
+your catches at all. Low, quick throws need more room. A portrait picture is
+narrow: stand far enough back that it shows about 2.5 m from bottom to top.
 
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears
