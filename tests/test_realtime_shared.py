@@ -9,6 +9,7 @@ from juggletrack.types import Detection, SessionResult
 
 @pytest.mark.parametrize("matcher, separate, expected", [
     ("time", False, 2),
+    ("flight", False, 1),
     ("shared", False, 1),
     ("shared", True, 2),
 ])

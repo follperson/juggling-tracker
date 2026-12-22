@@ -5,7 +5,7 @@ from juggletrack.sim import simulate_cascade
 from tests.test_realtime import frames_of
 
 
-@pytest.mark.parametrize("matching", ["time", "shared", "persistent"])
+@pytest.mark.parametrize("matching", ["flight", "time", "shared", "persistent"])
 def test_pending_catches_precede_confirmation_without_changing_counts(matching):
     cfg = RealtimeConfig(catch_matching=matching)
     baseline = RealtimeAnalyzer(cfg)
@@ -48,7 +48,7 @@ def test_pending_catches_precede_confirmation_without_changing_counts(matching):
     assert preview.pending_catch_times == ()
 
 
-@pytest.mark.parametrize("matching", ["time", "shared", "persistent"])
+@pytest.mark.parametrize("matching", ["flight", "time", "shared", "persistent"])
 def test_pending_catches_ignore_single_toss_below_the_run_minimum(matching):
     preview = RealtimeAnalyzer(RealtimeConfig(catch_matching=matching))
     preview.preview_catches = True

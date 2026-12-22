@@ -83,7 +83,7 @@ def _last_throw_dropped(n_throws=12, start_s=0):
     return shift(sim.detections, start_s, start_s * 30)
 
 
-@pytest.mark.parametrize("matching", ["time", "persistent", "shared"])
+@pytest.mark.parametrize("matching", ["flight", "time", "persistent", "shared"])
 @pytest.mark.parametrize("n_throws", [12, 16])
 def test_streak_that_ends_on_a_drop_records_the_drop(matching, n_throws):
     analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching=matching))

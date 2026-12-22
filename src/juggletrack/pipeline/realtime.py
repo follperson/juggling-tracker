@@ -30,7 +30,7 @@ from juggletrack.analyze import AnalyzeConfig, _events_from_arcs, analyze_detect
 from juggletrack.arcs.fit import SupportedArc, record_members
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
-from juggletrack.types import Arc, CatchEvent, Detection, DropEvent
+from juggletrack.types import Arc, CatchEvent, Detection, DropEvent, ThrowEvent
 
 # window_s, window_s - edge_pad, freeze_s and RUN_CLOSE_DEBOUNCE_S are whole
 # numbers of frames at common frame rates, so a time lands exactly on a cut
@@ -41,8 +41,17 @@ from juggletrack.types import Arc, CatchEvent, Detection, DropEvent
 _CLOCK_EPS_S = 1e-6
 
 
+# Two landings closer than event_match_tol in time but further apart than this
+# share of the frame width are different balls, such as one in each hand.
+_SAME_PLACE = 0.1
+# Two fits belong to one flight when their apex times agree to this share of the
+# shorter half flight. In a seven-ball cascade seen from the side, the next
+# ball's apex can come within a quarter of a half flight at the same place.
+_SAME_APEX_TIME = 0.125
+
+
 class _CatchObservation(NamedTuple):
-    event: CatchEvent
+    event: CatchEvent | ThrowEvent
     arc: Arc
     hand_line: float
     last_frame: int
@@ -59,9 +68,13 @@ class RealtimeConfig(BaseModel):
     freeze_s: float = 1.5
     drop_freeze_s: float = 2.5
     event_match_tol: float = 0.15
+    # How a landing that a later window fits again is recognized. "flight" calls
+    # two landings one when they agree in time and place, or when their flights
+    # have the same apex and put the ball in the same place as it lands. It
+    # treats throws alike. "time" compares times only.
     # Persistent matching compares fitted flight geometry across analysis windows
     # and can retain a repeated observation during a continuing regular cascade.
-    catch_matching: Literal["time", "persistent", "shared"] = "time"
+    catch_matching: Literal["flight", "time", "persistent", "shared"] = "flight"
     # Left-edge guard (symmetric with the freeze horizon's right-edge guard):
     # an arc whose t_start falls within `edge_pad` of the window's trailing
     # cut (`now - window_s`) had its early history trimmed by the sliding
@@ -211,6 +224,7 @@ class RealtimeAnalyzer:
         self._source_frame = 0
         self._confirmed_catch_fits: set[tuple[float, ...]] = set()
         self._issued_arcs: list[Arc] = []
+        self._issued_flights: dict[str, list[_CatchObservation]] = {"throw": [], "catch": []}
         self._pending_catches: list[_CatchObservation] = []
         self._persistent_known: list[_CatchObservation] = []
         self._persistent_recent: list[_CatchObservation] = []
@@ -476,8 +490,24 @@ class RealtimeAnalyzer:
             )
 
         self.pending_catch_times = ()
-        self._confirm("throw", [e.t for e in throws], self._now - freeze)
-        if self.cfg.catch_matching == "persistent":
+        if self.cfg.catch_matching == "flight":
+            by_id = {a.id: a for a in session.arcs}
+            thrown, caught = ([_CatchObservation(e, by_id[e.arc_id], hand_line, self._source_frame,
+                                                 self._now) for e in events]
+                              for events in (throws, catches))
+            self._confirm_flights("throw", thrown, self._now - freeze)
+            accepted = self._confirm_flights("catch", caught, self._now - freeze)
+            if self.preview_catches:
+                self._update_preview([
+                    (o.event.t, o.arc.t_end) for o in caught
+                    if o.event.t > self._now - freeze + _CLOCK_EPS_S
+                    and not any(self._same_event(o, k) for k in self._issued_flights["catch"])
+                ])
+            if self.on_catch_confirmed is not None:
+                for index in accepted:
+                    self.on_catch_confirmed(caught[index].event, caught[index].arc, hand_line)
+        elif self.cfg.catch_matching == "persistent":
+            self._confirm("throw", [e.t for e in throws], self._now - freeze)
             observations = self._confirm_persistent_catches(
                 catches, session.arcs, hand_line, self._now - freeze, drops=drops,
             )
@@ -487,6 +517,7 @@ class RealtimeAnalyzer:
                         observation.event, observation.arc, observation.hand_line,
                     )
         else:
+            self._confirm("throw", [e.t for e in throws], self._now - freeze)
             # A moving hand line can shift the crossing of an unchanged fit
             # beyond the time tolerance. Arc IDs are local to each window.
             arc_by_id = {a.id: a for a in session.arcs}
@@ -661,16 +692,53 @@ class RealtimeAnalyzer:
             accepted.append(index)
         return accepted
 
+    def _confirm_flights(self, kind: str, observations: list[_CatchObservation],
+                         horizon: float) -> list[int]:
+        """Confirm each flight once, however its fit and hand crossing move.
+
+        Only flights confirmed in earlier cycles suppress one, so two balls
+        first seen in the same cycle both count. A ball that leaves the top of
+        the frame is fitted once rising and once falling, and the fall stays in
+        the window after the rise has left it, so flights are kept for two windows.
+        """
+        prior = self._issued_flights[kind] = [
+            o for o in self._issued_flights[kind] if o.arc.t_end >= self._now - 2 * self.cfg.window_s]
+        accepted = [i for i, o in enumerate(observations) if o.event.t <= horizon + _CLOCK_EPS_S
+                    and not any(self._same_event(o, k) for k in prior)]
+        accepted.sort(key=lambda i: observations[i].event.t)
+        self._confirmed[kind].extend(observations[i].event.t for i in accepted)
+        # Callbacks and returned state may expose mutable events and fits.
+        self._issued_flights[kind] = prior + [
+            o._replace(event=o.event.model_copy(), arc=o.arc.model_copy())
+            for o in (observations[i] for i in accepted)]
+        return accepted
+
+    def _same_event(self, a: _CatchObservation, b: _CatchObservation) -> bool:
+        """Whether two throws, or two landings, are one ball's.
+
+        Balls of a cascade cross near one apex and part toward opposite hands,
+        so one flight's fits must also agree on where the ball is at `a`'s time.
+        """
+        if abs(a.event.t - b.event.t) <= self.cfg.event_match_tol and abs(a.event.x - b.event.x) <= _SAME_PLACE:
+            return True
+        return abs(a.event.x - b.arc.x_at(a.event.t)) <= _SAME_PLACE and self._same_apex(a, b, _SAME_APEX_TIME)
+
     def _same_persistent_flight(self, a: _CatchObservation, b: _CatchObservation) -> bool:
         """Frozen PR53 ea45194 geometry; local arc IDs never denote identity."""
-        if abs(a.event.t - b.event.t) <= self.cfg.event_match_tol:
-            return True
+        return abs(a.event.t - b.event.t) <= self.cfg.event_match_tol or (
+            abs(a.event.x - b.event.x) <= .1 and self._same_apex(a, b, .25))
+
+    @staticmethod
+    def _same_apex(a: _CatchObservation, b: _CatchObservation, within: float) -> bool:
+        """Whether two fits have one apex, which holds still while the hand line moves.
+
+        `within` limits the difference in time, as a share of the shorter half flight.
+        """
         aa, ba = a.arc.apex_t(), b.arc.apex_t()
         ar, br = a.hand_line - a.arc.apex_y(), b.hand_line - b.arc.apex_y()
         return (
-            abs(aa - ba) <= .25 * min(abs(a.event.t - aa), abs(b.event.t - ba))
+            abs(aa - ba) <= within * min(abs(a.event.t - aa), abs(b.event.t - ba))
             and abs(a.arc.apex_y() - b.arc.apex_y()) <= .3 * min(ar, br)
-            and abs(a.event.x - b.event.x) <= .1
             and abs(a.arc.x_at(aa) - b.arc.x_at(ba)) <= .03
         )
 
