@@ -122,3 +122,59 @@ def test_persistent_matching_keeps_its_own_limits(monkeypatch):
     wide = (41, 59, .5, .8, 2.)
     catches, _ = _count(monkeypatch, "persistent", wide, wide, (.45, .53))
     assert catches == 2
+
+
+@pytest.mark.parametrize("matching, case, expected", [
+    ("flight", "carry", 3),
+    ("carry", "carry", 2),
+    ("carry", "missing-launch", 2),
+    ("carry", "missing-landing", 2),
+    ("carry", "free-fall", 3),
+    ("carry", "noisy-fall", 3),
+    ("carry", "separate-rise", 3),
+    ("carry", "other-hand", 3),
+    ("carry", "no-overlap", 3),
+])
+def test_hand_motion_after_a_catch(monkeypatch, matching, case, expected):
+    # A low fit borrows one frame from the next launch. After an apex
+    # gap it follows the hand of the ball that landed at 2.2 s.
+    def analyze(dets, config, *, whole_recording):
+        landed = _fit(15, 55, .2 if case == "other-hand" else .5, 0., 1.4, .33, 0)
+        higher = _fit(46 if case == "no-overlap" else 43, 78, .5, 0., 2.4, .38, 1)
+        rise = [1.8, 1.91, 1.94]
+        if case == "separate-rise":
+            rise.insert(0, 1.78)
+        ballistic = case in ("free-fall", "noisy-fall")
+        samples = [(t, .54 + (.65 if ballistic else .5) * (t - 2)**2) for t in rise]
+        for i in range(6 if ballistic else 9):
+            dt = i * .04
+            y = .54 + .58 * dt - .48 * dt**2
+            if ballistic:
+                y = .54 + .65 * (.2 + dt)**2
+            if case == "noisy-fall":
+                # A small center bias can reverse the sign of fitted gravity.
+                y += .66 * dt * (.2 - dt)
+            samples.append((2.2 + dt, y))
+        low = fit_arc(points_array([Detection(frame_idx=i, t=t, x=.5, y=y)
+                                    for i, (t, y) in enumerate(samples)]), arc_id=2)
+        arcs = [landed, higher, low]
+        # Lose a supporting fit on the exact tick the bonus would freeze.
+        if now == 4. and case.startswith("missing-"):
+            arcs.remove(higher if case == "missing-launch" else landed)
+            low.id = 1 if case == "missing-launch" else 0
+        return SessionResult(arcs=arcs, hand_line_y=.65, meta={"t_last": now})
+
+    monkeypatch.setattr(realtime, "analyze_detections", analyze)
+    analyzer = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(
+        cadence_frames=1, catch_matching=matching, analyze=AnalyzeConfig(min_arcs=1)))
+    analyzer.preview_catches = True
+    reports = []
+    analyzer.on_catch_confirmed = lambda event, arc, hand: reports.append(arc.id)
+    for now in (3.2, 3.3, 3.4):
+        analyzer.feed([], now)
+    assert len(analyzer.pending_catch_times) == expected
+    for now in (3.8, 4., 4.8):
+        analyzer.feed([], now)
+    final = analyzer.finalize()
+    assert (final.catches_total, final.throws_total) == (expected, expected)
+    assert reports == ([0, 1] if expected == 2 else [0, 2, 1])

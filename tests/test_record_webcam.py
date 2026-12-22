@@ -776,3 +776,49 @@ def test_double_ctrl_c_while_the_encoder_drains_saves_the_take(tmp_path, fake_ca
     assert receipt["frame_count"] == 12
     assert not _alive(int(pid_file.read_text()))
     assert not _alive(int(encoder_pid_file.read_text()))
+
+
+def _child_that_exits_on_eof(delay=0):
+    return subprocess.Popen(
+        [sys.executable, "-c", f"import sys, time; sys.stdin.read(); time.sleep({delay})"],
+        stdin=subprocess.PIPE, start_new_session=True,
+    )
+
+
+def test_signal_child_tolerates_an_exit_between_the_poll_and_the_signal(monkeypatch):
+    killpg = os.killpg
+    with _child_that_exits_on_eof() as child:
+        def exit_then_signal(pgid, signum):
+            child.stdin.close()
+            deadline = time.monotonic() + 10
+            # Watch with ps, which unlike poll() leaves the exited child unreaped.
+            while not subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(pgid)], capture_output=True, text=True,
+            ).stdout.startswith("Z"):
+                assert time.monotonic() < deadline, "the child never exited"
+                time.sleep(0.01)
+            killpg(pgid, signum)
+
+        monkeypatch.setattr(os, "killpg", exit_then_signal)
+        _record_webcam._signal_child(child, signal.SIGTERM)
+        assert child.wait(timeout=10) == 0
+
+
+@pytest.mark.parametrize("exits", [True, False])
+def test_signal_child_refused_permission(monkeypatch, exits):
+    """macOS can refuse the signal before poll() sees an exit; a running child must still raise."""
+    monkeypatch.setattr(_record_webcam, "CAMERA_STOP_GRACE", 2 if exits else 0.1)
+    with _child_that_exits_on_eof(delay=0.2) as child:
+        def refuse(_pgid, _signum):
+            if exits:
+                child.stdin.close()
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+
+        monkeypatch.setattr(os, "killpg", refuse)
+        if exits:
+            _record_webcam._signal_child(child, signal.SIGTERM)
+            assert child.returncode == 0
+        else:
+            with pytest.raises(PermissionError):
+                _record_webcam._signal_child(child, signal.SIGTERM)
+            assert child.returncode is None
