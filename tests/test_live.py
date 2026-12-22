@@ -427,6 +427,63 @@ def test_practice_only_adjusts_between_runs_and_within_bounds():
     assert idle.catches_total == 1
 
 
+def test_practice_streak_correction_and_undo_are_lifo_across_runs():
+    from juggletrack.pipeline.live import PracticeScore
+    from juggletrack.pipeline.realtime import RunRecord
+
+    runs = (
+        RunRecord(start_t=0, end_t=1, catches=3, throws=4, drops=0, end_reason="close"),
+        RunRecord(start_t=2, end_t=3, catches=5, throws=6, drops=0, end_reason="close"),
+    )
+    score = PracticeScore(primary_runs=runs[:1])
+    first_break = RealtimeState(t=1, catches_total=3, runs_completed=1)
+    second_run = RealtimeState(t=2, catches_total=4, runs_completed=1, run_active=True)
+    second_break = RealtimeState(t=3, catches_total=8, runs_completed=2)
+
+    score.handle_key(ord("s"), first_break)
+    score.handle_key(ord("s"), second_run)
+    assert score.removed == 1
+    assert score.primary_run_catches == [2]
+    score.handle_key(ord("u"), second_run)
+    assert score.removed == 1
+
+    score.primary_runs = runs
+    score.handle_key(ord("-"), second_break)
+    assert score.primary_run_catches == [2, 5]
+    score.handle_key(ord("s"), second_break)
+    assert score.removed == 3
+    assert score.primary_run_catches == [2, 4]
+    score.handle_key(ord("u"), second_break)
+    assert score.removed == 2
+    assert score.primary_run_catches == [2, 5]
+    score.handle_key(ord("u"), second_break)
+    assert score.removed == 1
+    assert score.primary_run_catches == [2, 5]
+    score.handle_key(ord("u"), second_break)
+    assert score.removed == 0
+    assert score.primary_run_catches is None
+    assert score.primary_runs == runs
+
+
+def test_practice_streak_correction_stops_when_latest_streak_reaches_zero():
+    from juggletrack.pipeline.live import PracticeScore
+    from juggletrack.pipeline.realtime import RunRecord
+
+    score = PracticeScore()
+    score.handle_key(ord("s"), RealtimeState(t=0, catches_total=1))
+    assert score.removed == 0
+
+    score.primary_runs = (
+        RunRecord(start_t=0, end_t=1, catches=3, throws=4, drops=0, end_reason="close"),
+        RunRecord(start_t=2, end_t=3, catches=1, throws=2, drops=0, end_reason="close"),
+    )
+    second_break = RealtimeState(t=3, catches_total=4, runs_completed=2)
+    score.handle_key(ord("s"), second_break)
+    score.handle_key(ord("s"), second_break)
+    assert score.removed == 1
+    assert score.primary_run_catches == [3, 0]
+
+
 def test_idle_hud_accounts_for_late_catch_without_changing_streaks():
     history = [3, 5]
     idle = RealtimeState(t=14, runs_completed=2, catches_total=9)
