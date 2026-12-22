@@ -80,10 +80,13 @@ still needs a way to distinguish real crossings from intermittent clutter.
 Use `juggletrack live 0 --preview-catches` to see pending catches on a
 separate line. The option waits for two successive analyses to support
 a landing. It also waits until the estimated catch time has arrived
-and the flight no longer extends to the latest frame. A preview can
-disappear. It never adds to a streak or changes the saved session.
+and the flight no longer extends to the latest frame. If the ball
+continued below hand height, the preview also waits for the next
+analysis after the crossing. A missing detection during a fall can
+otherwise look like a catch. Previews can disappear. They never add
+to a streak or change the saved session.
 
-I replayed the three single-run examples from [issue #10](https://github.com/follperson/juggling-tracker/issues/10)
+Before flight seeding, I replayed the three single-run examples from [issue #10](https://github.com/follperson/juggling-tracker/issues/10)
 with `live --detections --catch-events` on the recorded clock. For each
 catch in order of estimated landing time, I measured the wait until the
 confirmed total first reached that number. For the preview comparison
@@ -106,24 +109,38 @@ and the combined number fell in 130 of 2,050 cycles. During an active run
 the HUD shows the current streak, so this session-wide measure only
 approximates what a juggler sees across breaks.
 
-The table predates [flight seeding](parameter-tuning.md#measured-result). With it, the
-same three replays confirm 28, 89 and 165 catches. The median wait with the preview is
-0.10, 0.10 and 0.09 s, and the combined number falls 3, 0 and 2 times. The ss3_id_016
-replay is one run, its median wait falls from 1.55 s to 0.06 s, and the combined number
-falls in 1 of 2,050 cycles.
+### Brief gaps during a fall
 
-These are timing comparisons against tracker estimates. In three cases
-across the single-run clips the preview reached a position before its
-final estimated landing time. A different ball can supply that position.
+After [flight seeding](parameter-tuning.md#measured-result), I repeated
+the comparison on the same recorded clock with the preview enabled
+both times. The new check waits once after the crossing. Extending a
+fit later does not restart the wait. The count still moves only when
+a catch confirms.
 
-A missing detection can briefly make a falling ball look caught. In a
-scripted miss with noisy detections, four of 15 development seeds and
-three of 30 further seeds showed the miss as pending for one analysis
-cycle. None confirmed it. Waiting an extra cycle for a ball that crossed
-hand height suppressed those hints but raised the third replay's median
-to 0.25 s, above the 0.20 s target. Starting mid-take also produced a
-preview estimate 156 ms early for a later catch. Readability during
-actual practice and performance on unfamiliar cameras remain untested.
+| Replay | Paired positions | Median preview wait before | After | Combined decreases before / after |
+| --- | ---: | ---: | ---: | ---: |
+| ss3_id_086 | 25 | 102 ms | 120 ms | 3 / 3 |
+| ss42_id_010 | 88 | 95 ms | 97 ms | 0 / 0 |
+| ss50505_id_012 | 163 | 85 ms | 98 ms | 2 / 2 |
+| ss3_id_016 | 180 | 64 ms | 71 ms | 1 / 1 |
+
+All 463 catch confirmations kept their fits, estimates and issue frames.
+The four replays come from one familiar performer. These waits use the
+tracker's own landing estimates. A different ball can supply the same
+position in the count.
+
+At 30 fps, a simulated miss briefly appeared as pending in 7 of 45
+noisy replays before the change and 0 afterward. On 60 additional
+seeds, the same comparison gave 11 and 0. Both versions previewed
+1,351 of 1,365 scripted catches and confirmed none of the misses.
+These runs repeat one throw sequence with different detection errors.
+
+Longer gaps still fool the preview. In 24 simulations at 15 to 60 fps
+with varying tempos, start points and occlusions, 9 of 20 missed balls
+appeared as pending before the change and 8 afterward. Both versions
+incorrectly confirmed four. Both previewed 273 of 289 catches. Median
+time from the scripted landing to the first preview rose from 62 to
+105 ms. Readability during practice on a new camera remains untested.
 
 ## Repeated catches when the same flight is fitted again
 
