@@ -154,8 +154,10 @@ python3 scripts/record_webcam.py --out ~/Movies/practice/take-02 \
 only if the encoder finished successfully and every reported frame decodes.
 The terminal shows the recovered frame count. Check the end of the video.
 The receipt records `camera_error` and the reader's `camera_exit_code` even
-when the file spans the requested duration. Recovery alone does not reopen
-the camera. Empty or unreadable files and encoder failures still fail.
+when the file spans the requested duration. If the reader failed around your
+Ctrl-C or terminal close, `stopped_early` is also `true` and the camera is not
+reopened. Recovery alone does not reopen the camera. Empty or unreadable files
+and encoder failures still fail.
 
 With `--reconnect-after 2`, when a saved take
 falls more than one 30 fps frame short, the helper waits two seconds and

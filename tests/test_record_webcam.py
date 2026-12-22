@@ -57,10 +57,16 @@ def fake_capture(tmp_path):
         "        pending = pid_file.with_suffix('.partial')\n"
         "        pending.write_text(str(os.getpid()))\n"
         "        pending.rename(pid_file)\n"
-        "    if mode not in ('interrupt-empty', 'interrupt-corrupt', 'encoder-fail'):\n"
+        "    if mode not in ('interrupt-empty', 'interrupt-corrupt', 'encoder-fail', 'slow-drain'):\n"
         f"        os.execv({ffmpeg!r}, [{ffmpeg!r}, *args])\n"
         f"    subprocess.run([{ffmpeg!r}, *args], check=True)\n"
         "    if mode == 'encoder-fail': sys.exit(23)\n"
+        "    if mode == 'slow-drain':\n"
+        "        Path(os.environ['CAPTURE_READY']).write_text('ready')\n"
+        "        deadline = time.monotonic() + 15\n"
+        "        while not Path(os.environ['CAPTURE_RELEASE']).exists() and time.monotonic() < deadline:\n"
+        "            time.sleep(0.01)\n"
+        "        sys.exit(0)\n"
         "    output = Path(args[-1])\n"
         "    if mode == 'interrupt-empty':\n"
         "        output.write_bytes(b'')\n"
@@ -112,7 +118,7 @@ def fake_capture(tmp_path):
         "    if mode == 'reconnect-second-fail' and len(call.read_text().splitlines()) == 2:\n"
         "        sys.exit(23)\n"
         "    if mode.startswith('interrupt'):\n"
-        "        signal.signal(signal.SIGINT, lambda *_: sys.exit(255))\n"
+        "        signal.signal(signal.SIGINT, lambda *_: sys.exit(int(os.environ.get('CAPTURE_STOP_EXIT', 255))))\n"
         "        signal.alarm(15)\n"
         "        Path(os.environ['CAPTURE_READY']).write_text('ready')\n"
         "        signal.pause()\n"
@@ -286,7 +292,8 @@ def test_reader_failure_by_default_has_no_success_receipt(tmp_path, fake_capture
     assert not (out / "continuation").exists()
 
 
-def _interrupt_capture(tmp_path, fake_capture, mode, *, reconnect=False):
+def _interrupt_capture(tmp_path, fake_capture, mode, *, reconnect=False, recover=False,
+                       stop_signal=signal.SIGINT):
     env, _ = fake_capture
     env["CAPTURE_MODE"] = mode
     if reconnect:
@@ -296,7 +303,8 @@ def _interrupt_capture(tmp_path, fake_capture, mode, *, reconnect=False):
     out = tmp_path / mode
     proc = subprocess.Popen(
         [sys.executable, str(SCRIPT), "--out", str(out), "--seconds", "0.5", "--camera", "2",
-         *( ["--reconnect-after", "0"] if reconnect else [])],
+         *( ["--reconnect-after", "0"] if reconnect else []),
+         *( ["--recover-reader-error"] if recover else [])],
         env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     deadline = time.monotonic() + 20
@@ -306,7 +314,9 @@ def _interrupt_capture(tmp_path, fake_capture, mode, *, reconnect=False):
         proc.kill()
         stdout, stderr = proc.communicate(timeout=5)
         pytest.fail(f"synthetic encoder did not become ready: {stdout}{stderr}")
-    proc.send_signal(signal.SIGINT)
+    proc.send_signal(stop_signal)
+    if "CAPTURE_RELEASE" in env:
+        Path(env["CAPTURE_RELEASE"]).write_text("release")
     stdout, stderr = proc.communicate(timeout=20)
     return out, proc.returncode, stdout, stderr
 
@@ -348,6 +358,86 @@ def test_user_stop_does_not_reopen_camera(tmp_path, fake_capture):
     assert returncode == 0, stdout + stderr
     assert len(Path(fake_capture[0]["CAPTURE_CALL"]).read_text().splitlines()) == 1
     assert not (out / "continuation").exists()
+
+
+def _stop_as_the_camera_fails(tmp_path, fake_capture, when, stop_signal, *, recover):
+    """Stop a take whose reader exits 1, either on our stop signal or before it while encoding."""
+    env, _ = fake_capture
+    env.update(CAPTURE_CALL_LOG="1", CAPTURE_OMIT_FRAMES="")
+    if when == "on-stop-signal":
+        env["CAPTURE_STOP_EXIT"] = "1"
+        mode = "interrupt"
+    else:
+        env.update(CAPTURE_FAIL="1", CAPTURE_RELEASE=str(tmp_path / "release"))
+        mode = "slow-drain"
+    previous = signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    try:
+        return _interrupt_capture(tmp_path, fake_capture, mode, reconnect=True,
+                                  recover=recover, stop_signal=stop_signal)
+    finally:
+        signal.signal(signal.SIGHUP, previous)
+
+
+@pytest.mark.parametrize("stop_signal", [signal.SIGINT, signal.SIGHUP])
+@pytest.mark.parametrize("when", ["on-stop-signal", "while-encoding"])
+def test_camera_failure_around_a_user_stop_keeps_the_take_and_stays_stopped(
+    tmp_path, fake_capture, when, stop_signal
+):
+    out, returncode, stdout, stderr = _stop_as_the_camera_fails(
+        tmp_path, fake_capture, when, stop_signal, recover=True)
+    assert returncode == 0, stdout + stderr
+    assert "Recovered 12 frames" in stdout
+    receipt = json.loads((out / "capture.json").read_text())
+    assert receipt["stop_reason"] == "camera_error"
+    assert receipt["camera_exit_code"] == 1
+    assert receipt["stopped_early"] is True
+    assert receipt["frame_count"] == 12
+    assert (out / "raw.mp4").stat().st_size > 0
+    assert len(Path(fake_capture[0]["CAPTURE_CALL"]).read_text().splitlines()) == 1
+    assert not (out / "continuation").exists()
+
+
+@pytest.mark.parametrize("when", ["on-stop-signal", "while-encoding"])
+def test_camera_failure_around_a_user_stop_fails_without_recovery(tmp_path, fake_capture, when):
+    out, returncode, stdout, stderr = _stop_as_the_camera_fails(
+        tmp_path, fake_capture, when, signal.SIGINT, recover=False)
+    assert returncode == 1, stdout + stderr
+    assert "returned non-zero exit status 1" in stderr
+    assert (out / "capture.partial.mp4").stat().st_size > 0
+    assert not (out / "capture.json").exists()
+    assert not (out / "raw.mp4").exists()
+    assert len(Path(fake_capture[0]["CAPTURE_CALL"]).read_text().splitlines()) == 1
+
+
+def test_camera_failure_on_the_timeout_stop_is_recovered_and_reopens(tmp_path, fake_capture):
+    env, _ = fake_capture
+    env.update(CAPTURE_CALL_LOG="1", CAPTURE_OMIT_FRAMES="", CAPTURE_MODE="interrupt",
+               CAPTURE_STOP_EXIT="1", CAPTURE_READY=str(tmp_path / "ready"))
+    out = tmp_path / "timed-out"
+    result = _run("--out", out, "--seconds", "0.5", "--camera", "2",
+                  "--recover-reader-error", "--reconnect-after", "0", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads((out / "capture.json").read_text())
+    assert receipt["stop_reason"] == "camera_error"
+    assert receipt["stopped_early"] is False
+    assert receipt["partial"] is True
+    assert len(Path(env["CAPTURE_CALL"]).read_text().splitlines()) == 2
+    assert (out / "continuation" / "raw.mp4").stat().st_size > 0
+
+
+def test_camera_failure_after_the_full_duration_does_not_reopen(tmp_path, fake_capture):
+    env, _ = fake_capture
+    env.update(CAPTURE_CALL_LOG="1", CAPTURE_OMIT_FRAMES="", CAPTURE_FAIL="1",
+               CAPTURE_SOURCE_DURATION="0.5")
+    out = tmp_path / "full-length"
+    result = _run("--out", out, "--seconds", "0.5", "--camera", "2",
+                  "--recover-reader-error", "--reconnect-after", "0", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads((out / "capture.json").read_text())
+    assert receipt["stop_reason"] == "camera_error"
+    assert receipt["stopped_early"] is False
+    assert receipt["partial"] is False
+    assert len(Path(env["CAPTURE_CALL"]).read_text().splitlines()) == 1
 
 
 def test_slow_camera_open_still_gets_the_full_requested_take(tmp_path, fake_capture):
