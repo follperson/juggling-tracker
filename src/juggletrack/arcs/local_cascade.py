@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from juggletrack.arcs.extract import fit_gravity_range
 from juggletrack.arcs.recover import propose_apex_flights
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
@@ -98,6 +99,8 @@ def recover_local_flights(
         link_max_dist=link_max_dist, static_cell=static_cell,
         static_max_span_s=static_max_span_s,
     )
+    # `_verify` rejects a whole group for one flight with the wrong gravity.
+    g_range = fit_gravity_range(g_range, [a.ay for a in proposed])
     candidates = []
     for a in sorted(proposed, key=lambda a: a.t_start):
         if (a.n_points < min_points or a.duration() < min_duration
