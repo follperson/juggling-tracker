@@ -646,6 +646,34 @@ def test_live_command_file_replay(workspace):
     assert record["end_t"] == saved["t"]
 
 
+def test_live_preview_is_a_separate_hud_line_only(workspace, monkeypatch):
+    from juggletrack.cli import app
+
+    _, video, dets, tmp = workspace
+    labels = []
+    monkeypatch.setattr("juggletrack.pipeline.live.draw_hud",
+                        lambda frame, text, **kwargs: labels.append(text))
+    saved = []
+    for mode, flags in [("normal", []), ("preview", ["--preview-catches"])]:
+        labels.clear()
+        out = tmp / mode
+        result = runner.invoke(app, [
+            "live", str(video), "--detections", str(dets), "--no-display",
+            "--catch-events", "--out", str(out), *flags,
+        ])
+        assert result.exit_code == 0, result.output
+        pending = [line for line in labels if line.startswith("Pending catches")]
+        if flags:
+            assert pending[0] == "Pending catches: 0"
+            assert "Pending catches: 1" in pending
+        else:
+            assert not pending
+        session = json.loads((out / "live_session.json").read_text())
+        session.pop("last_analysis_ms")
+        saved.append(session)
+    assert saved[0] == saved[1]
+
+
 def test_live_command_saves_the_drop_that_ended_a_streak(tmp_path):
     from juggletrack.cli import app
 
