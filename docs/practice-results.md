@@ -245,6 +245,32 @@ in different cycles only 50 ms apart still counted as one in both modes.
 A sequence of refits can still count twice when the last fit shares too
 few points with the first confirmed fit. A slip can still receive credit.
 
+### When a ball in the hand earns another catch
+
+If the counter jumps twice as one ball lands and another leaves the same
+hand, try `juggletrack live practice.mp4 --catch-matching carry --out review`.
+This experimental mode starts with `flight` matching. It checks whether
+a fit joins a single frame of another ball's rise to a slowing descent
+at a recent landing, with a gap across the top. It can exclude that fit
+from pending and newly confirmed events. A throw confirmed before that
+evidence arrives stays in the total.
+
+On one reviewed exchange the default reported a catch at 8.318 s and
+another at 8.510 s as the same ball moved with the hand. The option
+kept the first and removed the second. The full replay went from 20
+to 19 confirmations. The next ball's 8.954 s catch kept its timing.
+
+Across 22 familiar recordings of one performer, that was the only catch
+change. All 1,382 retained reports kept their fits, event times and issue
+times. The reference scorer matched 1,320 of 1,485 complete flights in
+both modes and flagged two duplicate assignments before and one after.
+It had paired the wrong report with the labeled landing in the reviewed
+exchange. This smaller replay set differs from the 36 clips above.
+
+A real low throw with an obscured rise and a noisy descent can resemble
+hand motion. Keeping the source points for each fit also costs processing
+time. The default remains `flight` pending checks on other jugglers.
+
 ## Accounting for catches confirmed during a break
 
 On the same outdoor replay used for the correction test below, the first
