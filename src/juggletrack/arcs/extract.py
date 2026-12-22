@@ -152,6 +152,8 @@ def extract_arcs(
     """
     if recovery_mode not in {"whole-recording", "streaming", "off"}:
         raise ValueError(f"unknown fragment recovery mode: {recovery_mode}")
+    # Fits weight points by confidence, and a fit with no weight has no solution.
+    dets = [d for d in dets if d.confidence > 0]
     dets = filter_static_detections(dets, cell=static_cell, max_span_s=static_max_span_s)
     arr = points_array(dets)
     if len(arr) < min_points:
@@ -408,19 +410,6 @@ class _Moments:
         ry = ((ay * dt + by) * dt + cy - pts[:, 2]) * pts[:, 3]
         return math.sqrt(float(ry @ ry) / self.s[0]), bx * dt + cx - pts[:, 1]
 
-    def solve_or_fit(self, rows: list[list[float]]) -> tuple[float, float, float, float, float] | None:
-        """`solve`, or fit_arc's coefficients at ``t0`` when the sums of
-        ``rows`` are too ill-conditioned. None when no parabola can be fitted."""
-        fit = self.solve()
-        if fit is not None:
-            return fit
-        try:
-            arc = fit_arc(np.array(rows))
-        except ValueError:
-            return None
-        dt = self.t0 - arc.t_start
-        return arc.ay, 2 * arc.ay * dt + arc.by, arc.y_at(self.t0), arc.bx, arc.x_at(self.t0)
-
 
 class _EnclosedFlight(NamedTuple):
     """An apex seed wholly inside a residual-based segment, indexed into ``arr``."""
@@ -479,6 +468,7 @@ def _seed_pieces(
     `_split_ballistic` seeds that stretch.
     """
     rows = arr[idxs].tolist()
+    margin = _exact_margin(arr[idxs])
     ys = [row[2] for row in rows]
     swing = 2 * resid_tol
     flights: list[tuple[int, int]] = []
@@ -488,7 +478,7 @@ def _seed_pieces(
     for apex in _apexes(ys, swing):
         if apex < free:
             continue
-        grown = _grow_flight(rows, apex, free, swing, resid_tol)
+        grown = _grow_flight(rows, apex, free, swing, resid_tol, margin)
         if (grown is not None and gravity is not None
                 and abs(grown[2] - gravity) > _GRAVITY_BAND * gravity
                 and _turns_in_x(rows[grown[0] : grown[1] + 1], resid_tol)):
@@ -692,20 +682,11 @@ def _keeps_falling(pts: np.ndarray, gravity: float, resid_tol: float) -> bool:
     is 0.19, bends by 0.004."""
     if len(pts) < 4 or gravity * ((pts[-1, 0] - pts[0, 0]) / 2) ** 2 < resid_tol:
         return False
-    mom = _Moments.of(pts)
-    fit, res = mom.solve(), mom.fit_residuals(pts)
-    if fit is not None and res is not None:
-        ay, y_rmse, x_max = fit[0], res[0], float(np.abs(res[1]).max())
-    else:  # too ill-conditioned for the closed form
-        try:
-            arc = fit_arc(pts)
-        except ValueError:
-            return False
-        ay, y_rmse, x_max = arc.ay, arc.rmse, float(x_residuals(arc, pts).max())
-    return (
-        abs(ay - gravity) <= _GRAVITY_BAND * gravity
-        and y_rmse <= resid_tol
-        and x_max <= 2 * resid_tol
+    arc = fit_arc(pts)
+    return bool(
+        abs(arc.ay - gravity) <= _GRAVITY_BAND * gravity
+        and arc.rmse <= resid_tol
+        and x_residuals(arc, pts).max() <= 2 * resid_tol
     )
 
 
@@ -778,7 +759,7 @@ def _apexes(ys: list[float], swing: float) -> list[int]:
 
 
 def _grow_flight(
-    rows: list[list[float]], apex: int, free: int, swing: float, resid_tol: float,
+    rows: list[list[float]], apex: int, free: int, swing: float, resid_tol: float, margin: float,
 ) -> tuple[int, int, float] | None:
     """The run of ``rows`` around ``apex`` that one flight explains, as
     inclusive positions, with the ay of its fit, or None when the top of the
@@ -798,6 +779,13 @@ def _grow_flight(
     the fit as it stood when that point joined, so two balls that cross on
     one y parabola can grow into one run. This check returns them to the
     split.
+
+    The running sums decide whether a point joins. fit_arc decides instead
+    where they cannot be solved, come within ``margin`` (`_exact_margin`) of
+    a limit, or predict a point across a gap longer than the run, where their
+    rounding error grows past the margin. It always fits the final run, so
+    at confidences of 0.01 and up the result is that of a fit_arc call per
+    point.
     """
     ceiling = rows[apex][2] + swing
     lo = hi = apex
@@ -811,34 +799,37 @@ def _grow_flight(
     mom = _Moments(rows[lo][0])
     for row in rows[lo : hi + 1]:
         mom.add(*row)
-    fit = mom.solve_or_fit(rows[lo : hi + 1])
-    grew = fit is not None
+    fit = mom.solve()
+    grew = True
     while grew:
         grew = False
         for nxt in (hi + 1, lo - 1):
             if not free <= nxt <= last:
                 continue
             t, x, y, _ = rows[nxt]
-            ay, by, cy, bx, cx = fit
-            dt = t - mom.t0
-            if abs((ay * dt + by) * dt + cy - y) > resid_tol or abs(bx * dt + cx - x) > 2 * resid_tol:
+            start, end = rows[lo][0], rows[hi][0]
+            exact = fit is None or max(t - end, start - t) > end - start
+            if not exact:
+                ay, by, cy, bx, cx = fit
+                dt = t - mom.t0
+                y_off, x_off = abs((ay * dt + by) * dt + cy - y), abs(bx * dt + cx - x)
+                exact = min(abs(y_off - resid_tol), abs(x_off - 2 * resid_tol)) <= margin
+            if exact:
+                arc, point = fit_arc(np.array(rows[lo : hi + 1])), np.array([rows[nxt]])
+                y_off, x_off = y_residuals(arc, point)[0], x_residuals(arc, point)[0]
+            if y_off > resid_tol or x_off > 2 * resid_tol:
                 continue
             mom.add(*rows[nxt])
             lo, hi = min(lo, nxt), max(hi, nxt)
-            refit = mom.solve_or_fit(rows[lo : hi + 1])
-            if refit is None:
-                return None
-            fit, grew = refit, True
-    if fit is None or fit[0] <= 0:
+            fit, grew = mom.solve(), True
+    run = np.array(rows[lo : hi + 1])
+    arc = fit_arc(run)
+    if arc.ay <= 0:
         return None
-    apex_dt = -fit[1] / (2 * fit[0])
-    reach = min(apex_dt - (rows[lo][0] - mom.t0), rows[hi][0] - mom.t0 - apex_dt)
-    if reach <= 0 or fit[0] * reach * reach < swing:
+    reach = min(arc.apex_t() - arc.t_start, arc.t_end - arc.apex_t())
+    if reach <= 0 or arc.ay * reach**2 < swing or x_residuals(arc, run).max() > 2 * resid_tol:
         return None
-    bx, cx = fit[3], fit[4]
-    if any(abs(bx * (t - mom.t0) + cx - x) > 2 * resid_tol for t, x, _, _ in rows[lo : hi + 1]):
-        return None
-    return lo, hi, fit[0]
+    return lo, hi, arc.ay
 
 
 def _turns_in_x(rows: list[list[float]], resid_tol: float) -> bool:

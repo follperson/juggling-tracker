@@ -10,6 +10,7 @@ from juggletrack.arcs.extract import (
     _em_assign_refit,
     _follow_falls,
     _gravity_prune,
+    _exact_margin,
     _grow_flight,
     _keeps_falling,
     _link_fragments,
@@ -191,7 +192,7 @@ def test_a_flight_stops_growing_where_the_ball_leaves_its_x_line():
     for f, dx in zip(range(19, 22), (0.05, 0.06, 0.07)):
         t = f / 30
         rows.append([t, 0.35 + 0.5 * t - dx, 0.7 - 1.2 * t + 2.0 * t * t, 1.0])
-    grown = _grow_flight(rows, apex=9, free=0, swing=0.04, resid_tol=0.02)
+    grown = _grow_flight(rows, apex=9, free=0, swing=0.04, resid_tol=0.02, margin=1e-7)
     assert grown is not None
     lo, hi, ay = grown
     assert (lo, hi) == (0, 18)
@@ -206,7 +207,7 @@ def test_a_top_seen_on_fewer_than_four_points_does_not_grow():
     no flight."""
     lift = {10: 0.035, 11: 0.05, 12: 0.035}
     rows = [[f / 30, 0.5, 0.6 - lift.get(f, 0.0), 1.0] for f in range(24)]
-    assert _grow_flight(rows, apex=11, free=0, swing=0.04, resid_tol=0.02) is None
+    assert _grow_flight(rows, apex=11, free=0, swing=0.04, resid_tol=0.02, margin=1e-7) is None
 
 
 def test_a_dip_smaller_than_the_swing_on_the_way_up_is_no_top():
@@ -250,7 +251,7 @@ def test_a_ball_let_go_on_the_way_down_does_not_grow_into_a_flight():
     for f in range(11, 42):
         p = (f - 11) / 30
         rows.append([f / 30, 0.5, 0.6 + 0.2 * p + 0.2 * p * p, 1.0])
-    assert _grow_flight(rows, apex=11, free=0, swing=0.04, resid_tol=0.02) is None
+    assert _grow_flight(rows, apex=11, free=0, swing=0.04, resid_tol=0.02, margin=1e-7) is None
 
 
 def test_a_fragment_the_shipped_split_cuts_at_the_hands_keeps_that_split():
@@ -1721,30 +1722,94 @@ def test_grown_flights_match_reference(resid_tol):
         for frag in _link_fragments(arr, 0.18, 0.08):
             rows = arr[frag].tolist()
             for apex in _apexes([row[2] for row in rows], 2 * resid_tol):
-                got = _grow_flight(rows, apex, 0, 2 * resid_tol, resid_tol)
+                got = _grow_flight(rows, apex, 0, 2 * resid_tol, resid_tol, _exact_margin(arr[frag]))
                 expected = _ref_grow_flight(rows, apex, 0, 2 * resid_tol, resid_tol)
-                assert got == (expected and pytest.approx(expected, rel=1e-9)), (cloud, apex)
+                assert got == expected, (cloud, apex)
                 grown += expected is not None
     assert grown > 20
 
 
-def test_uneven_confidence_does_not_hide_a_flight():
-    """Two confident detections among faint ones leave the running sums too
-    ill-conditioned to solve. The points still lie on one parabola, so both
-    decisions must fall back to fit_arc."""
+def test_grown_flights_match_reference_on_uneven_confidence():
+    """Two confident detections among faint ones often leave the running sums
+    too ill-conditioned to solve. Those steps must fall back to fit_arc."""
     rng = np.random.default_rng(0)
-    refused = 0
-    for k in range(40):
+    refused = grown = 0
+    for k in range(100):
         t = np.arange(13) / 30
         w = 10 ** rng.uniform(-3, -2, 13)
         w[rng.choice(13, 2, replace=False)] = 1.0
-        arr = np.column_stack([10 + t, 0.4 + 0.3 * t, 0.5 + 2.0 * (t - 0.2) ** 2, w])
-        refused += _Moments.of(arr).solve() is None
-        expected = _ref_grow_flight(arr.tolist(), 6, 0, 0.02, 0.01)
-        assert expected == (0, 12, pytest.approx(2.0))
-        assert _grow_flight(arr.tolist(), 6, 0, 0.02, 0.01) == pytest.approx(expected, rel=1e-6), k
-        assert _keeps_falling(arr, 2.0, 0.01), k
-    assert refused > 5
+        x = 0.4 + 0.3 * t + rng.normal(0, 0.003, 13)
+        y = 0.5 + 2.0 * (t - 0.2) ** 2 + rng.normal(0, 0.003, 13)
+        rows = np.column_stack([10 + t, x, y, w])
+        expected = _ref_grow_flight(rows.tolist(), 6, 0, 0.02, 0.01)
+        assert _grow_flight(rows.tolist(), 6, 0, 0.02, 0.01, _exact_margin(rows)) == expected, k
+        refused += _Moments.of(rows).solve() is None
+        grown += expected is not None
+    assert refused > 20 and 20 < grown < 100
+
+
+@pytest.mark.parametrize("axis, limit", [(1, 0.02), (2, 0.01)])
+def test_a_point_on_the_growth_limit_matches_reference(axis, limit):
+    """Move the first point that growth tests to within 40 doubles of its x
+    or y limit. The running sums round differently from fit_arc there, so
+    fit_arc must decide whether the point joins. `_seed_pieces` reports the
+    fitted ay of every flight it grows."""
+    rng = np.random.default_rng(1)
+    joined = set()
+    for k in range(20):
+        t = np.arange(13) / 30
+        x = 0.4 + 0.3 * t + rng.normal(0, 0.002, 13)
+        y = 0.5 + 2.0 * (t - 0.2) ** 2 + rng.normal(0, 0.002, 13)
+        rows = np.column_stack([10 + t, x, y, rng.uniform(0.05, 1, 13)])
+        (apex,) = _apexes(y.tolist(), 0.02)
+        ceiling = y[apex] + 0.02
+        hi = next(i for i in range(apex, 13) if y[i + 1] > ceiling)
+        lo = next(i for i in range(apex, -1, -1) if y[i - 1] > ceiling)
+        arc = fit_arc(rows[lo : hi + 1])
+        on_fit = (arc.x_at if axis == 1 else arc.y_at)(rows[hi + 1, 0])
+        for step in range(-40, 41):
+            rows[hi + 1, axis] = on_fit + limit + step * np.spacing(on_fit + limit)
+            expected = _ref_grow_flight(rows.tolist(), apex, 0, 0.02, 0.01)
+            got = _seed_pieces(rows, list(range(13)), 0.01).gravities
+            assert got == ([] if expected is None else [expected[2]]), (k, step)
+            joined.add(expected is not None and expected[1] > hi)
+    assert joined == {True, False}
+
+
+def test_growth_across_a_gap_longer_than_the_run_matches_reference():
+    """Four faint and confident points 12 ms long, then a gap of 0.18 s. The
+    rounding error of the running sums grows with the square of the gap over
+    the run, and puts the point after the gap 1e-7 inside the limit. fit_arc
+    puts it 1e-7 outside."""
+    rows = [
+        [0.0, 0.29250000000000004, 0.5151743736882043, 0.9540991939032569],
+        [0.17916666666666667, 0.34625, 0.3560438821201935, 0.013424744338976141],
+        [0.35833333333333334, 0.4001314547990059, 0.3001882462742176, 0.01287546142108101],
+        [0.3625, 0.4012547482745903, 0.3000421253657421, 0.9761928861573518],
+        [0.3666666666666667, 0.40248102170607286, 0.2998270400349847, 0.013926072407722399],
+        [0.37083333333333335, 0.4037119469199328, 0.29989150983406077, 0.012118321997318224],
+        [0.55, 0.4575, 0.37141217301444707, 0.9595191111767531],
+        [0.7291666666666667, 0.51125, 0.512069167184737, 0.8960158010683321],
+    ]
+    expected = _ref_grow_flight(rows, 4, 0, 0.04, 0.02)
+    assert expected is not None
+    assert _grow_flight(rows, 4, 0, 0.04, 0.02, _exact_margin(np.array(rows))) == expected
+
+
+@pytest.mark.parametrize("weightless", [slice(8, 16), slice(0, 8), slice(None)])
+def test_detections_without_confidence_are_left_out(weightless):
+    """Fits weight each point by its confidence, so points at 0 cannot be
+    fitted. Extraction must give what it gives without them."""
+    dets = [
+        Detection(frame_idx=f, t=f / 30, x=0.4 + 0.1 * f / 30, y=0.3 + 2.0 * ((f - 12) / 30) ** 2, confidence=0.9)
+        for f in range(24)
+    ]
+    faint = {d.frame_idx for d in dets[weightless]}
+    seen = [d for d in dets if d.frame_idx not in faint]
+    mixed = [d.model_copy(update={"confidence": 0.0}) if d.frame_idx in faint else d for d in dets]
+    assert extract_arcs(mixed) == extract_arcs(seen)
+    faintest = [d.model_copy(update={"confidence": 0.001}) if d.frame_idx in faint else d for d in dets]
+    assert [arc.n_points for arc in extract_arcs(faintest)] == [24]
 
 
 def test_a_continuing_fall_matches_reference_at_its_limits():
