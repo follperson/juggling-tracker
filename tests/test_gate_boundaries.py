@@ -99,7 +99,8 @@ def _bounce_scenario(bounce_cx: float):
     bounce = Arc(id=3, t_start=cand.t_end + 0.1, t_end=cand.t_end + 0.5, ay=2.0, by=-0.8,
                  cy=0.95, bx=0.0, cx=bounce_cx, n_points=12, rmse=0.01)
     run = Run(start_t=cand.t_start, end_t=miss_t, catches=1, throws=2,
-              arc_ids=[cand.id, continuing.id], period_s=period, end_reason="stop")
+              arc_ids=[cand.id, continuing.id], period_s=period, end_reason="stop",
+              event_rules=2)
     return detect_drops([cand, continuing, bounce], [run], HAND_LINE)
 
 

@@ -11,6 +11,219 @@ contain the final per-video results and corrected denominators. References below
 to `.superpowers/` describe historical local notes; use the committed findings
 for portable evidence.
 
+## Flight seeding, the witness margin and drop timing
+
+Measured on 2026-12-21. These rules were built against the same 22 Meschke
+clips, so the same overfitting caveat applies.
+
+**Flight seeding.** A detector that never loses a ball hands the linker one
+fragment per ball: flight, carry, flight. `_split_ballistic` cuts such a
+fragment left to right, so a piece can join half a flight to part of a carry. It
+then fits too low a gravity and is pruned. In a fragment where one of those pieces
+ends inside a flight, `extract_arcs` seeds each flight from its apex instead and
+grows it outward while the next point stays on the fit (`_seed_pieces`,
+`_grow_flight`). A flight must be seen over its top and keep every x within
+`2 * resid_tol` of one line.
+
+With five or more balls, two can pass through one point near their tops, and the
+linker can leave one for the other there. The two half flights then grow into one run.
+Once four flights have grown, a run whose gravity is more than `_GRAVITY_BAND` off
+their median and that turns back in x is left to `_split_ballistic`.
+
+The points between two flights, and those after the last one while the ball sinks
+with the hand, stay out of the fits, with three exceptions:
+
+- A stretch where the track tops out but no flight grew goes to
+  `_split_ballistic`. Detector noise can hide the curvature at a top.
+- Points that fall on one parabola with the flights' gravity become a piece of
+  their own (`_keeps_falling`). The hand did not hold that ball.
+- A point that a flight in another fragment explains stays in the fits
+  (`_in_hand`). The linker gave it to the wrong ball.
+
+**Enclosed flights.** A flight can still vanish when a long carry in the same
+fragment flattens the fit. `_restore_enclosed_flights` keeps the flight found at the
+apex and restores it once the other arcs have settled. Its points must be
+unclaimed, its gravity must agree with at least four other flights, and it must
+not cost a catch that already counted. `recovery_mode="off"` leaves this step out.
+
+**Falls past the hands.** The arc of a missed ball can stop near the hands and look
+caught, because the points of its fall were set aside as a ball in a hand or because
+the fitting passes ended first. `_follow_falls` follows each falling flight along its
+own parabola through every detection. It extends the arc when the ball is seen more
+than twice `FLOOR_MARGIN` below the median lower end of the flights. At one
+`FLOOR_MARGIN`, live replay reported a caught ball as dropped on `ss552_id_091`
+(29.7 s) and `ss5_id_412` (9.5 s).
+
+**Witness margin.** A catch counts when its falling hand-line crossing lies within
+`catch_witness_margin` of the arc's last detection. The margin is
+`max(0.15 s, 0.15 x flight)`, where the flight runs from the rising to the falling
+crossing. The video-end check uses the same margin, with
+`AnalyzeConfig.video_end_margin` as its floor.
+
+**Hand carries.** `trim_hand_carry` ends a floor-bound arc at the hand when
+consecutive observations show the ball turning sideways and falling slower than
+the flight predicts. The arc keeps the endpoint heights of the longer fit in
+`carry_fit_start_y` and `carry_fit_end_y`, as evidence of hand depth.
+
+**Drop timing.** `detect_drops` times a floor-bound flight against the median of
+the lower endpoints of the run's other flights, bounded by the deepest plausible
+hand. The flight must descend past that height by more than its fit error.
+
+**Saved results.** Each run in `analysis.json` records the rules that counted it
+(`event_rules`), and every command that reads the file applies those. A run without the
+field was counted with a fixed 0.15 s margin and drops judged at the session's
+hand line.
+
+A version from before this change does not know the field. It stops on most new files
+with `derived catch events disagree with the session's run counts` (62 of 111 test
+files), and it can derive different drops from a file that it does open. To use an older
+checkout, analyze the recording again with it.
+
+`reconcile-prefix` adds catches only when its replay reproduces the saved live session.
+Record a session from an older version again before you run the command on it.
+
+### Measured result
+
+Offline figures come from `scripts/flight_score.py`. Live figures replay the whole
+clip through `RealtimeAnalyzer` and use the same reference.
+
+| 22 clips, 1,485 flights | Matched | Duplicates | Unmatched | Runs | Drops |
+|---|---:|---:|---:|---:|---:|
+| Offline, before | 1,160 | 2 | 8 | 22 | 0 |
+| Offline, after | 1,273 | 1 | 13 | 22 | 0 |
+| Live, before | 1,223 | 64 | 40 | 33 | 33 |
+| Live, after | 1,319 | 45 | 42 | 23 | 5 |
+
+On 14 labelled clips outside that set, with 728 flights, offline matches rose
+from 476 to 537 with five new unmatched catches and one duplicate. Live matches
+rose from 410 to 541 and live drops fell from 71 to 15.
+
+Eight of the 18 unmatched offline catches are on two clips where none were unmatched
+before:
+
+- `ss5_id_084`, outside the 22, matches no flight on either side and now counts four
+  catches. The estimated hand line is at a height of 0.32, while the labelled hands
+  are between 0.66 and 0.78, so these catches are timed while the ball is still high.
+- `ss531_id_989` has four of the 13 on the 22 clips. Two of them come from poor fits
+  (6.3 to 8.9 s and 39.9 to 42.8 s, rmse about 0.01).
+
+Live replay lost one match on each of two clips:
+
+- `ss8040_id_070`: the earlier match was the second of two reports of one
+  landing, 0.17 s apart, credited to another ball's flight. That second report is
+  gone.
+- `ss75_id_910`: a real catch at 25.0 s is no longer confirmed. Its arc is
+  unchanged, but a run needs three arcs in the 8 s window. Two poor fits that
+  made up the number before (rmse 0.016 and 0.019) are no longer extracted.
+
+Offline analysis of 111 saved detection streams, which include several copies
+of the same recordings, went from 5,013 to 5,592 catches, 147 to 142 runs and 30
+to 25 drops. No stream lost a catch overall. Drops at 17.5 and 36.1 s on one field
+recording and at 10.4 s on three streams of another are new. Drops on a three-ball
+tutorial fell from 15 to seven, but two of the seven, at 296.9 and 297.2 s, are
+new, and an earlier frame check found no drop there. A drop at 190.1 s on an older
+detector's run of `ss441_id_013` is also new, and the frames show that ball being
+caught.
+
+In simulation, a miss is reported more often when the ball ends up lying on the floor.
+These clips have throws of 0.5 to 1.6 m and one miss each:
+
+| Mode | Clips | Miss reported, before | After | False drops, before | After |
+|---|---:|---:|---:|---:|---:|
+| Offline | 1,344 | 1,110 | 1,258 | 33 | 37 |
+| Live | 336 | 294 | 313 | 3 | 13 |
+
+**Contribution of two rules.** Each was switched off alone on all 36 labelled clips:
+
+| Rule switched off | 22 clips, offline | 22 clips, live | 14 clips, offline | 14 clips, live |
+|---|---|---|---|---|
+| None | 1,273 matched, 1 duplicate | 1,319, 45 | 537, 1 | 541, 42 |
+| `trim_hand_carry` | 1,273, 1 | 1,317, 41 | 537, 1 | 527, 30 |
+| `_restore_enclosed_flights` | 1,270, 1 | 1,318, 43 | 537, 1 | 541, 42 |
+
+Unmatched catches and drops did not change. `_follow_falls` and the split of two balls
+that meet near their tops change no total in this table.
+
+### Limits
+
+- A held ball moved up and down is counted as caught at most of its tops, because
+  each top of a smooth motion is close to a parabola. On 20 s of a simulated held ball
+  at 30 fps, with noise of 0.005, offline analysis now reports catches where it
+  reported none. Live replay already counted most of these motions:
+
+  | Motion | Offline, before | Offline, after | Live, before | Live, after |
+  |---|---:|---:|---:|---:|
+  | 5% of the frame, 1 Hz | 0 | 19 | 18 | 19 |
+  | 5% of the frame, 2 Hz | 0 | 33 | 32 | 35 |
+  | 3% of the frame, 0.5 Hz | 0 | 8 | 0 | 10 |
+  | 10% of the frame, 0.5 Hz | 0 | 10 | 8 | 15 |
+
+  `test_a_held_ball_moved_up_and_down_counts_no_catch` states the wanted behaviour
+  as a strict expected failure.
+- A missed ball can still be counted as caught, and on two field recordings it happens
+  more often than before. Their frames show six misses, and nine saved streams cover
+  them 30 times:
+
+  | Mode | Misses | Counted as a catch, before | After | Reported as a drop, before | After |
+  |---|---:|---:|---:|---:|---:|
+  | Offline | 30 | 10 | 17 | 3 | 8 |
+  | Live | 30 | 11 | 17 | 13 | 14 |
+
+  A ball that brushes the hand is split into two flights there, and the first one ends
+  close enough to the hand line to count. Some of these misses are reported as both a
+  catch and a drop.
+- Live replay no longer reports one real drop, at about 9.75 s on one of those
+  recordings. It is missing from two of the three streams that reported it before. A
+  throw that starts just after the miss counts as the pattern going on.
+- Simulated misses are rarely counted as caught when the floor is well below the hands.
+  Each clip below has three balls, one miss, and a floor 0.27 of the frame below the
+  hands. With other random seeds in half of the clips, the four rows count one, none,
+  three and three misses as catches after the change. At a fifth of normal speed most
+  misses are also not reported as drops, because the fall curves less than
+  `extract_arcs` accepts (a fitted `ay` of 0.04 against at least 0.05):
+
+  | Speed and mode | Misses | Counted as a catch, before | After | Reported as a drop, before | After |
+  |---|---:|---:|---:|---:|---:|
+  | Normal, offline | 1,440 | 12 | 0 | 1,350 | 1,423 |
+  | 1/2 and 1/3, offline | 160 | 2 | 0 | 104 | 149 |
+  | 1/5, offline | 80 | 1 | 2 | 20 | 20 |
+  | 1/2 and 1/3, live | 160 | 6 | 0 | 127 | 156 |
+
+  Over twelve combinations of hand and floor height at normal speed, misses counted as
+  catches rose from 63 to 90 of 768 offline and from 8 to 27 of 192 live. In all but
+  seven of those 117 cases the floor is less than 0.2 below the hands.
+- A deep hand carry can be reported as a drop. In 512 simulated offline catches at
+  normal speed where the hand dips 0.15 to 0.2 of the frame, false drops rose from
+  none to five, and matches fell from 508 to 477. Over all carry depths and speeds,
+  matches rose from 4,205 to 5,447 of 6,144 and false drops from 22 to 55.
+- A dropped ball that lies under a hand can turn the next catch there into a second,
+  false drop. With 1.6 m throws, offline false drops rose from 19 to 26 in 192 clips.
+- Live replay can report one fall as several drops, and does so more often. On one
+  phone recording a single fall gives two live drops instead of one, and five instead of
+  three on another saved stream of it.
+- At a fifth of normal speed most catches are still missed: 149 of 744 simulated
+  catches match, against 140 before.
+- Simulated seven-ball patterns still lose catches. Offline matches at noise of 0.002 to
+  0.006 and 5% dropout:
+
+  | Balls | Catches | Before | After |
+  |---|---:|---:|---:|
+  | 3 | 2,400 | 2,234 | 2,338 |
+  | 5 | 3,600 | 3,058 | 3,065 |
+  | 7 | 1,200 | 1,111 | 1,051 |
+
+  Some five-ball patterns lose catches too. With a beat of 0.4 s and hands 0.22 of the
+  frame apart, offline matches fall from 407 to 378 of 480 at normal speed. No labelled
+  five- or seven-ball clip matches fewer flights than before at its recorded speed. With
+  every second or third frame kept, to stand for faster juggling, `ss5_id_098` matches
+  92 of 128 flights instead of 95, and 54 of 192 instead of 62.
+- On `ss531_id_005` live replay reports a drop at 6.2 s that it did not report
+  before. No ball is dropped there in the labels.
+- A point after a catch that belongs to a ball with no grown flight is still left out
+  of the fits, as if it were in a hand.
+- The contact-time estimator accepts fewer transitions on the long cascade. See
+  [the timing change](cascade-apex-recovery.md#after-flight-seeding).
+
 ## Historical parameter rationale
 
 Per-frame duplicate-box clustering radius (see detect/cluster.py's

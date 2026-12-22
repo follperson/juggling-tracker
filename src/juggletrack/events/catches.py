@@ -13,7 +13,12 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 
-from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, FLOOR_MARGIN
+from juggletrack.events import (
+    CATCH_EXTRAPOLATION_MARGIN,
+    EVENT_RULES,
+    FLOOR_MARGIN,
+    catch_witness_margin,
+)
 from juggletrack.types import Arc, CatchEvent, SessionResult, ThrowEvent, TimedCatch, run_hand_line
 
 
@@ -43,6 +48,8 @@ def derive_events(
     # line at all); a cohort-relative guard is future work if 0.02 ever bites.
     min_apex_above: float = 0.02,
     floor_margin: float = FLOOR_MARGIN,
+    # Run.event_rules when re-reading a saved run
+    rules: int = EVENT_RULES,
 ) -> tuple[list[ThrowEvent], list[CatchEvent]]:
     throws: list[ThrowEvent] = []
     catches: list[CatchEvent] = []
@@ -78,7 +85,8 @@ def derive_events(
             continue
         t_throw, t_catch = crossings
         throws.append(ThrowEvent(t=t_throw, x=arc.x_at(t_throw), arc_id=arc.id))
-        witnessed = t_catch <= arc.t_end + CATCH_EXTRAPOLATION_MARGIN
+        margin = CATCH_EXTRAPOLATION_MARGIN if rules == 1 else catch_witness_margin(t_catch - t_throw)
+        witnessed = t_catch <= arc.t_end + margin
         if arc.y_at(arc.t_end) <= hand_line + floor_margin and witnessed:
             catches.append(CatchEvent(t=t_catch, x=arc.x_at(t_catch), arc_id=arc.id))
 
@@ -89,12 +97,14 @@ def derive_events(
 
 def landing_catches(session: SessionResult) -> list[CatchEvent]:
     """Counted geometric receptions, including the original hand-line time and position."""
-    heights = {i: run_hand_line(run, session.hand_line_y) for run in session.runs for i in run.arc_ids}
-    by_height = defaultdict(list)
+    counted_with = {i: (run_hand_line(run, session.hand_line_y), run.event_rules)
+                    for run in session.runs for i in run.arc_ids}
+    groups = defaultdict(list)
     for arc in session.arcs:
-        if arc.id in heights:
-            by_height[heights[arc.id]].append(arc)
-    counted = [e for height, arcs in by_height.items() for e in derive_events(arcs, height)[1]]
+        if arc.id in counted_with:
+            groups[counted_with[arc.id]].append(arc)
+    counted = [e for (height, rules), arcs in groups.items()
+               for e in derive_events(arcs, height, rules=rules)[1]]
     counted.sort(key=lambda e: e.t)
     if len(counted) != sum(run.catches for run in session.runs):
         raise ValueError("derived catch events disagree with the session's run counts")

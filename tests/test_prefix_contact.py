@@ -1,5 +1,6 @@
 """Tampering checks for the redundant geometry used to choose gallery frames."""
 import copy
+import json
 
 import pytest
 
@@ -22,6 +23,12 @@ def test_valid_contact_is_accepted_without_mutation():
     original = copy.deepcopy(row)
     assert validate_prefix_contact(row) is None
     assert row == original
+
+
+def test_fit_that_keeps_carry_heights_is_accepted_after_a_json_roundtrip():
+    row = json.loads(json.dumps(candidate(carry_fit_start_y=.5, carry_fit_end_y=.6)))
+    assert row["fit"]["carry_fit_end_y"] == .6
+    assert validate_prefix_contact(row) is None
 
 
 @pytest.mark.parametrize("field, replacement", [

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from juggletrack import SCHEMA_VERSION
 
@@ -40,6 +40,28 @@ class Arc(BaseModel):
     cx: float
     n_points: int
     rmse: float
+    # Endpoint heights of the fit that still held a descending hand carry.
+    # Set only when the carry was separated from the flight: they keep the
+    # observed hand depth that the shorter flight no longer reaches.
+    carry_fit_start_y: float | None = None
+    carry_fit_end_y: float | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_arc(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """Leave the carry heights out of an ordinary flight, so every value
+        a saved arc holds is a number."""
+        data = handler(self)
+        for name in ("carry_fit_start_y", "carry_fit_end_y"):
+            if data.get(name, 0.0) is None:
+                del data[name]
+        return data
+
+    def peer_hand_heights(self) -> tuple[float, float]:
+        """Heights at which this arc's first and last observations place a hand."""
+        return (
+            self.cy if self.carry_fit_start_y is None else self.carry_fit_start_y,
+            self.y_at(self.t_end) if self.carry_fit_end_y is None else self.carry_fit_end_y,
+        )
 
     def y_at(self, t: float) -> float:
         dt = t - self.t_start
@@ -109,6 +131,13 @@ class Run(BaseModel):
     # (returns None for the latter) but this field can't, so
     # events.runs.segment_runs collapses "unjudgeable" to 0.0.
     quality: float = 0.0
+    # The event rules this run was counted with, so a saved run is read back
+    # with those same rules. A file without the field was counted with 1.
+    # 1: a catch lies at most 0.15 s past the last detection, and a drop is
+    #    judged at the session's hand line.
+    # 2: the catch margin grows with the flight (events.catch_witness_margin),
+    #    and a drop is judged at the hand height of the run's other flights.
+    event_rules: Literal[1, 2] = 1
 
 
 class ColorRecoveredRun(Run):
