@@ -214,6 +214,8 @@ def analyze(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     out: Path | None = typer.Option(None, help="Output directory (default outputs/<stem>)"),
     overlay: bool = typer.Option(True, help="Render debug overlay video"),
+    from_s: float = typer.Option(0., min=0., help="Ignore setup before this source time in seconds. "
+                                 "Keeps the original clock and saved detections."),
     show_patterns: bool = typer.Option(False, "--patterns",
         help="Write patterns.json and show the observed pattern during each run"),
     pattern_window_seconds: float | None = typer.Option(None,
@@ -255,14 +257,16 @@ def analyze(
     ),
 ) -> None:
     """Find juggling runs, catches and drops in a video; write analysis.json and an overlay."""
+    from math import isfinite
+
     from pydantic import ValidationError
 
     from juggletrack.analyze import AnalyzeConfig
-    from juggletrack.pipeline.offline import run_offline
+    from juggletrack.pipeline.offline import AnalysisStartError, run_offline
 
+    if not isfinite(from_s):
+        raise typer.BadParameter("must be finite", param_hint="--from-s")
     if pattern_window_seconds is not None:
-        from math import isfinite
-
         if not isfinite(pattern_window_seconds) or pattern_window_seconds <= 0:
             raise typer.BadParameter("must be finite and positive", param_hint="--pattern-window-seconds")
         from juggletrack.video.reader import VideoReader
@@ -283,6 +287,19 @@ def analyze(
     except ValidationError as exc:
         raise typer.BadParameter(exc.errors()[0]["msg"], param_hint="--link-max-dist") from exc
     out_dir = _check_out_dir(out or Path("outputs") / video.stem)
+    if from_s and detections is not None:
+        # A replay report must not replace the original detector binding.
+        sibling = detections.with_name("analysis.json")
+        try:
+            inputs = [detections, video]
+            if sibling.exists():
+                inputs.append(sibling)
+            _check_report_output(out_dir / "analysis.json", inputs)
+            if save_intermediates:
+                _check_report_output(out_dir / "detections.jsonl", inputs)
+        except ValueError as exc:
+            raise typer.BadParameter("choose a separate output directory for this replay",
+                                     param_hint="--out") from exc
     if show_patterns:
         try:
             _check_report_output(out_dir / "patterns.json",
@@ -328,12 +345,16 @@ def analyze(
             out_dir=out_dir, save_intermediates=save_intermediates, stride=stride,
             config=config, recover_color_runs=recover_color_runs,
             recovery_profiles=profiles, profile_motion_recovery=profile_motion_recovery,
-            validate_source_frames=detections is not None,
+            validate_source_frames=detections is not None, from_s=from_s,
         )
+    except AnalysisStartError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--from-s") from exc
     except ValueError as exc:
         if detections is not None:
             raise typer.BadParameter(str(exc), param_hint="--detections") from exc
         raise
+    if from_s:
+        typer.echo(f"Analyzing from {from_s:g}s on the original video clock.")
     if stride > 1 and not warned and not any(run.catches for run in session.runs):
         typer.echo(
             f"warning: --stride {stride} produced no catches. "

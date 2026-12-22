@@ -105,6 +105,10 @@ def check_frames_in_video(
         )
 
 
+class AnalysisStartError(ValueError):
+    """The requested practice start is outside the recording."""
+
+
 class OfflineRun(NamedTuple):
     session: SessionResult
     detections: list[Detection]
@@ -123,11 +127,16 @@ def run_offline(
     recovery_profiles: list[BallProfile] | None = None,
     profile_motion_recovery: bool = False,
     validate_source_frames: bool = False,
+    from_s: float = 0.,
 ) -> OfflineRun:
     """Detect (or take saved detections), analyse, and write artifacts.
 
+    from_s starts analysis at a source timestamp, leaving the original
+    frame numbers, clock and saved detector stream intact.
+
     Full-frame detector runs use color recovery by default. Saved detections
-    read only the video header unless recovery is explicitly requested. With
+    normally need only a header. A positive start also verifies that the
+    recording reaches the selected time, even for a quiet interval. With
     stride > 1, recovery is also opt-in because it examines every source frame.
     Explicit recovery_profiles try source-pixel enrollment only after all other
     analysis produces no runs, including when replaying saved detections.
@@ -144,6 +153,8 @@ def run_offline(
         write_report_atomically,
     )
 
+    if not math.isfinite(from_s) or from_s < 0:
+        raise AnalysisStartError("analysis start must be finite and nonnegative")
     if type(profile_motion_recovery) is not bool:
         raise ValueError("profile motion recovery must be a boolean")
     if recovery_profiles is not None:
@@ -164,6 +175,9 @@ def run_offline(
     with VideoReader(video_path) as reader:
         info = reader.info
         if isinstance(source, list):
+            # Header duration can be stale, especially on variable-rate video.
+            if from_s and not any(t >= from_s for _, t, _ in reader.frames()):
+                raise AnalysisStartError("analysis start is after the last video frame")
             dets = sorted(
                 (d for d in source if d.frame_idx % stride == 0), key=lambda d: d.frame_idx
             )
@@ -171,7 +185,16 @@ def run_offline(
             dets, frames_decoded = detect_frames(reader, source, stride)
             decoded_span = reader.decoded_span
 
+    # Apply the selection before clustering and static filtering, keeping
+    # reusable detector evidence separate from the observations analyzed.
+    raw_dets = dets
+    if from_s:
+        dets = [d for d in dets if d.t >= from_s]
+        if decoded_span is not None and from_s >= decoded_span.end_exclusive_t:
+            raise AnalysisStartError("analysis start is after the last video frame")
     session = analyze_detections(dets, config)
+    if from_s:
+        session.meta["analysis_from_s"] = from_s
     if decoded_span is not None:
         session.meta.update(decoded_span.metadata())
     if recover_color_runs is None:
@@ -213,13 +236,13 @@ def run_offline(
         if save_intermediates:
             saved = out / "detections.jsonl"
             if bind_detector:
-                stream_digest = save_bound_stream(dets, saved)
+                stream_digest = save_bound_stream(raw_dets, saved)
                 session.meta.update(detector_binding_version=1,
                                     detector_source_sha256=source_digest,
                                     detector_detections_filename=saved.name,
                                     detector_detections_sha256=stream_digest)
             else:
-                save_detections_jsonl(dets, saved)
+                save_detections_jsonl(raw_dets, saved)
         write_report_atomically(out / "analysis.json", session.model_dump_json(indent=2))
     return OfflineRun(session, dets, info)
 
