@@ -48,6 +48,7 @@ class DetectorBackend(str, enum.Enum):
 
 
 class DotsMode(str, enum.Enum):
+    tracked = "tracked"
     verified = "verified"
     all = "all"
     none = "none"
@@ -253,7 +254,8 @@ def analyze(
     dots: DotsMode = typer.Option(
         DotsMode.verified,
         help="Overlay dot filtering: 'verified' (default, arc-assigned "
-        "detections only), 'all' (every raw detection), or 'none'",
+        "detections only), 'tracked' (experimental orange position estimates in short "
+        "gaps, no effect on counts), 'all' (every raw detection), or 'none'",
     ),
 ) -> None:
     """Find juggling runs, catches and drops in a video; write analysis.json and an overlay."""

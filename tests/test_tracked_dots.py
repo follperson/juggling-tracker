@@ -1,0 +1,143 @@
+import cv2
+import numpy as np
+import pytest
+
+from juggletrack.pipeline.bridge import tracked
+from juggletrack.types import Arc, Detection
+
+WIDTH, HEIGHT = 160, 120
+RADIUS = 4
+CLOCKS = (0.0, 0.04, 0.075, 0.125, 0.166, 0.20, 0.24)
+WITNESSES = (0, 1, 5, 6)
+MARK = (0, 170, 255)
+
+
+def scene(visibility="flight"):
+    arc = Arc(
+        id=0,
+        t_start=0,
+        t_end=CLOCKS[-1],
+        ay=12,
+        by=-2.88,
+        cy=0.57,
+        bx=2.7,
+        cx=0.13,
+        n_points=len(WITNESSES),
+        rmse=0,
+    )
+    rng = np.random.default_rng(41)
+    background = rng.integers(25, 220, (HEIGHT, WIDTH, 3), dtype=np.uint8)
+    centers = [(round(arc.x_at(t) * WIDTH), round(arc.y_at(t) * HEIGHT)) for t in CLOCKS]
+    frames = []
+    for idx, (clock, (x, y)) in enumerate(zip(CLOCKS, centers, strict=True)):
+        frame = background.copy()
+        if visibility == "held" or (visibility == "late_grip" and idx >= 3):
+            cv2.rectangle(frame, (x - 9, y - 2), (x + 9, y + 10), (215, 240, 245), -1)
+        if visibility == "offset" and idx == 3:
+            x += 2
+        if visibility == "static" and idx not in WITNESSES:
+            x, y = centers[2]
+        if visibility != "occluded" or idx != 3:
+            cv2.circle(frame, (x, y), RADIUS, (245, 245, 245), -1)
+        frames.append((idx, clock, frame))
+    detections = [
+        Detection(
+            frame_idx=idx,
+            t=CLOCKS[idx],
+            x=centers[idx][0] / WIDTH,
+            y=centers[idx][1] / HEIGHT,
+            w=2 * RADIUS / WIDTH,
+            h=2 * RADIUS / HEIGHT,
+        )
+        for idx in WITNESSES
+    ]
+    return frames, detections, arc, centers
+
+
+def marked_frames(result):
+    return [idx for idx, _, frame in result if np.any(np.all(frame == MARK, axis=2))]
+
+
+def test_bridges_visible_flight_at_source_times_without_mutating_detections():
+    frames, detections, arc, centers = scene()
+    before = [d.model_dump() for d in detections]
+
+    result = list(tracked(frames, detections, [0] * len(detections), {0: arc}, 0.95))
+
+    assert [(idx, t) for idx, t, _ in result] == list(enumerate(CLOCKS))
+    assert marked_frames(result) == [2, 3, 4]
+    for idx, _, frame in result[2:5]:
+        mark = np.argwhere(np.all(frame == MARK, axis=2))
+        x, y = centers[idx]
+        np.testing.assert_allclose(mark.mean(axis=0), (y, x), atol=1)
+    assert [d.model_dump() for d in detections] == before
+
+
+@pytest.mark.parametrize("visibility", ["held", "late_grip", "occluded", "static"])
+def test_suppresses_marks_without_visible_free_flight(visibility):
+    frames, detections, arc, _ = scene(visibility)
+
+    result = list(tracked(frames, detections, [0] * len(detections), {0: arc}, 0.95))
+
+    assert marked_frames(result) == []
+
+
+def test_occupied_location_suppresses_only_its_mark():
+    frames, detections, arc, centers = scene()
+    x, y = centers[3]
+    occupied = Detection(frame_idx=3, t=CLOCKS[3], x=x / WIDTH, y=y / HEIGHT)
+    result = list(
+        tracked(
+            frames,
+            [*detections, occupied],
+            [0] * len(detections) + [-1],
+            {0: arc},
+            0.95,
+        )
+    )
+
+    assert marked_frames(result) == [2, 4]
+
+
+def test_overlapping_candidates_suppress_both_marks():
+    frames, detections, arc, _ = scene()
+    result = list(
+        tracked(
+            frames,
+            detections * 2,
+            [0] * len(detections) + [1] * len(detections),
+            {0: arc, 1: arc.model_copy(update={"id": 1})},
+            0.95,
+        )
+    )
+
+    assert marked_frames(result) == []
+
+
+def test_gap_without_a_decoded_endpoint_is_not_bridged():
+    frames, detections, arc, _ = scene()
+    result = list(tracked(frames[:5], detections, [0] * len(detections), {0: arc}, 0.95))
+
+    assert [(idx, t) for idx, t, _ in result] == list(enumerate(CLOCKS[:5]))
+    assert marked_frames(result) == []
+
+
+def test_refines_an_interpolated_position_from_the_visible_ball():
+    frames, detections, arc, centers = scene("offset")
+    result = list(tracked(frames, detections, [0] * 4, {0: arc}, 0.95))
+    mark = np.argwhere(np.all(result[3][2] == MARK, axis=2))
+    x, y = centers[3]
+    np.testing.assert_allclose(mark.mean(axis=0), (y, x + 2), atol=0.5)
+
+
+@pytest.mark.parametrize("width", [0.0, 1e308])
+def test_unusable_box_size_skips_the_gap(width):
+    frames, detections, arc, _ = scene()
+    detections[1].w = width
+    assert marked_frames(tracked(frames, detections, [0] * 4, {0: arc}, 0.95)) == []
+
+
+def test_owning_runs_hand_line_keeps_estimates_out_of_contact():
+    frames, detections, arc, _ = scene()
+    result = tracked(frames, detections, [0] * 4, {0: arc}, 0.95, hand_by_arc={0: 0.4})
+    assert marked_frames(result) == []

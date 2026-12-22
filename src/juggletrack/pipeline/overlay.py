@@ -130,6 +130,7 @@ def render_overlay(
     """Render the debug overlay.
 
     ``dots`` controls which raw detections get drawn as small circles:
+    "tracked" adds orange position estimates between verified dots in short gaps.
     "verified" (default) draws only detections the arc gate assigned to a
     fitted arc -- junk detections (e.g. eye pupils) are rejected from counts
     by that same gate, so they're hidden here too, by default, to avoid
@@ -138,13 +139,13 @@ def render_overlay(
     """
     if Path(video_path).resolve() == Path(out_path).resolve():
         raise ValueError("overlay output must differ from the source video")
-    if dots not in ("verified", "all", "none"):
-        raise ValueError(f"dots must be 'verified', 'all', or 'none' (got {dots!r})")
+    if dots not in ("verified", "tracked", "all", "none"):
+        raise ValueError(f"dots must be 'verified', 'tracked', 'all', or 'none' (got {dots!r})")
 
     dets = list(detections or [])
     if dots == "none":
         dets = []
-    elif dots == "verified" and dets:
+    elif dots in ("verified", "tracked") and dets:
         assigned = assign_detections(dets, session.arcs)
         dets = [d for d, arc_id in zip(dets, assigned) if arc_id != -1]
 
@@ -168,7 +169,15 @@ def render_overlay(
         out_path, reader.info.fps, video_path,
     ) as write:
         start = session.meta.get("analysis_from_s", 0.)
-        for idx, t, frame in reader.frames():
+        frames = reader.frames()
+        if dots == "tracked" and detections:
+            from .bridge import tracked
+
+            lines = {i: run_hand_line(run, session.hand_line_y)
+                     for run in session.runs for i in run.arc_ids}
+            frames = tracked(frames, detections, assigned, arcs_by_id, session.hand_line_y,
+                             hand_by_arc=lines)
+        for idx, t, frame in frames:
             if t < start:
                 write(frame, t)
                 continue
@@ -189,6 +198,8 @@ def render_overlay(
             else:
                 hud = f"runs {len(session.runs)}  drops {drops_so_far}"
             draw_hud(frame, hud)
+            if dots == "tracked" and dets:
+                draw_hud(frame, "Orange rings = estimates", y=72 if by_run else 48)
             if active is not None and by_run:
                 pattern = by_run.get(active + 1)
                 # An earlier run's padded catch HUD may overlap the next window.

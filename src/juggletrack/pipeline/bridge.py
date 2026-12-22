@@ -1,0 +1,184 @@
+"""Estimate missing dots in saved video. Never feed these marks back to the counter."""
+
+from collections import defaultdict, deque
+from collections.abc import Iterable, Iterator
+from math import hypot, isfinite
+
+import cv2
+import numpy as np
+
+from juggletrack.types import Arc, Detection
+
+Frame = tuple[int, float, np.ndarray]
+Sample = tuple[np.ndarray, int, int]
+
+
+def paint(frame: np.ndarray, idx: int, x: int, y: int, r: int) -> None:
+    cv2.circle(frame, (x, y), r, (0, 170, 255), max(1, round(min(frame.shape[:2]) / 480)))
+
+
+def _separated(samples: list[Sample], r: int) -> bool:
+    """Look for the background staying in place on several sides of the ball."""
+    pad = 3 * r
+    dy, dx = np.mgrid[-pad : pad + 1, -pad : pad + 1]
+    radius2 = dx**2 + dy**2
+    ring = (radius2 > (1.5 * r) ** 2) & (radius2 <= pad**2)
+    sector = (dy >= dx).astype(int) + 2 * (dy >= -dx)
+    # A hand can start carrying the ball halfway through a gap. Check
+    # neighboring frames separately so earlier free flight cannot outvote it.
+    for left, right in zip(samples, samples[1:]):
+        for (im, x, y), (other, u, v) in ((left, right), (right, left)):
+            valid = ring & ((dx + x - u) ** 2 + (dy + y - v) ** 2 > (1.5 * r) ** 2)
+            roi = np.s_[y - pad : y + pad + 1, x - pad : x + pad + 1]
+            moved = other[v - pad : v + pad + 1, u - pad : u + pad + 1]
+            fixed_error = cv2.absdiff(im[roi], other[roi]).max(axis=2)
+            moving_error = cv2.absdiff(im[roi], moved).max(axis=2)
+            preference = np.sign(moving_error.astype(int) - fixed_error)
+            votes = np.bincount(sector[valid], weights=preference[valid], minlength=4)
+            if (votes <= 0).any():
+                return False
+    return True
+
+
+def _supported(samples: list[Sample], r: int) -> bool:
+    """Reject weak contrast, shape changes and motion attached to the ball."""
+    # Compare aligned prop pixels to a stationary patch at each location.
+    pad = 3 * r
+    inner = max(1, r // 2)
+    patches = []
+    for frame, x, y in samples:
+        h, w = frame.shape[:2]
+        if not (pad <= x < w - pad and pad <= y < h - pad):
+            return False
+        patches.append(frame[y - inner : y + inner + 1, x - inner : x + inner + 1].astype(float))
+    appearance = np.median(patches, axis=0)
+    aligned = []
+    for (im, x, y), patch in zip(samples, patches):
+        other, u, v = max(samples, key=lambda row: hypot(row[1] - x, row[2] - y))
+        roi = np.s_[y - pad : y + pad + 1, x - pad : x + pad + 1]
+        delta = cv2.absdiff(im[roi], other[roi]).max(axis=2)
+        center = delta[pad - inner : pad + inner + 1, pad - inner : pad + inner + 1]
+        error = np.abs(patch - appearance).max(axis=2)
+        # Contrast in 8-bit BGR must exceed noise and the variation between sightings.
+        if np.median(center) < max(18, 2 * np.median(error)):
+            return False
+        # Discard surrounding motion attached to the proposed prop.
+        mask = (delta > 20).astype(np.uint8)
+        cv2.circle(mask, (pad + u - x, pad + v - y), round(1.2 * r), 0, -1)
+        aligned.append(mask)
+    # Keep only the shape that moves with the track for the whole gap.
+    common = np.minimum.reduce(aligned)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(common)
+    label = labels[pad, pad]
+    # Allow blur around a disk of area pi*r^2, but reject a much larger arm or hand.
+    return bool(label and stats[label, cv2.CC_STAT_AREA] <= 6 * r * r and _separated(samples, r))
+
+
+def _locate(samples: list[Sample], r: int) -> list[Sample] | None:
+    """Search a radius around the predicted point using both endpoint images."""
+    templates = [im[y - r : y + r + 1, x - r : x + r + 1] for im, x, y in (samples[0], samples[-1])]
+    matched = [samples[0]]
+    for im, x, y in samples[1:-1]:
+        area = im[y - 2 * r : y + 2 * r + 1, x - 2 * r : x + 2 * r + 1]
+        locations = [
+            cv2.minMaxLoc(cv2.matchTemplate(area, template, cv2.TM_SQDIFF))[2]
+            for template in templates
+        ]
+        (u, v), (a, b) = locations
+        if hypot(u - a, v - b) >= r:
+            return None
+        matched.append((im, x - r + round((u + a) / 2), y - r + round((v + b) / 2)))
+    matched.append(samples[-1])
+    return matched
+
+
+def tracked(
+    frames: Iterable[Frame],
+    detections: list[Detection],
+    ids: list[int],
+    arcs: dict[int, Arc],
+    hand_y: float,
+    *,
+    hand_by_arc: dict[int, float] | None = None,
+) -> Iterator[Frame]:
+    """Buffer at most five frames for one to three missing samples between detections."""
+    hand_by_arc = hand_by_arc or {}
+    by_arc = defaultdict(dict)
+    occupied = defaultdict(list)
+    for d, key in zip(detections, ids, strict=True):
+        occupied[d.frame_idx].append(d)
+        if key < 0:
+            continue
+        points = by_arc[key]
+        if d.frame_idx not in points or points[d.frame_idx].confidence < d.confidence:
+            points[d.frame_idx] = d
+
+    gaps = defaultdict(list)
+    for key, points in by_arc.items():
+        ordered = sorted(points.values(), key=lambda d: d.frame_idx)
+        # A first or last observation may already be a pickup or catch.
+        for a, b in zip(ordered[1:-2], ordered[2:-1]):
+            if 1 < b.frame_idx - a.frame_idx <= 4 and 0 < b.t - a.t <= 0.18:
+                gaps[a.frame_idx].append((a, b, arcs[key]))
+
+    queue = deque()
+    source = iter(frames)
+    pending = defaultdict(list)
+    while True:
+        while len(queue) < 5:
+            item = next(source, None)
+            if item is None:
+                break
+            queue.append(item)
+        if not queue:
+            break
+        idx, t, frame = queue.popleft()
+        h, w = frame.shape[:2]
+        for a, b, arc in gaps.get(idx, []):
+            end = next((im for j, _, im in queue if j == b.frame_idx), None)
+            if end is None:
+                continue
+            sizes = (a.w * w, a.h * h, b.w * w, b.h * h)
+            if not all(isfinite(size) and size > 0 for size in sizes):
+                continue
+            r = round(max(sizes) / 2)
+            if not 2 <= r <= min(h, w) * 0.035:
+                continue
+            x, y = round(a.x * w), round(a.y * h)
+            u, v = round(b.x * w), round(b.y * h)
+            if hypot(u - x, v - y) < 2 * r:
+                continue
+            samples = [(frame, x, y)]
+            indices = []
+            for j, clock, im in queue:
+                if j >= b.frame_idx:
+                    break
+                alpha = (clock - a.t) / (b.t - a.t)
+                if not 0 < alpha < 1:
+                    continue
+                # Follow the fitted curvature while pinning both ends to observed centers.
+                px = round(x + (u - x) * alpha)
+                py = round(y + (v - y) * alpha - h * arc.ay * (clock - a.t) * (b.t - clock))
+                samples.append((im, px, py))
+                indices.append(j)
+            samples.append((end, u, v))
+            line = hand_by_arc.get(arc.id, hand_y) * h
+            if any(cy + r >= line for _, _, cy in samples):
+                continue
+            if len(indices) != b.frame_idx - a.frame_idx - 1 or not _supported(samples, r):
+                continue
+            matched = _locate(samples, r)
+            if not matched or any(cy + r >= line for _, _, cy in matched):
+                continue
+            if not _supported(matched, r):
+                continue
+            for j, (_, cx, cy) in zip(indices, matched[1:-1], strict=True):
+                # Even a rejected detector box may be another prop.
+                if any(hypot(cx - d.x * w, cy - d.y * h) <= 2 * r for d in occupied[j]):
+                    continue
+                pending[j].append((cx, cy, r))
+        marks = pending.pop(idx, [])
+        for x, y, r in marks:
+            if sum(hypot(x - u, y - v) <= r + s for u, v, s in marks) == 1:
+                paint(frame, idx, x, y, r)
+        yield idx, t, frame

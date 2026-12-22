@@ -1,4 +1,4 @@
-# Practice counter results through December 21, 2026
+# Practice counter results through December 22, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,39 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## Reviewing a ball that disappears between detections
+
+During slow playback, `analyze --dots tracked` adds orange rings for estimated
+positions between white detector dots. This experimental overlay needs
+observations on both sides of a gap of one to three frames. It compares
+the ball with both endpoint images and checks for nearby pixels moving
+with it on each frame pair. It skips uncertain gaps, including those where
+a hand seems to be carrying the ball. It leaves the saved detections and
+counter inputs unchanged.
+
+On one familiar phone recording, ten new rings matched previously reviewed
+airborne positions. One of the six missed positions selected before this
+trial gained a ring. The other nine rings were elsewhere in the take.
+Before [flight seeding](parameter-tuning.md#measured-result), two additional
+phone replays gained none. Rendering the 753-frame take with saved
+detections took 7.2 seconds with default dots and 7.3 with tracking.
+All 21 live catch reports kept their estimates, fits and issue times.
+
+After flight seeding, the same ten rings appeared at the same positions.
+Both overlay modes produced byte-identical analysis and detection files.
+Rendering took 20.0 and 23.9 seconds respectively under concurrent test
+load. Load differed between the two pairs of runs.
+
+In portrait and landscape simulations with textured backgrounds, the overlay
+filled 24 of 24 missing positions, including crossings. Starting halfway
+through these flights removed the earlier observations and filled none.
+Across 24 scripted transitions from flight to a held ball, an earlier
+whole-gap check added four false rings. Checking adjacent frames added
+zero and also skipped the airborne portion of those gaps. It filled none
+of 36 missing airborne positions on noisy compressed controls. These
+results describe review on development material. Count accuracy and
+performance on new cameras remain unverified.
 
 ## Starting after camera setup
 
