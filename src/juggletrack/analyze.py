@@ -27,7 +27,7 @@ class AnalyzeConfig(BaseModel):
     recover_regular_cascades: bool = True
     recover_stable_apexes: bool = True
 
-    g_range: tuple[float, float] = (0.1, 8.0)
+    g_range: tuple[float, float] = (0.1, 16.0)
     resid_tol: float = Field(0.02, gt=0)
     min_points: int = Field(6, ge=1)
     min_duration: float = 0.15

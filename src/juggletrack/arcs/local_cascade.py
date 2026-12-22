@@ -84,7 +84,7 @@ def recover_local_flights(
     dets: list[Detection], *, resid_tol: float = .02, min_points: int = 6,
     min_duration: float = .15, link_max_dt: float = .18,
     link_max_dist: float = .08, static_cell: float = .03,
-    static_max_span_s: float = 1.5, g_range: tuple[float, float] = (.1, 8.),
+    static_max_span_s: float = 1.5, g_range: tuple[float, float] = (.1, 16.),
     alternating_subgroups: bool = False,
 ) -> list[LocalFlightGroup]:
     """Return observed local cohorts; caller owns duplicate/event reconciliation.

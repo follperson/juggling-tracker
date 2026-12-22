@@ -165,7 +165,7 @@ def trim_hand_carry(
     tol: float,
     *,
     link_max_dt: float = 0.18,
-    g_range: tuple[float, float] = (0.1, 8.0),
+    g_range: tuple[float, float] = (0.1, 16.0),
     min_points: int = 6,
     min_duration: float = 0.15,
 ) -> list[Arc]:

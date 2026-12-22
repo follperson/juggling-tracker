@@ -23,6 +23,10 @@ _EM_TIME_MARGIN = 0.15  # arcs may claim points this far beyond their current sp
 # Real flights share one gravity: an arc whose ay is further than this share
 # from the cohort's is not a flight (see _gravity_prune).
 _GRAVITY_BAND = 0.3
+# The upper gravity limit once four flights have shown the camera is not close.
+# Gravity in frame heights per second squared is 9.81 over the height in metres
+# that the frame shows at the juggler, so this one is a view 1.23 m high.
+_USUAL_G_MAX = 8.0
 
 # A bin's detections only chain into one "occupancy run" while consecutive
 # timestamps are within this many seconds of each other (see
@@ -122,7 +126,9 @@ def extract_arcs(
     # cannot invalidate a junk-consistent cohort, and the old absolute floor
     # was the only arc-level defense. Pinned by
     # test_slow_drift_junk_cohort_known_gap.
-    g_range: tuple[float, float] = (0.1, 8.0),
+    # The upper limit admits a close camera, one that shows 0.61 m at the
+    # juggler. Four grown flights lower it to fit their own gravity.
+    g_range: tuple[float, float] = (0.1, 16.0),
     # 0.12 -> 0.18: 0.12s tolerated zero consecutive missed-detection frames
     # at 24fps stride-2 (and only ~2 at 30fps stride-1) -- fine for in-domain
     # footage, but turn-4's outdoor/domain-shifted holdout showed 3-4
@@ -173,6 +179,8 @@ def extract_arcs(
     gravities = [g for cut in cuts for g in cut.gravities]
     gravity = float(np.median(gravities)) if gravities else 0.0
     if len(gravities) >= 4:  # the quorum `_gravity_prune` needs for its median
+        measured = (1 + _GRAVITY_BAND) * 2 * gravity
+        g_range = g_range[0], min(g_range[1], max(_USUAL_G_MAX, measured))
         cuts = [
             _seed_pieces(arr, frag, resid_tol, gravity)
             if any(abs(g - gravity) > _GRAVITY_BAND * gravity for g in cut.gravities) else cut

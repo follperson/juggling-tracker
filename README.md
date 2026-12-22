@@ -43,6 +43,9 @@ a candidate disappears. A dropped ball may briefly show as pending.
 The streak, history and saved totals still use confirmed catches.
 With color recovery, the preview covers primary catches only.
 
+Place the camera so that the picture shows at least 0.8 m from bottom to top
+where you juggle. A closer view can count nothing.
+
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears
 near an edge, the preview may suggest tilting up or stepping back. When

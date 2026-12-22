@@ -224,6 +224,66 @@ that meet near their tops change no total in this table.
 - The contact-time estimator accepts fewer transitions on the long cascade. See
   [the timing change](cascade-apex-recovery.md#after-flight-seeding).
 
+## The upper gravity limit and close cameras
+
+Measured on 2026-12-22. Gravity in frame heights per second squared is 9.81 divided
+by the height in metres that the picture shows at the juggler. The upper limit of
+`g_range` therefore sets how close the camera may be. The earlier limit of 8 dropped
+every flight when the picture showed less than 1.23 m.
+
+The limit is now 16, which is a view 0.61 m high. When four flights have grown from
+their tops, `extract_arcs` lowers it to their median gravity plus `_GRAVITY_BAND`, but
+not below 8 (`_USUAL_G_MAX`). A limit that the caller sets is never raised.
+
+Simulated three-ball cascades, 30 throws, 30 fps, flights of 0.5 s:
+
+| Visible height | Gravity | Counted, limit 8 | Counted, limit 16 |
+|---:|---:|---:|---:|
+| 1.25 m | 7.8 | 30 | 30 |
+| 1.2 m | 8.2 | 0 | 30 |
+| 0.7 m | 14.0 | 0 | 30 |
+| 0.6 m | 16.4 | 0 | 0 |
+
+A higher limit does not help at 0.6 m, so another step loses those flights.
+
+**Why 16.** Limits of 12, 14, 16 and 20 were replayed on the saved close-up
+recordings. Limits of 12 and 14 miss two live catches that 16 finds, and 20 finds
+nothing more.
+
+**Why the flights lower it.** With one limit for every recording, a curve that joins two
+balls can pass in an ordinary view and take their points. On the 36 labelled clips a
+fixed limit of 20 lost three matched catches offline, two on `ss441_id_089` and one on
+`ss5_id_098`. With the measured limit, no labelled score changes. Simulated five-ball and
+seven-ball cascades did not separate the two: in 2,160 runs the measured limit counted
+more catches in 11 and fewer in 14.
+
+**Saved recordings.** Of 87 distinct recordings, 78 give identical results. Counts moved
+on these five, with events checked against the frames:
+
+| Recording | Before | After | In the frames |
+|---|---|---|---|
+| Three-ball tutorial, offline | 0 catches | 1 run, 8 catches | A steady cascade |
+| Three-ball tutorial, live | 0 catches | 1 run, 9 catches | A steady cascade |
+| Webcam `175916`, input 640, live | 0 catches | 1 run, 5 catches | All five are real |
+| Webcam `174639`, input 640, live | 8 catches | 9 catches | Real |
+| Webcam `174719`, input 640, live | 8 catches, 0 drops | 9 catches, 1 drop | The catch is real. The drop is false |
+| Webcam `175916`, input 1280, live | 3 catches | 4 catches | False. The detector marked a shirt |
+
+### Limits
+
+- A held ball that is shaken fast now counts more often. Ninety-six simulated clips of 8 s,
+  with one or three held balls, gave these false catches:
+
+  | Shakes per second | Offline, before | Offline, after | Live, before | Live, after |
+  |---:|---:|---:|---:|---:|
+  | 1 | 68 | 68 | 118 | 118 |
+  | 2 | 94 | 108 | 138 | 171 |
+  | 3 | 67 | 122 | 105 | 188 |
+  | 4 | 52 | 108 | 76 | 162 |
+
+- With fewer than four grown flights, nothing lowers the limit. That includes the first
+  seconds of a live session.
+
 ## Historical parameter rationale
 
 Per-frame duplicate-box clustering radius (see detect/cluster.py's
