@@ -127,21 +127,44 @@ actual practice and performance on unfamiliar cameras remain untested.
 
 ## Repeated catches when the same flight is fitted again
 
-If live mode counts the same landing twice, try the experimental option
-`juggletrack live practice.mp4 --catch-matching shared --catch-events --out review`.
-The default remains `time`. The new mode keeps the time check and compares
+Live mode fits the last eight seconds again about ten times a second. The
+estimated landing of one flight moves as the hand line and the start of the fit
+move, but the top of the flight barely does. By default, `--catch-matching flight`
+counts two landings as one when they agree within 0.15 s and 0.1 of the frame
+width, or when their flights have the same top. Throws follow the same rule.
+`--catch-matching time` compares landing times alone, as earlier versions did.
+
+I replayed the 36 labeled clips on the recorded clock and scored each version
+against 2,213 labeled flights.
+
+| Live result | `time` | `shared` | `flight` |
+| --- | ---: | ---: | ---: |
+| Catches matched to a labeled flight | 1,860 | 1,857 | 1,865 |
+| Catches counted twice | 87 | 15 | 5 |
+| Catches with no labeled flight | 55 | 48 | 52 |
+| Throws reported | 3,022 | 3,022 | 2,306 |
+
+`time` missed a landing when the other hand caught a ball within 0.15 s. Three of
+its extra matches on ss90501_id_145 and ss534_id_125 were a second report of a
+landing that `flight` also reports. Halving or doubling any one limit of the
+flight comparison changed the matches by at most one. Two flights can still
+merge when their tops nearly coincide. In 50 simulated recordings of two balls
+thrown from one hand 0.05 to 0.4 s apart, `flight` found 1,241 of the 1,244
+landings that `time` found.
+
+The experimental option `--catch-matching shared` keeps the time check and compares
 the actual observations used in successive fits. A strict majority of each
 fit must agree on time and position. Shared points must cover both sides
 of both apexes and meet the configured minimum duration and point count.
 Only earlier confirmation cycles can suppress a catch. The observations
 stay in memory and are omitted from saved reports.
 
-On five familiar detector replays from four recordings, the default issued
+On five familiar detector replays from four recordings, time matching issued
 544 confirmations and shared matching issued 477. Two replays used the
 same long cascade. All 477 retained reports kept their original fits,
 event times and issue times. Run and drop totals were unchanged.
 
-| Recording | Default | Shared |
+| Recording | Time | Shared |
 | --- | ---: | ---: |
 | ss3_id_016 | 208 | 176 |
 | Same recording with alternate detections | 202 | 176 |
@@ -1911,7 +1934,7 @@ confirmed catches, so this does not establish cross-session transfer.
 See [enrollment and source-binding requirements](flight-color-enrollment.md).
 
 Persistent live catch matching remains experimental with
-`--catch-matching persistent`; time-based matching remains the default. A
+`--catch-matching persistent`; the default was time-based matching. A
 22-recording diagnostic reduced duplicate confirmations from 76 to two while
 net matched references fell from 1,223 to 1,222. It also retained false catches on occluded
 losses. Provisional drop traces can describe successful catches, and a fitted

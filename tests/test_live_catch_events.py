@@ -35,7 +35,7 @@ def test_cli_records_exact_fit_and_confirmation_frame(tmp_path, matching):
         state.pop('last_analysis_ms')
         outputs.append(state)
     plain, observed = outputs
-    assert plain.get('catch_matching', 'time') == ('shared' if matching else 'time')
+    assert plain['catch_matching'] == ('shared' if matching else 'flight')
     report = observed.pop('catch_events')
     assert observed == plain
     assert report['source_sha256'] == sha256_file(video)

@@ -549,8 +549,8 @@ on two analysis frames may survive until the normal confirmation delay,
 provided its fitted flight, arrival time and landing side agree with the next
 beat. If later observations extend the same flight below the hand, the
 engine can discard that pending catch. A pause or change of rhythm interrupts
-recovery. The original
-time-based matching remains the default.
+recovery. The default is
+[flight matching](practice-results.md#repeated-catches-when-the-same-flight-is-fitted-again).
 
 ## Compare frame rates on the same recording
 
