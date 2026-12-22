@@ -240,6 +240,8 @@ def analyze(
         help="Recover a continuous alternating cascade across fragmented runs"),
     recover_stable_apexes: bool = typer.Option(True,
         help="Recover additional witnessed flights in a stable cohort"),
+    recover_noisy_flights: bool = typer.Option(False, "--recover-noisy-flights",
+        help="Experimental second pass for missed catches in a steady run with jittery detections."),
     detections: Path | None = typer.Option(
         None, exists=True, dir_okay=False,
         help="Replay saved detections.jsonl instead of running the detector",
@@ -286,7 +288,8 @@ def analyze(
         config = AnalyzeConfig(link_max_dist=link_max_dist,
                                estimate_contact_times=estimate_contact_times,
                                recover_regular_cascades=recover_regular_cascades,
-                               recover_stable_apexes=recover_stable_apexes)
+                               recover_stable_apexes=recover_stable_apexes,
+                               recover_noisy_flights=recover_noisy_flights)
     except ValidationError as exc:
         raise typer.BadParameter(exc.errors()[0]["msg"], param_hint="--link-max-dist") from exc
     out_dir = _check_out_dir(out or Path("outputs") / video.stem)
@@ -358,6 +361,12 @@ def analyze(
         raise
     if from_s:
         typer.echo(f"Analyzing from {from_s:g}s on the original video clock.")
+    if added := session.meta.get("noisy_flights_recovered"):
+        typer.echo(
+            f"Experimental recovery added {added} {'catch' if added == 1 else 'catches'}. "
+            "Check the overlay for slips or duplicate balls.",
+            err=True,
+        )
     if stride > 1 and not warned and not any(run.catches for run in session.runs):
         typer.echo(
             f"warning: --stride {stride} produced no catches. "

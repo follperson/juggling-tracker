@@ -806,7 +806,8 @@ def test_stationary_then_two_apex_merge_keeps_original_flight_through_extraction
     dets = [Detection(frame_idx=i, t=t, x=x, y=y, confidence=w)
             for i, (t, x, y, w) in enumerate(rows)]
 
-    def seeds(arr, *args):
+    def seeds(arr, *args, smooth_velocity=False):
+        assert not smooth_velocity
         row_indices = {tuple(row): i for i, row in enumerate(arr)}
         return [[row_indices[tuple(row)] for row in source] for source in sources]
 
