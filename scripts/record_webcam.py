@@ -9,7 +9,7 @@ import shutil
 import signal
 import subprocess
 import time
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
@@ -29,9 +29,19 @@ REPEAT_PRESS_WINDOW = 1
 
 
 def _signal_child(process: subprocess.Popen, signum: int) -> None:
-    if process.poll() is None:
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signum)
+    if process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signum)
+    except ProcessLookupError:
+        pass
+    except PermissionError as refused:
+        # macOS answers EPERM once every process in the group is exiting or unreaped,
+        # which can be before poll() sees the exit. A child that stays up is a real refusal.
+        try:
+            process.wait(timeout=CAMERA_STOP_GRACE)
+        except subprocess.TimeoutExpired:
+            raise refused from None
 
 
 class _ReaderError(subprocess.CalledProcessError):
