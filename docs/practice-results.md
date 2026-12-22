@@ -1730,7 +1730,7 @@ gained an extra catch.
 | What changed | Measured result | What the evidence covers |
 | --- | --- | --- |
 | Catch reconstruction | Across 22 recordings, matches rose from 1,016 to 1,160 of 1,485 complete flights. Duplicate or unmatched reports stayed at ten. | Track-derived references from the development corpus. The 177/177 cascade is one of these recordings. |
-| Contact timestamps | On three reviewed cascade catches, errors fell from 249, 315 and 260 ms to 44, 177 and 0 ms. | These are distances to the first-contact interval. The gain on the ordinary-speed development panel was smaller than one frame. |
+| Contact timestamps | On three reviewed cascade catches, errors fell from 249, 315 and 260 ms to 44, 177 and 0 ms. Since flight seeding they are [90, 209 and 441 ms](cascade-apex-recovery.md#after-flight-seeding). | These are distances to the first-contact interval. The gain on the ordinary-speed development panel was smaller than one frame. |
 | Half-rate catch review | Source review retained the genuine catch displaced on each replay. The gallery now shows 137 original frames omitted from the even sample and 123 from the odd sample. | Both samples use the same performance. Other phones gained zero catches, and the December and July recordings retained known false catches. |
 | Dark-prop localization | On one indoor flight, the v3 detector missed all eight marked positions at both sizes. A new offline motion method returned a candidate near the ball on all eight frames. On a second phone clip it covered 21/23 airborne marks. | This provides positions to inspect. The method also selected hair, clothing and moving held props. Neither detector size reported the marked reception on either clip. |
 | Fragment merging | The 640-pixel extractor now follows the missed outdoor ball on 11/11 marked frames. Live replay counts it automatically (8 → 9); full-video analysis credits it after source review (4 → 5). A different phone gained four automatic catches, all four visibly retained. | The original-speed indoor window remains 5/5 at both sizes and the complete cascade remains 177/177, with zero extras in those scored intervals. [Fragment merge evaluation](#recovering-a-flight-lost-in-a-fragment-merge) |
@@ -1771,6 +1771,7 @@ Before that change, detector choice mattered on the long cascade. The
 Motion-based timing brought three reviewed cascade events closer to first
 contact. Their distances from the contact intervals fell from 249, 315 and
 260 ms to 44, 177 and 0 ms, respectively, while the count stayed at 177/177.
+Since flight seeding they are [90, 209 and 441 ms](cascade-apex-recovery.md#after-flight-seeding).
 On the ordinary-speed development panel the timing gain was smaller than one
 video frame. These measurements concern the timestamp assigned to a catch.
 The counter can issue the confirmation later. [First-contact timing](cascade-apex-recovery.md#first-contact-timing)

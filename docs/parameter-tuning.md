@@ -90,6 +90,15 @@ On 14 labelled clips outside that set, with 728 flights, offline matches rose
 from 476 to 537 with five new unmatched catches and one duplicate. Live matches
 rose from 410 to 541 and live drops fell from 71 to 15.
 
+Eight of the 18 unmatched offline catches are on two clips where none were unmatched
+before:
+
+- `ss5_id_084`, outside the 22, matches no flight on either side and now counts four
+  catches. The estimated hand line is at a height of 0.32, while the labelled hands
+  are between 0.66 and 0.78, so these catches are timed while the ball is still high.
+- `ss531_id_989` has four of the 13 on the 22 clips. Two of them come from poor fits
+  (6.3 to 8.9 s and 39.9 to 42.8 s, rmse about 0.01).
+
 Live replay lost one match on each of two clips:
 
 - `ss8040_id_070`: the earlier match was the second of two reports of one
@@ -106,22 +115,58 @@ recording and at 10.4 s on three streams of another are new. Drops on a three-ba
 tutorial fell from 15 to seven, but two of the seven, at 296.9 and 297.2 s, are
 new, and an earlier frame check found no drop there.
 
+**Contribution of two rules.** Each was switched off alone on all 36 labelled clips:
+
+| Rule switched off | 22 clips, offline | 22 clips, live | 14 clips, offline | 14 clips, live |
+|---|---|---|---|---|
+| None | 1,273 matched, 1 duplicate | 1,319, 45 | 537, 1 | 541, 42 |
+| `trim_hand_carry` | 1,273, 1 | 1,317, 41 | 537, 1 | 527, 30 |
+| `_restore_enclosed_flights` | 1,270, 1 | 1,318, 43 | 537, 1 | 541, 42 |
+
+Unmatched catches and drops did not change. `_follow_falls` and the split of two balls
+that meet near their tops change no total in this table. Their effect shows on
+simulated clips, below.
+
 ### Limits
 
 - A held ball moved up and down is counted as caught at most of its tops, because
   each top of a smooth motion is close to a parabola. On 20 s of a simulated held ball
-  at 30 fps, with noise of 0.005, the counter now reports catches where it
-  reported none:
+  at 30 fps, with noise of 0.005, offline analysis now reports catches where it
+  reported none. Live replay already counted most of these motions:
 
-  | Motion | Before | After |
-  |---|---:|---:|
-  | 5% of the frame, 1 Hz | 0 | 19 |
-  | 5% of the frame, 2 Hz | 0 | 33 |
-  | 3% of the frame, 0.5 Hz | 0 | 8 |
-  | 10% of the frame, 0.5 Hz | 0 | 10 |
+  | Motion | Offline, before | Offline, after | Live, before | Live, after |
+  |---|---:|---:|---:|---:|
+  | 5% of the frame, 1 Hz | 0 | 19 | 18 | 19 |
+  | 5% of the frame, 2 Hz | 0 | 33 | 32 | 35 |
+  | 3% of the frame, 0.5 Hz | 0 | 8 | 0 | 10 |
+  | 10% of the frame, 0.5 Hz | 0 | 10 | 8 | 15 |
 
   `test_a_held_ball_moved_up_and_down_counts_no_catch` states the wanted behaviour
   as a strict expected failure.
+- A missed ball can still be counted as caught in strong slow motion. Each simulated clip
+  below has three balls and one miss. At a fifth of normal speed most misses are
+  also not reported as drops, because the fall curves less than `extract_arcs` accepts
+  (a fitted `ay` of 0.04 against at least 0.05):
+
+  | Speed and mode | Misses | Counted as a catch, before | After | Reported as a drop, before | After |
+  |---|---:|---:|---:|---:|---:|
+  | Normal, offline | 1,440 | 12 | 0 | 1,350 | 1,422 |
+  | 1/2 and 1/3, offline | 160 | 2 | 0 | 104 | 149 |
+  | 1/5, offline | 80 | 1 | 2 | 20 | 20 |
+  | 1/2 and 1/3, live | 160 | 6 | 0 | 127 | 156 |
+
+- Simulated seven-ball patterns still lose catches. Offline matches at noise of 0.002 to
+  0.006 and 5% dropout:
+
+  | Balls | Catches | Before | After |
+  |---|---:|---:|---:|
+  | 3 | 2,400 | 2,234 | 2,338 |
+  | 5 | 3,600 | 3,058 | 3,065 |
+  | 7 | 1,200 | 1,111 | 1,050 |
+
+  No labelled five- or seven-ball clip matches fewer flights than before at its
+  recorded speed. With every second or third frame kept, to stand for faster juggling,
+  `ss5_id_098` matches 92 of 128 flights instead of 95, and 54 of 192 instead of 62.
 - On `ss531_id_005` live replay reports a drop at 6.2 s that it did not report
   before. No ball is dropped there in the labels.
 - A point after a catch that belongs to a ball with no grown flight is still left out

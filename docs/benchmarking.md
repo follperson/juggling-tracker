@@ -344,7 +344,8 @@ unmatched catches. Without that change the counter matched 1,160, with two
 duplicates and eight unmatched. The six trusted clips matched 498 of 501 with one
 unmatched catch, up from 487 of 501 with one. On `ss3_id_016` the extractor
 explains all 177 flights. No clip matched fewer flights than before. The
-unmatched catches are all on flagged clips except one on `ss3_id_987`. See
+unmatched catches are all on flagged clips except one on `ss3_id_987`. Four of them
+are on `ss531_id_989`, which had none before. See
 [the tuning record](parameter-tuning.md#flight-seeding-the-witness-margin-and-drop-timing).
 
 Limits:

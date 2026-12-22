@@ -69,6 +69,11 @@ contacts, the reported times moved from 44, 177 and 0 ms to 90, 209 and 441 ms l
 The third falls back to its hand-line crossing. Across all 22 clips, 990 of 1,305
 catches take their time from ball motion, against 923 of 1,185 before.
 
+Contact timing also loosened slightly on other clips. Over 1,456 labelled flights that
+both versions count on the other labelled clips, the median absolute error of the reported
+time went from 105 to 114 ms, and the spread between the 10th and 90th percentiles from
+428 to 480 ms.
+
 Scored at the reported times (`--clock reported`), the long cascade keeps all 177
 matches. The 22 clips together match 1,275, with one duplicate and 11 unmatched,
 against 1,161, one and eight before.
