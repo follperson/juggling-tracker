@@ -126,10 +126,18 @@ def fake_capture(tmp_path):
         f"os.execv({ffmpeg!r}, [{ffmpeg!r}, *args])\n"
     )
     wrapper.chmod(0o755)
-    env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+    # Not a copy of os.environ: a failing test prints this dict, secrets and all.
+    env = dict(PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
                CAPTURE_CALL=str(tmp_path / "capture-call.json"),
                PYTHONPATH=str(ROOT / "src"))
     return env, ffprobe
+
+
+def test_fake_capture_does_not_pass_on_the_shell_environment(monkeypatch, request):
+    monkeypatch.setenv("UNRELATED_SHELL_VARIABLE", "marker")
+    # Keep the dict out of the assert and the locals, so a failure cannot print it.
+    passed_on = "UNRELATED_SHELL_VARIABLE" in request.getfixturevalue("fake_capture")[0]
+    assert not passed_on
 
 
 def test_synthetic_capture_preserves_video_clock_and_packages_for_review(tmp_path, fake_capture):
