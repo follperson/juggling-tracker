@@ -30,6 +30,7 @@ from juggletrack.video.reader import VideoReader
 
 
 if TYPE_CHECKING:
+    from juggletrack.practice.motion import MotionCue
     from juggletrack.practice.patterns import RunPattern
 
 
@@ -126,6 +127,7 @@ def render_overlay(
     tail_s: float = 0.4,
     dots: str = "verified",
     patterns: list[RunPattern] | None = None,
+    motion: dict[int, list[MotionCue]] | None = None,
 ) -> None:
     """Render the debug overlay.
 
@@ -203,10 +205,13 @@ def render_overlay(
             if active is not None and by_run:
                 pattern = by_run.get(active + 1)
                 # An earlier run's padded catch HUD may overlap the next window.
-                if window_starts and (pattern is None or not pattern.start_t <= t <= pattern.end_t):
+                if (window_starts or motion) and (pattern is None or not pattern.start_t <= t <= pattern.end_t):
                     pattern = next((p for p in by_run.values() if p.start_t <= t <= p.end_t), None)
                 if pattern is not None:
                     label = _pattern_label(pattern, t, window_starts.get(pattern.run_number, []))
+                    if motion:
+                        label = next((cue.label for cue in motion.get(pattern.run_number, [])
+                                      if cue.start_t <= t <= cue.end_t), label)
                     if label is not None:
                         draw_hud(frame, label, y=48)
 

@@ -480,6 +480,27 @@ injected errors. The experiment measured whether a reviewer could see what
 the tracker reported on the marked frames.
 [Compare reviewed frames with fixed-window verdicts](pattern-recognition.md#compare-reviewed-frames-with-fixed-window-verdicts)
 
+### High and low motion on replay
+
+On the same full recording with 12-second windows, the experimental
+[`--pattern-motion` option](pattern-recognition.md#find-a-high-throw-and-a-low-return-on-replay)
+showed **High right, low left** on all 26 mixed-height frames. Source review
+confirmed the directions. The 19 earlier marks still showed cascade-like.
+A separate phone replay stayed silent at all 39 reviewed pause frames.
+
+Those 26 frames cover one familiar passage. The first highlight began at
+18.17 s and used a high throw with a fitted landing at 22.87 s, after the
+last marked frame at 22.50 s. Starting analysis at that passage's first
+mark missed all 26 frames. The family verdict stayed undetermined. The cue
+cannot establish a release, count an extra catch or identify a siteswap.
+
+In three simulated changes, the first sustained highlight began 1.47,
+2.63 and 1.47 seconds after the switch. The faster mirrored case showed
+two short highlights with a gap. No highlight crossed a pickup or appeared
+during an isolated correction or idle hand motion. These times describe
+where to seek in a finished replay. Live response time and performance
+on new jugglers remain unmeasured.
+
 ## Keeping edge marks visible after zooming
 
 A click near the right or bottom edge of a magnified image could disappear
