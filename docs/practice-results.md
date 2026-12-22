@@ -16,6 +16,32 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Starting after camera setup
+
+A ball held still while positioning the camera can cause the background
+filter to remove later flights through the same spot. With `analyze --from-s 4`,
+the juggler chooses when practice starts. The tracker ignores observations
+before four seconds and keeps the original video clock. Choose a pause so a
+flight in progress does not straddle that boundary.
+
+In the [setup replay test](../tests/test_analysis_start.py), a simulated
+ball stayed at the apex for three seconds before a 60-throw cascade.
+Sampling every third frame at 30 fps gave zero catches with setup included.
+Starting at four seconds recovered all 60 with the clean replay's fitted
+flights and timestamps. At stride four even the clean replay counted only
+seven. Skipping setup cannot replace missing samples.
+
+Across 56 short simulated restarts with five camera and motion settings,
+a start in the pause gave 350 of 350 scheduled catches versus 199 with
+setup included. Extra reports fell from 15 to zero. The comparison matched
+reports one-to-one within 140 ms and included cropped endings, drops and
+a missing final throw. No previous match was lost. Individual times shifted
+by up to 51 ms. Fifteen previously matched catches moved farther from
+their scheduled time by up to 8 ms. All 56 selected results matched the
+corresponding simulations without setup. These trials test a user-selected
+start. [Automatic background filtering](https://github.com/follperson/juggling-tracker/issues/50)
+still needs a way to distinguish real crossings from intermittent clutter.
+
 ## Earlier feedback while catches are pending
 
 Use `juggletrack live 0 --preview-catches` to see pending catches on a

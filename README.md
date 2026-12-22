@@ -216,6 +216,23 @@ Analyze a recorded video (writes `analysis.json` + debug overlay):
 uv run juggletrack analyze path/to/video.mp4 --model models/juggletrack-v3/best.pt
 ```
 
+If you held a ball still while setting up the camera, the tracker can
+mistake later flights through that spot for background. Choose a time in
+the pause before your first throw. For example, to ignore the first four
+seconds of a saved replay, run
+
+```bash
+uv run juggletrack analyze practice.mp4 --from-s 4 --detections detections.jsonl --out after-setup
+```
+
+Omit `--detections` to run the detector. The selected time is inclusive.
+Only observations at or after that time enter the analysis. Choose a pause
+because a flight already in progress can still count and its inferred throw
+can precede the selected time. Use a separate output directory on replay.
+The overlay keeps the original clock and leaves setup unmarked.
+`--save-intermediates` keeps detections from the entire recording so you can
+try another start without detecting again. Supply `--from-s` again on replay.
+
 Keep `--stride 1` for counting. Skipping frames can turn a real run into zero
 catches. At 30 fps, sampling every fifth frame can let stationary clutter
 through, and every sixth frame puts samples 0.20 seconds apart, beyond the
