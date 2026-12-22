@@ -142,6 +142,7 @@ def extract_arcs(
     static_cell: float = 0.03,
     static_max_span_s: float = 1.5,
     recovery_mode: MergeRecoveryMode = "whole-recording",
+    smooth_velocity: bool = False,
 ) -> list[Arc]:
     """Fit flights, optionally recovering constituents of gravity-rejected merges.
 
@@ -166,7 +167,7 @@ def extract_arcs(
     order = np.lexsort((arr[:, 3], arr[:, 2], arr[:, 1], arr[:, 0]))
     arr = arr[order]
 
-    fragments = _link_fragments(arr, link_max_dt, link_max_dist)
+    fragments = _link_fragments(arr, link_max_dt, link_max_dist, smooth_velocity=smooth_velocity)
     cuts = [_seed_pieces(arr, frag, resid_tol) for frag in fragments]
     # One fragment's flights are too few and too noisy to say what gravity
     # is, so the fall test reads the median over every grown flight.
@@ -277,7 +278,9 @@ def extract_arcs(
     return [a.model_copy(update={"id": i}) for i, a in enumerate(arcs)]
 
 
-def _link_fragments(arr: np.ndarray, max_dt: float, max_dist: float) -> list[list[int]]:
+def _link_fragments(
+    arr: np.ndarray, max_dt: float, max_dist: float, *, smooth_velocity: bool = False,
+) -> list[list[int]]:
     """Greedy constant-velocity linker: detection cloud -> candidate fragments."""
     open_frags: list[dict] = []
     done: list[list[int]] = []
@@ -301,8 +304,16 @@ def _link_fragments(arr: np.ndarray, max_dt: float, max_dist: float) -> list[lis
         if best is None:
             open_frags.append({"idxs": [i], "t": t, "x": x, "y": y, "vx": 0.0, "vy": 0.0})
         else:
-            dt = t - best["t"]
-            best["vx"], best["vy"] = (x - best["x"]) / dt, (y - best["y"]) / dt
+            # A jittery last step can swap balls at a crossing. The optional
+            # second pass estimates velocity over up to four sample intervals.
+            # Predict from the latest center and fit the original points.
+            t0, x0, y0 = best["t"], best["x"], best["y"]
+            if smooth_velocity:
+                indices = best["idxs"]
+                start = indices[max(0, len(indices) - 4)]
+                t0, x0, y0 = arr[start, :3]
+            dt = t - t0
+            best["vx"], best["vy"] = (x - x0) / dt, (y - y0) / dt
             best["t"], best["x"], best["y"] = t, x, y
             best["idxs"].append(i)
     done.extend(fr["idxs"] for fr in open_frags)

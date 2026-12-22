@@ -271,6 +271,23 @@ Use `--no-recover-color-runs` to skip the additional video passes. For a
 saved detection stream or a strided detector run, use `--recover-color-runs`
 to request this source-pixel pass. [Indoor phone results](docs/practice-results.md)
 
+### Check an undercount in a steady run
+
+If the dots jitter or swap balls at crossings, try a second analysis in a new
+directory. Keep the original result so you can compare the overlays.
+
+```bash
+uv run juggletrack analyze practice.mp4 --recover-noisy-flights --out review-steady
+```
+
+This experimental option looks for extra flights inside one steady run with
+at least 12 counted catches and no reported drop. It uses a longer stretch of
+motion to follow each ball through a crossing and checks for a hold or rethrow
+near the receiving hand. The terminal says how many catches it added. Check
+them against the video, especially after a slip. Another ball near the hand
+can be misleading. The extra pass takes time and runs only during offline
+analysis. [Results and limits](docs/practice-results.md#missed-catches-in-a-steady-run)
+
 ### Review a missed brightly colored ball
 
 When the detector misses a close-up prop, try registering its color and size.

@@ -6,14 +6,23 @@ No reference labels or recording identities enter either stage.
 """
 from __future__ import annotations
 
+from collections import defaultdict
+from itertools import pairwise
+from math import hypot
+from typing import TYPE_CHECKING
+
 import numpy as np
 
 from juggletrack.arcs.extract import (
-    _Moments, _exact_margin, _link_fragments, filter_static_detections,
+    _Moments, _exact_margin, _link_fragments, _same_flight, assign_detections, filter_static_detections,
 )
 from juggletrack.arcs.fit import fit_arc, points_array
+from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
-from juggletrack.types import Arc, Detection
+from juggletrack.types import Arc, Detection, Run
+
+if TYPE_CHECKING:
+    from juggletrack.analyze import AnalyzeConfig
 
 
 def _apexes(ys: np.ndarray, swing: float) -> list[int]:
@@ -149,7 +158,8 @@ def accept_stable_flights(
         launch, landing = crossings
         # Both ends need observed support within 150 ms, the smallest
         # extrapolation the counter allows; this stage never widens it.
-        if launch < trial.t_start - .15 or landing > trial.t_end + .15:
+        if (launch < trial.t_start - CATCH_EXTRAPOLATION_MARGIN
+                or landing > trial.t_end + CATCH_EXTRAPOLATION_MARGIN):
             continue
         if abs((landing - launch) - typical_duration) > .2 * typical_duration:
             continue
@@ -171,4 +181,82 @@ def accept_stable_flights(
             continue
         accepted.append(trial)
         next_id += 1
+    return accepted
+
+
+def _seen_at_hand(
+    trial: Arc, hand: float, landing: float, period: float, dets: list[Detection],
+    owners: list[int], by_id: dict[int, Arc], cfg: AnalyzeConfig,
+) -> bool:
+    """Look for a hold or rethrow. A visible continuation below the hand vetoes it."""
+    x = trial.x_at(landing)
+    falling = set()
+    near: dict[int, list[Detection]] = defaultdict(list)
+    for d, owner in zip(dets, owners):
+        if not landing < d.t < landing + period:
+            continue
+        if (d.y > hand + 2 * cfg.resid_tol
+                and abs(d.y - trial.y_at(d.t)) < cfg.resid_tol
+                and abs(d.x - trial.x_at(d.t)) < cfg.resid_tol):
+            falling.add(d.t)
+        if d.t <= trial.t_end or hypot(d.x - x, d.y - hand) > cfg.link_max_dist:
+            continue
+        if owner != -1:
+            other = by_id[owner]
+            if other.t_start < landing or d.t >= other.apex_t():
+                continue
+        if trial.y_at(d.t) - d.y > 2 * cfg.resid_tol:
+            near[owner].append(d)
+    if any(b - a <= cfg.link_max_dt for a, b in pairwise(sorted(falling))):
+        return False
+    return any(
+        0 < b.t - a.t <= cfg.link_max_dt and hypot(a.x - b.x, a.y - b.y) <= cfg.link_max_dist
+        for points in near.values() for a in points for b in points
+    )
+
+
+def recover_relinked_flights(
+    arcs: list[Arc], proposals: list[Arc], dets: list[Detection], hand: float,
+    run: Run, cfg: AnalyzeConfig, cohort: tuple[float, float, float, float],
+) -> list[Arc]:
+    """Keep relinked flights supported by unused points and a break in the fall."""
+    if not run.period_s or not proposals:
+        return arcs
+    dets = filter_static_detections(
+        [d for d in dets if d.confidence > 0], cell=cfg.static_cell, max_span_s=cfg.static_max_span_s,
+    )
+    owners = assign_detections(dets, arcs, resid_tol=cfg.resid_tol)
+    by_id = {a.id: a for a in arcs}
+    free = {i: d for i, d in enumerate(dets) if owners[i] == -1}
+    accepted = arcs
+    # Check each proposal before it can suppress another candidate for that flight.
+    for trial in sorted(proposals, key=lambda a: (-a.n_points, a.t_start, a.apex_y())):
+        augmented = accept_stable_flights(
+            accepted, [trial], hand, resid_tol=cfg.resid_tol, min_points=cfg.min_points,
+            min_duration=cfg.min_duration, cohort=cohort,
+        )
+        if len(augmented) == len(accepted):
+            continue
+        # Veto duplicates in one direction only. Standard deduplication can
+        # otherwise prefer a longer new fit over an already counted one.
+        if any(_same_flight(trial, a, cfg.arc_dedup_overlap_frac, cfg.arc_dedup_traj_tol, 5)
+               for a in accepted):
+            continue
+        roots = hand_line_crossings(trial, hand)
+        if roots is None or roots[0] < run.start_t or roots[1] > run.end_t:
+            continue
+        support = [i for i, d in free.items() if trial.t_start <= d.t <= trial.t_end
+                   and max(abs(d.x - trial.x_at(d.t)), abs(d.y - trial.y_at(d.t))) < 2 * cfg.resid_tol]
+        times = sorted({free[i].t for i in support})
+        if (len(times) < max(2, cfg.min_points) or not times[0] < trial.apex_t() < times[-1]
+                or times[0] - roots[0] > CATCH_EXTRAPOLATION_MARGIN
+                or roots[1] - times[-1] > CATCH_EXTRAPOLATION_MARGIN
+                or any(b - a > cfg.link_max_dt for a, b in pairwise(times))):
+            continue
+
+        if not _seen_at_hand(trial, hand, roots[1], run.period_s, dets, owners, by_id, cfg):
+            continue
+        accepted = augmented
+        for i in support:
+            del free[i]
     return accepted

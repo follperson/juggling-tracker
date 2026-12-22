@@ -16,6 +16,35 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Missed catches in a steady run
+
+On one familiar 30 fps recording replayed with every second frame, the
+experimental `analyze --recover-noisy-flights` option raised the number of
+matched complete flights from **23 to 26 of 27**. The same partial flight was
+excluded in both runs. The option kept every existing fit and catch time.
+It added three distinct landings with no duplicate or unmatched reports.
+A reviewer checking the original frames without predictions saw all three
+receptions. The count improved, but the reported times were about 0.18 to
+0.27 seconds after first visible contact.
+
+Only this replay improved across 22 familiar recordings sampled at the
+original rate, every second frame and every fourth frame, starting at frame
+zero. Starting on the other half of the frames recovered two high throws
+on a second recording. A reviewer saw both receptions. That recording's
+reference count varies with the scoring settings, so those two catches
+are separate from the 26 of 27 above. All full-rate results stayed the
+same. These recordings come from one development source. The result does not establish accuracy on new
+performers or devices. Keep the original frames when available.
+
+In 24 fresh simulated cascades of 60 throws each, the option matched 1,386
+of 1,440 receptions, up from 1,337. It kept the one existing duplicate.
+That run reported 61 catches for 60 throws. No new false or displaced
+reports appeared in the comparison or in 144 additional checks covering
+held balls, clutter, sparse observations and drops. Earlier versions counted
+three hidden drops as catches. The added checks for hand motion and a
+continuing fall prevented those errors. A hidden miss can still look like
+a successful catch. Default and live counting remain unchanged.
+
 ## Reviewing a ball that disappears between detections
 
 During slow playback, `analyze --dots tracked` adds orange rings for estimated
