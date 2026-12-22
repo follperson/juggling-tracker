@@ -129,8 +129,8 @@ def _slow_run(last_seen: float) -> list[Arc]:
                    "(docs/parameter-tuning.md)")
 def test_a_held_ball_moved_up_and_down_counts_no_catch():
     """A ball held in one hand and lifted and lowered by 5% of the frame
-    once a second, for 20 s, is never thrown, so no catch may count. Before
-    apex seeding this counted 0. Seeding counts 19."""
+    once a second, for 20 s, is never thrown, so no catch may count. The
+    count is 19, one for nearly every top."""
     rng = np.random.default_rng(0)
     dets = [
         Detection(

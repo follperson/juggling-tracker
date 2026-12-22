@@ -5,11 +5,13 @@ from juggletrack.analyze import analyze_detections
 from juggletrack.arcs import extract
 from juggletrack.arcs.extract import (
     _EM_TIME_MARGIN,
+    _GRAVITY_BAND,
     _apexes,
     _em_assign_refit,
     _follow_falls,
     _gravity_prune,
     _grow_flight,
+    _keeps_falling,
     _link_fragments,
     _merge_pass,
     _merge_preserves_arc,
@@ -273,8 +275,8 @@ def test_a_flight_whose_top_noise_hides_still_yields_an_arc():
     that happens to the fourth flight (measured). The track still tops out
     between the third and fifth flights, so the ball there is in the air,
     not in a hand, and that flight must come out as an arc like the others.
-    Deleting such a stretch as a ball in a hand cut the catches matched on
-    simulated real-time 3-ball footage at this noise from 464 to 390 of 480.
+    On simulated real-time 3-ball footage at this noise, 464 of 480 catches
+    match. With such a stretch deleted as a ball in a hand, 390 do.
     The carries between the other flights are still a ball in a hand, so no
     arc bends into them and each keeps the flights' gravity."""
     dets, flights = _carried_ball()
@@ -311,8 +313,8 @@ def test_a_short_noisy_sink_in_slow_motion_stays_in_the_hand():
     can fit the flights' gravity by chance (measured with this seed: ay
     within the band). It is still a ball in a hand: the last flight's arc
     must end at its catch and keep its gravity, not bend on into the sink.
-    Without the stretch-length check, turn3/analyze-ftv1/ss441_id_013 lost
-    a catch this way."""
+    Without the stretch-length check, one saved recording loses a catch
+    this way."""
     dets, flights = _carried_ball(n_flights=5, flight_s=3.0, carry_s=0.3, ay=0.08, sink=True)
     rng = np.random.default_rng(48)
     dets = [
@@ -1677,6 +1679,72 @@ def test_merge_matches_reference_on_two_timestamp_unions():
         assert _merge_pass(arr, arcs, 0.02) == expected
         merged += len(expected) < len(arcs)
     assert merged > 0
+
+
+def _ref_grow_flight(rows, apex, free, swing, resid_tol):
+    """`_grow_flight` with a fit_arc call wherever it solves its running sums."""
+    ceiling, last = rows[apex][2] + swing, len(rows) - 1
+    lo = hi = apex
+    while lo > free and rows[lo - 1][2] <= ceiling:
+        lo -= 1
+    while hi < last and rows[hi + 1][2] <= ceiling:
+        hi += 1
+    if hi - lo < 3:
+        return None
+    arc, grew = fit_arc(np.array(rows[lo : hi + 1])), True
+    while grew:
+        grew = False
+        for nxt in (hi + 1, lo - 1):
+            if not free <= nxt <= last:
+                continue
+            row = np.array(rows[nxt : nxt + 1])
+            if y_residuals(arc, row)[0] > resid_tol or x_residuals(arc, row)[0] > 2 * resid_tol:
+                continue
+            lo, hi, grew = min(lo, nxt), max(hi, nxt), True
+            arc = fit_arc(np.array(rows[lo : hi + 1]))
+    if arc.ay <= 0:
+        return None
+    top = arc.t_start - arc.by / (2 * arc.ay)
+    reach = min(top - rows[lo][0], rows[hi][0] - top)
+    if reach <= 0 or arc.ay * reach**2 < swing:
+        return None
+    if x_residuals(arc, np.array(rows[lo : hi + 1])).max() > 2 * resid_tol:
+        return None
+    return lo, hi, arc.ay
+
+
+@pytest.mark.parametrize("resid_tol", [0.005, 0.02, 0.08])
+def test_grown_flights_match_reference(resid_tol):
+    grown = 0
+    for cloud in sorted(_CLOUDS):
+        arr = _sorted_points(_CLOUDS[cloud]())
+        for frag in _link_fragments(arr, 0.18, 0.08):
+            rows = arr[frag].tolist()
+            for apex in _apexes([row[2] for row in rows], 2 * resid_tol):
+                got = _grow_flight(rows, apex, 0, 2 * resid_tol, resid_tol)
+                expected = _ref_grow_flight(rows, apex, 0, 2 * resid_tol, resid_tol)
+                assert got == (expected and pytest.approx(expected, rel=1e-9)), (cloud, apex)
+                grown += expected is not None
+    assert grown > 20
+
+
+def test_a_continuing_fall_matches_reference_at_its_limits():
+    """A stretch keeps falling when its gravity, y error and x error are all
+    within their limits. Put each limit just above and just below the value
+    that fit_arc gives."""
+    checked = 0
+    for arr in _FRAGMENTS[:20]:
+        arc = fit_arc(arr)
+        x_max = float(x_residuals(arc, arr).max())
+        fits = max(arc.rmse, x_max / 2)
+        for side in (1, -1):
+            for nudge in (1e-6, -1e-6):
+                edge = arc.ay / (1 + side * _GRAVITY_BAND * (1 + nudge))
+                assert _keeps_falling(arr, edge, 1.01 * fits) == (nudge < 0)
+        for nudge in (1e-6, -1e-6):
+            assert _keeps_falling(arr, arc.ay, fits * (1 + nudge)) == (nudge > 0)
+        checked += arc.rmse > x_max / 2
+    assert 0 < checked < 20, "both the y limit and the x limit must decide some cases"
 
 
 @pytest.mark.parametrize("cloud", sorted(_CLOUDS))

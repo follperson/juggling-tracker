@@ -470,9 +470,8 @@ def test_parity_very_long_stream():
     default. Verified directly; reverted the transient
     cluster_merge_dist=0.0 override on both configs below.
 
-    Apex seeding (GitHub issue #7) moves offline from 23 to 26 catches. All
-    26 match a simulated catch one to one within 0.1 s, against 23 of 23
-    before; live is 28, still over and within the band."""
+    All 26 offline catches match a simulated catch one to one within 0.1 s.
+    Live counts 28, over and within the band."""
     dets = _three_run_stream(gap_s=3.0, noise=0.015, dropout=0.15)
     offline = analyze_detections(dets)
     total_span = max(d.t for d in dets) - min(d.t for d in dets)
@@ -765,18 +764,12 @@ def test_left_edge_guard_prevents_phantom_catches_from_truncated_refit():
     Verified directly; reverted the transient cluster_merge_dist=0.0
     override on both configs below.
 
-    Re-measured against the simulator's catch times (one to one, 0.1 s):
-    the catches that edge_pad=0.0 adds are real flights that offline does
-    not count, not phantoms. Before apex seeding offline counted 20 (19
-    real and a second catch at 6.55 s) and the unguarded live count added
-    the real catches at 3.4, 4.3 and 4.75 s. Apex seeding (GitHub issue #7)
-    counts 3.4 and 4.3 offline, and dropping the points that sink with the
-    hand after a fragment's last flight removes the second catch at 6.55.
-    The linker joins two balls here: the fragment that holds the flight
-    from 9.07 s goes on to the other ball's top and its fall to the 10.6 s
-    catch. That fall is no sink, so it stays an arc and the catch counts.
-    Offline is 21, all real, and disabling the guard adds only 4.75. The
-    guard still holds live to offline exactly."""
+    All 21 offline catches match the simulator's catch times one to one
+    within 0.1 s. Disabling the guard adds the catch at 4.75 s. It is a real
+    flight that offline does not count, not a phantom. The linker joins two
+    balls here: the fragment that holds the flight from 9.07 s goes on to the
+    other ball's top and its fall to the 10.6 s catch. That fall is no sink,
+    so it stays an arc and the catch counts."""
     r = simulate_cascade(n_throws=24, fps=30.0, noise=0.01, dropout=0.1, seed=4)
     offline = analyze_detections(r.detections)
     off_catches = sum(run.catches for run in offline.runs)

@@ -444,9 +444,9 @@ def _seed_pieces(
     so `_grow_flight` builds each flight outward from its apex and stops at
     the hands.
 
-    The flights replace the shipped pieces only in a fragment where the
-    shipped splitter fails, which is where one of its pieces ends inside a
-    flight. Every other fragment keeps the pieces `_split_ballistic` gives.
+    The flights replace the left-to-right pieces only in a fragment where one
+    of those pieces ends inside a flight. Every other fragment keeps the pieces
+    `_split_ballistic` gives.
 
     The points between two flights of one fragment are the ball in a hand,
     and so are the points after the last flight while the ball sinks with
@@ -488,12 +488,12 @@ def _seed_pieces(
         else:
             failed.append(apex)
 
-    # Take the shipped pieces one at a time, and stop at the first that ends
-    # inside a flight: a long fragment fails at its first hand, and the rest
-    # of its shipped pieces would be thrown away.
-    shipped: list[list[int]] = []
+    # Take the left-to-right pieces one at a time, and stop at the first that
+    # ends inside a flight: a long fragment fails at its first hand, and the
+    # rest of its pieces would be thrown away.
+    scanned: list[list[int]] = []
     enclosed: list[_EnclosedFlight] = []
-    held = 0  # flights[:held] sit whole inside one shipped piece
+    held = 0  # flights[:held] sit whole inside one scanned piece
     start = 0
     for piece in _ballistic_pieces(arr, idxs, resid_tol):
         end = start + len(piece) - 1
@@ -504,11 +504,11 @@ def _seed_pieces(
             held += 1
         if held < len(flights) and flights[held][0] <= end:
             break
-        shipped.append(piece)
+        scanned.append(piece)
         start = end + 1
     else:
         return _Cut(
-            [], [piece for piece in shipped if len(piece) >= 4], [], [],
+            [], [piece for piece in scanned if len(piece) >= 4], [], [],
             gravities, tuple(enclosed),
         )
 
