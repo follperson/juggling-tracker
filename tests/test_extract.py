@@ -1728,6 +1728,25 @@ def test_grown_flights_match_reference(resid_tol):
     assert grown > 20
 
 
+def test_uneven_confidence_does_not_hide_a_flight():
+    """Two confident detections among faint ones leave the running sums too
+    ill-conditioned to solve. The points still lie on one parabola, so both
+    decisions must fall back to fit_arc."""
+    rng = np.random.default_rng(0)
+    refused = 0
+    for k in range(40):
+        t = np.arange(13) / 30
+        w = 10 ** rng.uniform(-3, -2, 13)
+        w[rng.choice(13, 2, replace=False)] = 1.0
+        arr = np.column_stack([10 + t, 0.4 + 0.3 * t, 0.5 + 2.0 * (t - 0.2) ** 2, w])
+        refused += _Moments.of(arr).solve() is None
+        expected = _ref_grow_flight(arr.tolist(), 6, 0, 0.02, 0.01)
+        assert expected == (0, 12, pytest.approx(2.0))
+        assert _grow_flight(arr.tolist(), 6, 0, 0.02, 0.01) == pytest.approx(expected, rel=1e-6), k
+        assert _keeps_falling(arr, 2.0, 0.01), k
+    assert refused > 5
+
+
 def test_a_continuing_fall_matches_reference_at_its_limits():
     """A stretch keeps falling when its gravity, y error and x error are all
     within their limits. Put each limit just above and just below the value

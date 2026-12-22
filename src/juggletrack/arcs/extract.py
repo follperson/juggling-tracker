@@ -408,6 +408,19 @@ class _Moments:
         ry = ((ay * dt + by) * dt + cy - pts[:, 2]) * pts[:, 3]
         return math.sqrt(float(ry @ ry) / self.s[0]), bx * dt + cx - pts[:, 1]
 
+    def solve_or_fit(self, rows: list[list[float]]) -> tuple[float, float, float, float, float] | None:
+        """`solve`, or fit_arc's coefficients at ``t0`` when the sums of
+        ``rows`` are too ill-conditioned. None when no parabola can be fitted."""
+        fit = self.solve()
+        if fit is not None:
+            return fit
+        try:
+            arc = fit_arc(np.array(rows))
+        except ValueError:
+            return None
+        dt = self.t0 - arc.t_start
+        return arc.ay, 2 * arc.ay * dt + arc.by, arc.y_at(self.t0), arc.bx, arc.x_at(self.t0)
+
 
 class _EnclosedFlight(NamedTuple):
     """An apex seed wholly inside a residual-based segment, indexed into ``arr``."""
@@ -681,13 +694,18 @@ def _keeps_falling(pts: np.ndarray, gravity: float, resid_tol: float) -> bool:
         return False
     mom = _Moments.of(pts)
     fit, res = mom.solve(), mom.fit_residuals(pts)
-    if fit is None or res is None:
-        return False
-    y_rmse, x_res = res
+    if fit is not None and res is not None:
+        ay, y_rmse, x_max = fit[0], res[0], float(np.abs(res[1]).max())
+    else:  # too ill-conditioned for the closed form
+        try:
+            arc = fit_arc(pts)
+        except ValueError:
+            return False
+        ay, y_rmse, x_max = arc.ay, arc.rmse, float(x_residuals(arc, pts).max())
     return (
-        abs(fit[0] - gravity) <= _GRAVITY_BAND * gravity
+        abs(ay - gravity) <= _GRAVITY_BAND * gravity
         and y_rmse <= resid_tol
-        and float(np.abs(x_res).max()) <= 2 * resid_tol
+        and x_max <= 2 * resid_tol
     )
 
 
@@ -793,7 +811,7 @@ def _grow_flight(
     mom = _Moments(rows[lo][0])
     for row in rows[lo : hi + 1]:
         mom.add(*row)
-    fit = mom.solve()
+    fit = mom.solve_or_fit(rows[lo : hi + 1])
     grew = fit is not None
     while grew:
         grew = False
@@ -806,11 +824,11 @@ def _grow_flight(
             if abs((ay * dt + by) * dt + cy - y) > resid_tol or abs(bx * dt + cx - x) > 2 * resid_tol:
                 continue
             mom.add(*rows[nxt])
-            refit = mom.solve()
+            lo, hi = min(lo, nxt), max(hi, nxt)
+            refit = mom.solve_or_fit(rows[lo : hi + 1])
             if refit is None:
                 return None
             fit, grew = refit, True
-            lo, hi = min(lo, nxt), max(hi, nxt)
     if fit is None or fit[0] <= 0:
         return None
     apex_dt = -fit[1] / (2 * fit[0])
