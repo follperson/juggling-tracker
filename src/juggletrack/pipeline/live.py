@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sys
 import time
+from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -143,10 +144,39 @@ class SetupCancelled(Exception):
     """Camera setup ended before practice started."""
 
 
+def _warmup_frame(frame: np.ndarray) -> np.ndarray:
+    """Keep a private preview image even when the camera reuses its buffer."""
+    h, w = frame.shape[:2]
+    scale = 640 / max(h, w)
+    if scale >= 1:
+        return frame.copy()
+    size = max(1, round(w * scale)), max(1, round(h * scale))
+    return cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+
+
+def _replay_view(frame: np.ndarray) -> np.ndarray:
+    """Keep text below the picture so neither edge of the throw is obscured."""
+    lines = ("Replay 0.5x   P live", "R reset   SPACE start   Q quit")
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    width = frame.shape[1]
+    label_width = max(cv2.getTextSize(line, font, 1, 1)[0][0] for line in lines)
+    scale = min(.7, .94 * width / label_width)
+    line_height = max(18, round(40 * scale))
+    view = cv2.copyMakeBorder(frame, 0, 2 * line_height, 0, 0, cv2.BORDER_CONSTANT)
+    for i, line in enumerate(lines, 1):
+        y = frame.shape[0] + i * line_height - line_height // 4
+        cv2.putText(view, line, (int(width * .03), y), font, scale, (255, 255, 255), 1, cv2.LINE_AA)
+    return view
+
+
 def _camera_setup(cap, detector: BallDetector) -> None:
     from juggletrack.pipeline.framing import FramingCheck
 
     check = FramingCheck()
+    # Two seconds at up to 60 Hz. Only the optional warm-up owns this history.
+    history: deque[tuple[float, np.ndarray]] = deque(maxlen=121)
+    replay = False
+    playback_origin = None
     start = time.monotonic()
     idx = 0
     read_retries_left = _WEBCAM_READ_RETRIES
@@ -159,18 +189,32 @@ def _camera_setup(cap, detector: BallDetector) -> None:
             raise SetupCancelled("Camera stopped during setup")
         read_retries_left = _WEBCAM_READ_RETRIES
         t = time.monotonic() - start
-        message = check.preview(frame, t, detector.detect(frame, idx, t))
+        if replay:
+            # Continue reading the camera. Space must always start practice
+            # on the next fresh frame, including halfway through playback.
+            if playback_origin is None:
+                playback_origin = (history[0][0], t)
+            first, started = playback_origin
+            target = first + (t - started) / 2
+            while len(history) > 1 and history[1][0] <= target:
+                history.popleft()
+            preview = _replay_view(history[0][1])
+        else:
+            while history and t - history[0][0] > 2:
+                history.popleft()
+            history.append((t, _warmup_frame(frame)))
+            message = check.preview(frame, t, detector.detect(frame, idx, t))
+            preview = frame.copy()
+            lines = ("Setup: toss one ball repeatedly", message, "P replay   R reset   SPACE start   Q quit")
+            font = cv2.FONT_HERSHEY_SIMPLEX
+            width = max(cv2.getTextSize(line, font, 1, 2)[0][0] for line in lines)
+            h, w = preview.shape[:2]
+            scale = min(w * .94 / width, h / 160)
+            for i, line in enumerate(lines, 1):
+                pos = (int(w * .03), int(i * 36 * scale))
+                for color, thickness in [((0, 0, 0), 4), ((255, 255, 255), 1)]:
+                    cv2.putText(preview, line, pos, font, scale, color, thickness, cv2.LINE_AA)
         idx += 1
-        preview = frame.copy()
-        lines = ("Setup: toss one ball repeatedly", message, "R reset   SPACE start   Q quit")
-        font = cv2.FONT_HERSHEY_SIMPLEX
-        width = max(cv2.getTextSize(line, font, 1, 2)[0][0] for line in lines)
-        h, w = preview.shape[:2]
-        scale = min(w * .94 / width, h / 160)
-        for i, line in enumerate(lines, 1):
-            pos = (int(w * .03), int(i * 36 * scale))
-            for color, thickness in [((0, 0, 0), 4), ((255, 255, 255), 1)]:
-                cv2.putText(preview, line, pos, font, scale, color, thickness, cv2.LINE_AA)
         try:
             cv2.imshow("juggletrack live", preview)
             key = cv2.waitKey(1) & 0xFF
@@ -180,8 +224,15 @@ def _camera_setup(cap, detector: BallDetector) -> None:
             return
         if key in (ord("q"), ord("Q"), 27):
             raise SetupCancelled("Setup cancelled")
-        if key in (ord("r"), ord("R")):
+        toggle = key in (ord("p"), ord("P"))
+        if toggle and not replay:
+            replay = True
+        elif key in (ord("r"), ord("R")) or (replay and (toggle or len(history) == 1)):
+            # A camera adjustment during replay invalidates earlier guidance.
             check = FramingCheck()
+            history.clear()
+            playback_origin = None
+            replay = False
 
 
 def run_live(
