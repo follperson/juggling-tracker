@@ -426,7 +426,9 @@ schema of record.
 Each run in `analysis.json` has `start_t`, `end_t`, `catches`, `throws`,
 `end_reason` (`drop`, `stop`, or `video_end`), `period_s`, and the ids of its
 arcs. A run that was already under way when the video started has a negative
-`start_t`: the time of its first throw, extrapolated from the fitted arc. Pass
+`start_t`: the time of its first throw, extrapolated from the fitted arc.
+`event_rules` names the counting rules the run was made with. Keep it when you
+copy or edit a file, because commands recount the run with those rules. Pass
 a saved `detections.jsonl` back with `--detections` to re-run the event core
 without the detector. To reproduce a run that used automatic color recovery,
 supply the original video and add `--recover-color-runs`. The saved detection

@@ -74,6 +74,14 @@ hand. The flight must descend past that height by more than its fit error.
 field was counted with a fixed 0.15 s margin and drops judged at the session's
 hand line.
 
+A version from before this change does not know the field. It stops on most new files
+with `derived catch events disagree with the session's run counts` (62 of 111 test
+files), and it can derive different drops from a file that it does open. To use an older
+checkout, analyze the recording again with it.
+
+`reconcile-prefix` adds catches only when its replay reproduces the saved live session.
+Record a session from an older version again before you run the command on it.
+
 ### Measured result
 
 Offline figures come from `scripts/flight_score.py`. Live figures replay the whole
@@ -110,10 +118,20 @@ Live replay lost one match on each of two clips:
 
 Offline analysis of 111 saved detection streams, which include several copies
 of the same recordings, went from 5,013 to 5,592 catches, 147 to 142 runs and 30
-to 24 drops. No stream lost a catch overall. Drops at 17.5 and 36.1 s on one field
+to 25 drops. No stream lost a catch overall. Drops at 17.5 and 36.1 s on one field
 recording and at 10.4 s on three streams of another are new. Drops on a three-ball
 tutorial fell from 15 to seven, but two of the seven, at 296.9 and 297.2 s, are
-new, and an earlier frame check found no drop there.
+new, and an earlier frame check found no drop there. A drop at 190.1 s on an older
+detector's run of `ss441_id_013` is also new, and the frames show that ball being
+caught.
+
+In simulation, a miss is reported more often when the ball ends up lying on the floor.
+These clips have throws of 0.5 to 1.6 m and one miss each:
+
+| Mode | Clips | Miss reported, before | After | False drops, before | After |
+|---|---:|---:|---:|---:|---:|
+| Offline | 1,344 | 1,110 | 1,258 | 33 | 37 |
+| Live | 336 | 294 | 313 | 3 | 13 |
 
 **Contribution of two rules.** Each was switched off alone on all 36 labelled clips:
 
@@ -143,10 +161,27 @@ simulated clips, below.
 
   `test_a_held_ball_moved_up_and_down_counts_no_catch` states the wanted behaviour
   as a strict expected failure.
-- A missed ball can still be counted as caught in strong slow motion. Each simulated clip
-  below has three balls and one miss. At a fifth of normal speed most misses are
-  also not reported as drops, because the fall curves less than `extract_arcs` accepts
-  (a fitted `ay` of 0.04 against at least 0.05):
+- A missed ball can still be counted as caught, and on two field recordings it happens
+  more often than before. Their frames show six misses, and nine saved streams cover
+  them 30 times:
+
+  | Mode | Misses | Counted as a catch, before | After | Reported as a drop, before | After |
+  |---|---:|---:|---:|---:|---:|
+  | Offline | 30 | 10 | 17 | 3 | 8 |
+  | Live | 30 | 11 | 17 | 13 | 14 |
+
+  A ball that brushes the hand is split into two flights there, and the first one ends
+  close enough to the hand line to count. Some of these misses are reported as both a
+  catch and a drop.
+- Live replay no longer reports one real drop, at about 9.75 s on one of those
+  recordings. It is missing from two of the three streams that reported it before. A
+  throw that starts just after the miss counts as the pattern going on.
+- Simulated misses are rarely counted as caught when the floor is well below the hands.
+  Each clip below has three balls, one miss, and a floor 0.27 of the frame below the
+  hands. With other random seeds in half of the clips, the four rows count one, none,
+  three and three misses as catches after the change. At a fifth of normal speed most
+  misses are also not reported as drops, because the fall curves less than
+  `extract_arcs` accepts (a fitted `ay` of 0.04 against at least 0.05):
 
   | Speed and mode | Misses | Counted as a catch, before | After | Reported as a drop, before | After |
   |---|---:|---:|---:|---:|---:|
@@ -155,6 +190,20 @@ simulated clips, below.
   | 1/5, offline | 80 | 1 | 2 | 20 | 20 |
   | 1/2 and 1/3, live | 160 | 6 | 0 | 127 | 156 |
 
+  Over twelve combinations of hand and floor height at normal speed, misses counted as
+  catches rose from 63 to 90 of 768 offline and from 8 to 27 of 192 live. In all but
+  seven of those 117 cases the floor is less than 0.2 below the hands.
+- A deep hand carry can be reported as a drop. In 512 simulated offline catches at
+  normal speed where the hand dips 0.15 to 0.2 of the frame, false drops rose from
+  none to five, and matches fell from 508 to 477. Over all carry depths and speeds,
+  matches rose from 4,205 to 5,447 of 6,144 and false drops from 22 to 55.
+- A dropped ball that lies under a hand can turn the next catch there into a second,
+  false drop. With 1.6 m throws, offline false drops rose from 19 to 26 in 192 clips.
+- Live replay can report one fall as several drops, and does so more often. On one
+  phone recording a single fall gives two live drops instead of one, and five instead of
+  three on another saved stream of it.
+- At a fifth of normal speed most catches are still missed: 149 of 744 simulated
+  catches match, against 140 before.
 - Simulated seven-ball patterns still lose catches. Offline matches at noise of 0.002 to
   0.006 and 5% dropout:
 
