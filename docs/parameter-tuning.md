@@ -247,8 +247,8 @@ Simulated three-ball cascades, 30 throws, 30 fps, flights of 0.5 s:
 A higher limit does not help at 0.6 m, so another step loses those flights.
 
 **Why 16.** Limits of 12, 14, 16 and 20 were replayed on the saved close-up
-recordings. Limits of 12 and 14 miss two live catches that 16 finds, and 20 finds
-nothing more.
+recordings. A limit of 12 misses three live catches that 16 finds, and 14 misses two.
+A limit of 20 finds nothing more.
 
 **Why the flights lower it.** With one limit for every recording, a curve that joins two
 balls can pass in an ordinary view and take their points. On the 36 labelled clips a
