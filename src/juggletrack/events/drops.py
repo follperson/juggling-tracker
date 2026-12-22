@@ -62,6 +62,7 @@ def detect_drops(
     ``diagnostics`` includes every floor-bound candidate, even those that are
     not emitted. It appends to the caller's list. Global
     continuation is diagnostic only: another ball can fly after a true miss.
+    Each run is judged by its own ``event_rules``.
     """
     drops: list[DropEvent] = []
     by_id = {a.id: a for a in arcs}
@@ -102,7 +103,8 @@ def detect_drops(
             # the air. Use its lower endpoint as the hand observation. Exclude
             # the candidate itself, whose last observation may be on the floor.
             heights = [max(ends) for arc_id, ends in peer_heights.items() if arc_id != cand.id]
-            miss_line = min(median(heights), deepest_hand) if len(heights) >= 3 else hand_line
+            miss_line = (min(median(heights), deepest_hand)
+                         if run.event_rules > 1 and len(heights) >= 3 else hand_line)
             # A crossing at the last observation, within the fit error, also
             # describes an ordinary catch. Confirm the descent past this line
             # in the observed arc before putting a missed catch on the clock.
@@ -128,7 +130,8 @@ def detect_drops(
             shared = hand_line_crossings(cand, hand_line)
             # Keep the shared event clock when the two estimated crossings
             # differ by at most half an observed sampling interval.
-            half_sample = cand.duration() / (2 * (cand.n_points - 1)) if cand.n_points > 1 else 0.0
+            half_sample = (cand.duration() / (2 * (cand.n_points - 1))
+                           if run.event_rules > 1 and cand.n_points > 1 else 0.0)
             if shared and abs(shared[1] - miss_t) <= half_sample:
                 miss_t = shared[1]
             # "Continued" here means a *new* throw was made after the miss —

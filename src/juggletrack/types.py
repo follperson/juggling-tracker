@@ -131,6 +131,13 @@ class Run(BaseModel):
     # (returns None for the latter) but this field can't, so
     # events.runs.segment_runs collapses "unjudgeable" to 0.0.
     quality: float = 0.0
+    # The event rules this run was counted with, so a saved run is read back
+    # with those same rules. A file without the field was counted with 1.
+    # 1: a catch lies at most 0.15 s past the last detection, and a drop is
+    #    judged at the session's hand line.
+    # 2: the catch margin grows with the flight (events.catch_witness_margin),
+    #    and a drop is judged at the hand height of the run's other flights.
+    event_rules: Literal[1, 2] = 1
 
 
 class ColorRecoveredRun(Run):

@@ -81,7 +81,7 @@ def test_continuing_pattern_suppresses_collapse_signal():
     )
     run = Run(
         start_t=cand.t_start, end_t=miss_t, catches=1, throws=2,
-        arc_ids=[cand.id, continuing.id], period_s=period, end_reason="stop",
+        arc_ids=[cand.id, continuing.id], period_s=period, end_reason="stop", event_rules=2,
     )
 
     drops, runs = detect_drops([cand, continuing], [run], hand_line)
@@ -102,7 +102,7 @@ def test_dead_pattern_fires_collapse_signal():
 
     run = Run(
         start_t=cand.t_start, end_t=miss_t, catches=0, throws=1,
-        arc_ids=[cand.id], period_s=period, end_reason="stop",
+        arc_ids=[cand.id], period_s=period, end_reason="stop", event_rules=2,
     )
 
     drops, runs = detect_drops([cand], [run], hand_line)
@@ -142,7 +142,7 @@ def test_pre_miss_arc_does_not_suppress_collapse():
     )
     run = Run(
         start_t=cand.t_start, end_t=miss_t, catches=1, throws=2,
-        arc_ids=[cand.id, pre_miss.id], period_s=period, end_reason="stop",
+        arc_ids=[cand.id, pre_miss.id], period_s=period, end_reason="stop", event_rules=2,
     )
 
     drops, runs = detect_drops([cand, pre_miss], [run], hand_line)
@@ -176,7 +176,7 @@ def test_late_arc_outside_window_does_not_suppress_collapse():
     )
     run = Run(
         start_t=cand.t_start, end_t=miss_t, catches=1, throws=2,
-        arc_ids=[cand.id, late.id], period_s=period, end_reason="stop",
+        arc_ids=[cand.id, late.id], period_s=period, end_reason="stop", event_rules=2,
     )
 
     drops, runs = detect_drops([cand, late], [run], hand_line)
@@ -216,7 +216,7 @@ def test_dead_band_arc_is_drop_candidate():
 
     run = Run(
         start_t=cand.t_start, end_t=cand.t_end, catches=0, throws=1,
-        arc_ids=[cand.id], period_s=period, end_reason="stop",
+        arc_ids=[cand.id], period_s=period, end_reason="stop", event_rules=2,
     )
     drops, runs = detect_drops([cand], [run], hand_line)
 
@@ -236,7 +236,7 @@ def test_opt_in_diagnostics_expose_unowned_continuation_without_changing_events(
         "id": 2, "t_start": miss_t + 0.2, "t_end": miss_t + 1.3,
     })
     run = Run(start_t=10.0, end_t=12.0, catches=0, throws=1,
-              arc_ids=[1], period_s=0.45)
+              arc_ids=[1], period_s=0.45, event_rules=2)
     expected = detect_drops([cand, other], [run], 0.65)
     diagnostics = []
     actual = detect_drops([cand, other], [run], 0.65, diagnostics=diagnostics)
@@ -258,7 +258,7 @@ def test_diagnostics_include_suppressed_candidates_and_preserve_existing_entries
         "id": 2, "t_start": miss_t + 0.2, "t_end": miss_t + 1.3,
     })
     run = Run(start_t=10.0, end_t=13.0, catches=1, throws=2,
-              arc_ids=[1, 2], period_s=0.45)
+              arc_ids=[1, 2], period_s=0.45, event_rules=2)
     diagnostics = []
     detect_drops([cand, other], [run], 0.65, diagnostics=diagnostics)
     first = diagnostics[0]
@@ -287,7 +287,7 @@ def test_drop_needs_observed_descent_past_peer_hand_height(past_hand, expected):
     candidate = _make_floor_candidate(3, 3.0, duration=1.1 + past_hand)
     arcs = [*peers, candidate]
     run = Run(start_t=0, end_t=candidate.t_end, catches=3, throws=4,
-              arc_ids=[a.id for a in arcs], period_s=1.0)
+              arc_ids=[a.id for a in arcs], period_s=1.0, event_rules=2)
     diagnostics = []
     drops, _ = detect_drops(arcs, [run], hand_line=0.53, diagnostics=diagnostics)
 
@@ -301,6 +301,17 @@ def test_drop_needs_observed_descent_past_peer_hand_height(past_hand, expected):
     assert detect_drops(arcs, [run], hand_line=0.53)[0] == drops
 
 
+def test_a_saved_run_is_judged_by_the_drop_rules_that_counted_it():
+    """The same dead run, whose last flight ends at its peers' landing height:
+    a drop at the session's hand line, and an ordinary catch at theirs."""
+    arcs = [_make_floor_candidate(i, float(i), duration=1.1) for i in range(4)]
+    run = Run(start_t=0, end_t=4.1, catches=0, throws=4,
+              arc_ids=[a.id for a in arcs], period_s=1.0)
+    assert [d.arc_id for d in detect_drops(arcs, [run], hand_line=0.53)[0]] == [3]
+    current = run.model_copy(update={"event_rules": 2})
+    assert detect_drops(arcs, [current], hand_line=0.53)[0] == []
+
+
 def test_contemporaneous_throw_is_insufficient_evidence_of_a_stop():
     # The fall and the next launch cannot be ordered within half a sample.
     candidate = _make_floor_candidate(0, 0.0)
@@ -308,7 +319,7 @@ def test_contemporaneous_throw_is_insufficient_evidence_of_a_stop():
     _, miss = hand_line_crossings(candidate, 0.65)
     following = _make_floor_candidate(1, miss - 0.004, duration=1.1)
     run = Run(start_t=0, end_t=following.t_end, catches=1, throws=2,
-              arc_ids=[0, 1], period_s=0.45)
+              arc_ids=[0, 1], period_s=0.45, event_rules=2)
 
     drops, _ = detect_drops([candidate, following], [run], hand_line=0.65)
     assert drops == []

@@ -56,6 +56,11 @@ the flight predicts. The arc keeps the endpoint heights of the longer fit in
 the lower endpoints of the run's other flights, bounded by the deepest plausible
 hand. The flight must descend past that height by more than its fit error.
 
+**Saved results.** Each run in `analysis.json` records the rules that counted it
+(`event_rules`), and every command that reads the file applies those. A run without the
+field was counted with a fixed 0.15 s margin and drops judged at the session's
+hand line.
+
 ### Measured result
 
 Offline figures come from `scripts/flight_score.py`. Live figures replay the whole

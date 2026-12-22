@@ -36,7 +36,8 @@ def scene():
         rmse=0.008,
     )
     arcs = peers + [candidate]
-    run = Run(start_t=0, end_t=3, catches=4, throws=5, arc_ids=[a.id for a in arcs], period_s=0.5)
+    run = Run(start_t=0, end_t=3, catches=4, throws=5, arc_ids=[a.id for a in arcs], period_s=0.5,
+              event_rules=2)
     return arcs, run
 
 

@@ -12,6 +12,9 @@ from __future__ import annotations
 
 FLOOR_MARGIN = 0.10
 
+# The rules new runs are counted with. Run.event_rules describes each version.
+EVENT_RULES = 2
+
 # Seconds of dropout/occlusion tolerance (~4-5 frames at 30fps) for how far
 # a catch's analytically-projected hand-line crossing may extend past an
 # arc's last real detection before it stops counting as witnessed.

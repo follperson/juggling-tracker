@@ -32,7 +32,7 @@ def run_activity(session: SessionResult) -> list[RunActivity]:
     for number, run in enumerate(session.runs, 1):
         arcs = [by_id[i] for i in run.arc_ids if i in by_id]
         hand_y = run_hand_line(run, session.hand_line_y)
-        throws, catches = derive_events(arcs, hand_y)
+        throws, catches = derive_events(arcs, hand_y, rules=run.event_rules)
         thrown = {event.arc_id for event in throws}
         landing_end = flight_span_end([arc for arc in arcs if arc.id in thrown], hand_y)
         result.append(RunActivity(
