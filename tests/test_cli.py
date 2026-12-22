@@ -1165,7 +1165,8 @@ def test_live_max_frames_stops_the_replay_early(workspace):
 
 
 @pytest.mark.parametrize("undo", [False, True])
-def test_live_break_correction_keeps_automatic_counts(workspace, monkeypatch, undo):
+@pytest.mark.parametrize("correction", ["-", "s"])
+def test_live_break_correction_keeps_automatic_counts(workspace, monkeypatch, correction, undo):
     import cv2
 
     import juggletrack.pipeline.live as live
@@ -1174,29 +1175,59 @@ def test_live_break_correction_keeps_automatic_counts(workspace, monkeypatch, un
     sim, _, dets, tmp = workspace
     video = tmp / "with-break.mp4"
     write_test_video(video, n_frames=sim.detections[-1].frame_idx + 180, fps=30.0)
+    command = ["live", str(video), "--detections", str(dets)]
+    baseline = runner.invoke(app, [*command, "--no-display", "--out", str(tmp)])
+    assert baseline.exit_code == 0, baseline.output
+    automatic = json.loads((tmp / "live_session.json").read_text())
+    counts = [record["catches"] for record in automatic["primary_runs"]["records"]]
+    assert counts[-1] > 0
+
     lines = []
-    keys = [ord("-"), ord("u")] if undo else [ord("-")]
+    frame_lines = []
+    keys = [ord(correction), ord("u")] if undo else [ord(correction)]
 
     def press(delay):
-        if keys and any(line.startswith(("[-]", "Practice ")) for line in lines[-3:]):
+        in_break = any(line.startswith("Best primary run:") for line in frame_lines)
+        lines.extend(frame_lines)
+        frame_lines.clear()
+        if keys and in_break:
             return keys.pop(0)
         return -1
 
-    monkeypatch.setattr(live, "draw_hud", lambda frame, text, **kw: lines.append(text))
+    monkeypatch.setattr(live, "draw_hud", lambda frame, text, **kw: frame_lines.append(text))
     monkeypatch.setattr(cv2, "imshow", lambda *args: None)
     monkeypatch.setattr(cv2, "waitKey", press)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
-    result = runner.invoke(app, ["live", str(video), "--detections", str(dets),
-                                 "--display", "--out", str(tmp)])
+    result = runner.invoke(app, [*command, "--display", "--out", str(tmp)])
     assert result.exit_code == 0, result.output
     assert not keys
     report = json.loads((tmp / "live_session.json").read_text())
-    total = report["catches_total"]
+    practice = report.pop("practice", None)
+    del report["last_analysis_ms"], automatic["last_analysis_ms"]
+    assert report == automatic
+    total = automatic["catches_total"]
     assert f"{total} catches," in result.output
+    assert f"Primary runs: last {counts[-1]} catches, best {max(counts)} catches" in result.output
     assert any(line.startswith(f"Practice {total - 1} ") for line in lines)
+    adjusted = [*counts[:-1], counts[-1] - 1]
+    if correction == "s":
+        recent = ", ".join(str(count) for count in adjusted[-5:])
+        assert any("[s]" in line for line in lines)
+        assert f"Practice runs: {recent}  best {max(adjusted)}" in lines
     if undo:
-        assert "practice" not in report
+        assert practice is None
         assert "Practice total" not in result.output
+    elif correction == "s":
+        assert practice == {
+            "catches_total": total - 1, "manually_removed": 1, "primary_run_catches": adjusted,
+        }
+        assert (
+            f"Practice runs: last {adjusted[-1]} catches, best {max(adjusted)} catches"
+            in result.output
+        )
     else:
-        assert report["practice"] == {"catches_total": total - 1, "manually_removed": 1}
+        assert practice == {"catches_total": total - 1, "manually_removed": 1}
+    if not undo:
         assert f"Practice total: {total - 1} catches" in result.output
+    if undo or correction == "-":
+        assert "Practice runs" not in result.output

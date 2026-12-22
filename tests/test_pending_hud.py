@@ -65,9 +65,10 @@ def test_pending_catches_ignore_single_toss_below_the_run_minimum(matching):
     assert preview.pending_catch_times == ()
 
 
-def test_pending_catch_waits_for_descent_to_stop_at_a_miss():
+@pytest.mark.parametrize("seed", [2, 8])  # Continuous fall and a detection gap below the hand.
+def test_pending_catch_waits_for_descent_to_stop_at_a_miss(seed):
     casc = simulate_cascade(
-        n_throws=16, fps=30, seed=2, noise=.004, dropout=.15,
+        n_throws=16, fps=30, seed=seed, noise=.004, dropout=.15,
         drop_at_throw=8, continue_after_drop=True,
     )
     analyzer = RealtimeAnalyzer()
@@ -89,4 +90,31 @@ def test_one_earlier_estimate_can_support_only_one_preview():
     analyzer._update_preview([(2., 1.99), (2.03, 2.)])
     assert analyzer.pending_catch_times == (2.,)
     analyzer._update_preview([])
+    assert analyzer.pending_catch_times == ()
+
+
+def test_preview_waits_once_for_a_crossing_but_not_for_a_later_refit():
+    analyzer = RealtimeAnalyzer()
+    analyzer._now = 1.9
+    analyzer._update_preview([(2., 1.88), (2.05, 1.89)])
+    analyzer._last_state.t = analyzer._now
+    analyzer._now = 2.1
+    # Only the first flight was observed below the hand line.
+    analyzer._update_preview([(2., 2.03), (2.05, 2.05)])
+    assert analyzer.pending_catch_times == (2.05,)
+
+    # Both crossings are now old enough, even if the first fit extended.
+    analyzer._last_state.t = analyzer._now
+    analyzer._now = 2.2
+    analyzer._update_preview([(2., 2.13), (2.05, 2.05)])
+    assert analyzer.pending_catch_times == (2., 2.05)
+
+
+def test_delayed_preview_cannot_lend_its_match_to_a_neighbor():
+    analyzer = RealtimeAnalyzer()
+    analyzer._now = 1.9
+    analyzer._update_preview([(2., 1.88)])
+    analyzer._last_state.t = analyzer._now
+    analyzer._now = 2.1
+    analyzer._update_preview([(2., 2.03), (2.05, 2.05)])
     assert analyzer.pending_catch_times == ()

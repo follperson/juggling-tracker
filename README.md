@@ -54,19 +54,26 @@ Poor contrast can look like clipping. Press Space to start counting from
 the next frame or `q` to cancel. Warm-up throws stay out of the session
 and the frame limit. This requires a display and a webcam index.
 
-Between runs, focus the live window and press `-` once per extra catch.
-Press `u` to undo one subtraction. The practice total appears during breaks
-and in the closing summary. The next streak starts normally. Run history,
-automatic catches and timestamps stay unchanged. With `--out`, the saved
-`live_session.json` includes `practice.catches_total` and
-`practice.manually_removed` only while a correction remains.
+If a slip earned an extra catch, focus the live window during the break.
+
+- Press `s` to subtract one from the last completed primary run and the
+  practice total. The window shows the last five practice runs and your
+  adjusted best. A run at zero stays at zero.
+- Press `-` instead if only the session total needs correcting.
+- Press `u` to undo the latest correction, even during a later break.
+
+The closing summary includes the practice total and, after a streak edit,
+the adjusted last and best runs. Automatic counts, run records, timestamps
+and color cohorts stay unchanged. With `--out`, `live_session.json` saves
+`practice.catches_total` and `practice.manually_removed` while corrections
+remain. If a streak correction remains, `practice.primary_run_catches`
+lists adjusted counts in the same order as `primary_runs.records`.
 
 Between runs, `history` shows the last five completed streaks. The live
 window totals older streaks under `catches in earlier runs`. If the automatic total
 includes catches missing from those streaks, such as a confirmation that
 arrives during a break, the difference appears as `other catches`.
-These catches are already in the total. Press `-` only for a counting
-mistake you spotted.
+These catches are already in the total.
 
 After a streak closes, the live window shows your best completed primary
 run. Stopping practice also finishes an open run. The terminal prints the

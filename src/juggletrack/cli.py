@@ -1579,8 +1579,9 @@ def live(
         False, help="Experimental expert timeline: provisional candidate lifecycle; requires --drop-timeline",
     ),
 ) -> None:
-    """Track juggling live. Between runs, press - to remove an extra practice
-    catch or u to undo. Automatic counts and events stay unchanged.
+    """Track juggling live. Between runs, press s to subtract one catch from
+    the last primary run and practice total, - for the total alone, or u to
+    undo. Automatic counts and events stay unchanged.
     """
     from juggletrack.pipeline.live import PracticeScore, SetupCancelled, SourceOpenError, run_live
     from juggletrack.pipeline.realtime import RealtimeConfig
@@ -1765,6 +1766,7 @@ def live(
         with _atomic_report(drop_timeline) as temporary:
             temporary.write_text(json.dumps(timeline.report, indent=2) + "\n")
     practice_total = final.catches_total - practice.removed
+    practice_runs = practice.primary_run_catches
     if calibration_info is not None:
         enrollment["calibration_detector"] = calibration_info
     if out is not None:
@@ -1779,6 +1781,8 @@ def live(
                 if practice.removed:
                     report["practice"] = dict(catches_total=practice_total,
                                               manually_removed=practice.removed)
+                    if practice_runs:
+                        report["practice"]["primary_run_catches"] = practice_runs
                 if preview is not None:
                     report["color_catch_previews"] = dict(schema_version=1, source=src,
                         clock="live_source_relative_seconds", events=preview.records, **provenance)
@@ -1826,6 +1830,8 @@ def live(
             typer.echo(f"Other primary catches already in the total: {other}")
     if practice.removed:
         typer.echo(f"Practice total: {practice_total} catches ({practice.removed} manually removed)")
+        if practice_runs:
+            typer.echo(f"Practice runs: last {practice_runs[-1]} catches, best {max(practice_runs)} catches")
 
 
 

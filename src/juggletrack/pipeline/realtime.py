@@ -905,6 +905,11 @@ class RealtimeAnalyzer:
             nearest = min(previous, key=lambda old: abs(old - t))
             if abs(nearest - t) <= self.cfg.event_match_tol:
                 previous.remove(nearest)
+                # A gap just below the hand can make a fall look caught.
+                # Wait one update after a witnessed crossing. Match first
+                # so a nearby estimate cannot borrow the same evidence.
+                if end > t + _CLOCK_EPS_S and t > self._last_state.t + _CLOCK_EPS_S:
+                    continue
                 visible.append(t)
         self._preview_previous = tuple(t for t, _ in estimates)
         self.pending_catch_times = tuple(visible)
