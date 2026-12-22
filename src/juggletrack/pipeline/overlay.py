@@ -167,7 +167,11 @@ def render_overlay(
     with VideoReader(video_path) as reader, _timestamp_writer(
         out_path, reader.info.fps, video_path,
     ) as write:
+        start = session.meta.get("analysis_from_s", 0.)
         for idx, t, frame in reader.frames():
+            if t < start:
+                write(frame, t)
+                continue
             active = next(
                 (i for i, r in enumerate(session.runs) if r.start_t - 0.5 <= t <= r.end_t + 0.5),
                 None,

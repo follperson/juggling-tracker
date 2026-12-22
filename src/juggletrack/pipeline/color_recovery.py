@@ -36,7 +36,7 @@ def uncovered_intervals(session: SessionResult, duration: float) -> list[tuple[f
         hi = max([run.end_t, *(a.t_end for a in kept)])
         intervals.append((lo, hi))
     gaps = []
-    cursor = 0.
+    cursor = float(session.meta.get("analysis_from_s", 0.))
     for lo, hi in sorted(intervals):
         if lo - cursor >= MIN_RUN_SPAN_S:
             gaps.append((cursor, lo))
@@ -79,7 +79,8 @@ def supplement_color_runs(
     if len(counted) < 2 or not gaps:
         return base
     with VideoReader(video) as reader:
-        frames = reader.frames()
+        start = base.meta.get("analysis_from_s", 0.)
+        frames = (f for f in reader.frames() if f[1] >= start)
         profiles = discover_profiles(frames, detections,
                                      [a for a in base.arcs if a.id in counted], support_arcs=base.arcs)
         if "decoded_end_exclusive_t" not in base.meta:
@@ -204,10 +205,11 @@ def supplement_registered_runs(
             merge_profile_motion, merge_profile_motion_temporal, profile_motion_proposals,
         )
 
-        # Decode the complete source to retain the symmetric brackets and motion
-        # witnesses at gap edges; fit only inside the remaining uncovered gaps.
+        # Retain motion witnesses across gaps inside the selected practice interval.
         with VideoReader(video) as reader:
-            motion = list(profile_motion_proposals(reader.frames(), profiles))
+            start = base.meta.get("analysis_from_s", 0.)
+            frames = (f for f in reader.frames() if f[1] >= start)
+            motion = list(profile_motion_proposals(frames, profiles))
             width, height = reader.info.width, reader.info.height
             recovered = _record_span(recovered, reader)
         combined = merge_profile_motion(colors, motion, profiles, width, height)

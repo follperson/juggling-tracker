@@ -149,3 +149,13 @@ def test_output_cannot_replace_an_enrolled_profile(tmp_path, filename, flags):
     ])
     assert result.exit_code == 2 and "overwrite" in result.output
     assert protected.read_bytes() == original
+
+
+@pytest.mark.parametrize("motion", [False, True])
+def test_enrolled_colors_cannot_restore_setup_runs(tmp_path, motion):
+    video, profile, _ = diagram(tmp_path)
+    profiles = [BallProfile.model_validate_json(profile.read_bytes())]
+    selected = run_offline(video, [], recovery_profiles=profiles,
+                           profile_motion_recovery=motion, from_s=2.)
+    assert not selected.session.runs
+    assert selected.session.meta["analysis_from_s"] == 2.
