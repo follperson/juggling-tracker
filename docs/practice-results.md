@@ -205,6 +205,26 @@ streaks at close. Late confirmations stay in the total without rewriting
 a completed streak. These checks measure what the tracker retains. They
 do not establish the true streak lengths.
 
+## Correcting a streak after a slip
+
+The `-` key lowers the practice total but leaves an inflated streak in
+history. Pressing `s` during a break now also lowers the last completed
+primary streak in the practice score. It leaves the automatic record intact.
+
+We replayed two familiar phone recordings with scripted keys. On the outdoor
+take, the first practice streak changed from three to two. The next streak
+started at zero and finished at six. A later confirmation outside the first
+streak stayed separate. On the other take, the final practice streak changed
+from three to two at both the original rate and one half-rate sampling phase.
+The half-rate practice best fell from three to two. At full rate an earlier
+best of four stood.
+
+Across those three replays, all 1,140 frames kept the same automatic counts
+and history. All 34 confirmations kept their trajectories and issue times.
+Undo restored the unedited score. A correction changes a count without
+identifying which ball slipped. These tests exercise a manual control on
+one person's recordings. Automatic slip recognition remains unresolved.
+
 ## Correcting a practice total between runs
 
 On one familiar outdoor phone replay, the tracker credited a dropped ball

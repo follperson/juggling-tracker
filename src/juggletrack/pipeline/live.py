@@ -9,7 +9,7 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -78,26 +78,56 @@ def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list
 
 @dataclass
 class PracticeScore:
-    """Session-only corrections. The automatic streak and evidence stay intact."""
+    """Keep practice adjustments separate from automatic confirmations."""
 
-    removed: int = 0
     primary_runs: tuple[RunRecord, ...] = ()
+    # None adjusts only the total. A run index stays put across late catches,
+    # another streak and a later undo.
+    _edits: list[int | None] = field(default_factory=list)
+
+    @property
+    def removed(self) -> int:
+        return len(self._edits)
+
+    @property
+    def primary_run_catches(self) -> list[int] | None:
+        """Practice counts in primary record order, only for streak edits."""
+        if not any(index is not None for index in self._edits):
+            return None
+        counts = [run.catches for run in self.primary_runs]
+        for index in self._edits:
+            if index is not None:
+                counts[index] -= 1
+        return counts
+
+    def _can_adjust_last(self) -> bool:
+        if not self.primary_runs:
+            return False
+        return self._edits.count(len(self.primary_runs) - 1) < self.primary_runs[-1].catches
 
     def handle_key(self, key: int, state: RealtimeState) -> None:
         if state.run_active:
             return
-        if key == ord("-") and self.removed < state.catches_total:
-            self.removed += 1
-        elif key == ord("u") and self.removed:
-            self.removed -= 1
+        if key == ord("u") and self._edits:
+            self._edits.pop()
+        elif self.removed < state.catches_total:
+            if key == ord("-"):
+                self._edits.append(None)
+            elif key == ord("s") and self._can_adjust_last():
+                self._edits.append(len(self.primary_runs) - 1)
+
+    def remove_hint(self) -> str:
+        if self._can_adjust_last():
+            return "[-] total -1  [s] last primary run & total -1"
+        return "[-] total -1"
 
     def hint(self, state: RealtimeState) -> str:
         if state.run_active or not state.catches_total:
             return ""
         if not self.removed:
-            return "[-] remove extra catch"
+            return self.remove_hint()
         score = state.catches_total - self.removed
-        return f"Practice {score}  [-] remove  [u] undo"
+        return f"Practice {score}  [u] undo"
 
 
 # Consecutive failed reads a webcam is allowed before it counts as gone: a
@@ -405,7 +435,10 @@ def run_live(
                 )
 
             if state.runs_completed > len(run_history):
-                for run in analyzer.run_records[len(run_history):]:
+                records = analyzer.run_records
+                if practice is not None:
+                    practice.primary_runs = records
+                for run in records[len(run_history):]:
                     run_history.append(run.catches)
                     best_run = max(best_run, run.catches)
 
@@ -436,8 +469,14 @@ def run_live(
                 hud.insert(1, f"{label}: {len(analyzer.pending_catch_times)}")
             if run_history and not state.run_active:
                 hud.append(f"Best primary run: {best_run} catches")
-            if display and practice is not None and (hint := practice.hint(state)):
-                hud.insert(1, hint)
+            if display and practice is not None:
+                if hint := practice.hint(state):
+                    hud.insert(1, hint)
+                    if 0 < practice.removed < state.catches_total:
+                        hud.insert(2, practice.remove_hint())
+                if counts := practice.primary_run_catches:
+                    recent = ", ".join(str(c) for c in counts[-5:])
+                    hud.append(f"Practice runs: {recent}  best {max(counts)}")
             if color_preview is not None:
                 hud.append(f"Tentative color catches: {color_preview.pending}")
             for i, line in enumerate(hud):
