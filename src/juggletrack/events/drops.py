@@ -139,12 +139,10 @@ def detect_drops(
             # from before the miss (thrown pre-drop, landing shortly after
             # due to reaction latency) don't count: they're artifacts of the
             # drop itself, not evidence the pattern survived it.
-            # A new start within the crossing's sampling uncertainty gives
-            # insufficient evidence that the pattern stopped at this instant.
             window_end = miss_t + collapse_factor * period
             continuation_ids = tuple(
                 a.id for a in run_arcs
-                if a.id != cand.id and miss_t - half_sample < a.t_start <= window_end
+                if a.id != cand.id and miss_t < a.t_start <= window_end
             )
             if not continuation_ids:
                 signals.append("periodicity_collapse")
@@ -163,7 +161,7 @@ def detect_drops(
                     run_continuation_ids=continuation_ids,
                     global_continuation_ids=tuple(
                         a.id for a in arcs
-                        if a.id != cand.id and miss_t - half_sample < a.t_start <= window_end
+                        if a.id != cand.id and miss_t < a.t_start <= window_end
                     ),
                     signals=tuple(signals),
                     emitted=emitted,

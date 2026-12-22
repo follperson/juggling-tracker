@@ -1,11 +1,12 @@
 import pytest
 
+from juggletrack.analyze import analyze_detections
 from juggletrack.arcs.extract import extract_arcs
 from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.events.drops import detect_drops
 from juggletrack.events.handline import estimate_hand_line
 from juggletrack.events.runs import segment_runs
-from juggletrack.sim import simulate_cascade
+from juggletrack.sim import CascadeParams, simulate_cascade
 from juggletrack.types import Arc, Run
 
 
@@ -312,8 +313,7 @@ def test_a_saved_run_is_judged_by_the_drop_rules_that_counted_it():
     assert detect_drops(arcs, [current], hand_line=0.53)[0] == []
 
 
-def test_contemporaneous_throw_is_insufficient_evidence_of_a_stop():
-    # The fall and the next launch cannot be ordered within half a sample.
+def test_a_throw_released_just_before_the_miss_does_not_hide_the_drop():
     candidate = _make_floor_candidate(0, 0.0)
     candidate = candidate.model_copy(update={"n_points": 40})
     _, miss = hand_line_crossings(candidate, 0.65)
@@ -322,7 +322,18 @@ def test_contemporaneous_throw_is_insufficient_evidence_of_a_stop():
               arc_ids=[0, 1], period_s=0.45, event_rules=2)
 
     drops, _ = detect_drops([candidate, following], [run], hand_line=0.65)
-    assert drops == []
+    assert [d.arc_id for d in drops] == [0]
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_a_ball_that_lands_without_a_bounce_is_a_drop(seed):
+    """The other hand throws almost as the ball falls past, and there is no
+    bounce to confirm the fall."""
+    params = CascadeParams(period_s=0.3, dwell_s=0.285, restitution=0.05, g=2.4 / 0.615**2)
+    clip = simulate_cascade(n_throws=16, params=params, noise=0.002, dropout=0.05,
+                            seed=seed, drop_at_throw=6 + seed)
+    drops = analyze_detections(clip.detections).drops
+    assert any(d.t == pytest.approx(clip.missed_catch_t, abs=0.05) for d in drops)
 
 
 @pytest.mark.parametrize("first_fall", [0, 1])
