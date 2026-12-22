@@ -44,6 +44,10 @@ _CLOCK_EPS_S = 1e-6
 # Two landings closer than event_match_tol in time but further apart than this
 # share of the frame width are different balls, such as one in each hand.
 _SAME_PLACE = 0.1
+# Two fits belong to one flight when their apex times agree to this share of the
+# shorter half flight. In a seven-ball cascade seen from the side, the next
+# ball's apex can come within a quarter of a half flight at the same place.
+_SAME_APEX_TIME = 0.125
 
 
 class _CatchObservation(NamedTuple):
@@ -491,15 +495,16 @@ class RealtimeAnalyzer:
                                                  self._now) for e in events]
                               for events in (throws, catches))
             self._confirm_flights("throw", thrown, self._now - freeze)
-            for index in self._confirm_flights("catch", caught, self._now - freeze):
-                if self.on_catch_confirmed is not None:
-                    self.on_catch_confirmed(caught[index].event, caught[index].arc, hand_line)
+            accepted = self._confirm_flights("catch", caught, self._now - freeze)
             if self.preview_catches:
                 self._update_preview([
                     (o.event.t, o.arc.t_end) for o in caught
                     if o.event.t > self._now - freeze + _CLOCK_EPS_S
                     and not any(self._same_event(o, k) for k in self._issued_flights["catch"])
                 ])
+            if self.on_catch_confirmed is not None:
+                for index in accepted:
+                    self.on_catch_confirmed(caught[index].event, caught[index].arc, hand_line)
         elif self.cfg.catch_matching == "persistent":
             self._confirm("throw", [e.t for e in throws], self._now - freeze)
             observations = self._confirm_persistent_catches(
@@ -691,37 +696,48 @@ class RealtimeAnalyzer:
         """Confirm each flight once, however its fit and hand crossing move.
 
         Only flights confirmed in earlier cycles suppress one, so two balls
-        first seen in the same cycle both count. A fit whose points have all
-        left the window cannot come back, so older flights are forgotten.
+        first seen in the same cycle both count. A ball that leaves the top of
+        the frame is fitted once rising and once falling, and the fall stays in
+        the window after the rise has left it, so flights are kept for two windows.
         """
         prior = self._issued_flights[kind] = [
-            o for o in self._issued_flights[kind] if o.arc.t_end >= self._now - self.cfg.window_s]
+            o for o in self._issued_flights[kind] if o.arc.t_end >= self._now - 2 * self.cfg.window_s]
         accepted = [i for i, o in enumerate(observations) if o.event.t <= horizon + _CLOCK_EPS_S
                     and not any(self._same_event(o, k) for k in prior)]
         accepted.sort(key=lambda i: observations[i].event.t)
         self._confirmed[kind].extend(observations[i].event.t for i in accepted)
-        # Callbacks and returned state may expose mutable fits.
+        # Callbacks and returned state may expose mutable events and fits.
         self._issued_flights[kind] = prior + [
-            observations[i]._replace(arc=observations[i].arc.model_copy()) for i in accepted]
+            o._replace(event=o.event.model_copy(), arc=o.arc.model_copy())
+            for o in (observations[i] for i in accepted)]
         return accepted
 
     def _same_event(self, a: _CatchObservation, b: _CatchObservation) -> bool:
-        return (abs(a.event.t - b.event.t) <= self.cfg.event_match_tol
-                and abs(a.event.x - b.event.x) <= _SAME_PLACE) or self._same_apex(a, b)
+        """Whether two throws, or two landings, are one ball's.
+
+        Balls of a cascade cross near one apex and part toward opposite hands,
+        so one flight's fits must also agree on where the ball is at `a`'s time.
+        """
+        if abs(a.event.t - b.event.t) <= self.cfg.event_match_tol and abs(a.event.x - b.event.x) <= _SAME_PLACE:
+            return True
+        return abs(a.event.x - b.arc.x_at(a.event.t)) <= _SAME_PLACE and self._same_apex(a, b, _SAME_APEX_TIME)
 
     def _same_persistent_flight(self, a: _CatchObservation, b: _CatchObservation) -> bool:
         """Frozen PR53 ea45194 geometry; local arc IDs never denote identity."""
-        return abs(a.event.t - b.event.t) <= self.cfg.event_match_tol or self._same_apex(a, b)
+        return abs(a.event.t - b.event.t) <= self.cfg.event_match_tol or (
+            abs(a.event.x - b.event.x) <= .1 and self._same_apex(a, b, .25))
 
     @staticmethod
-    def _same_apex(a: _CatchObservation, b: _CatchObservation) -> bool:
-        """Whether two fits have one apex, which holds still while the hand line moves."""
+    def _same_apex(a: _CatchObservation, b: _CatchObservation, within: float) -> bool:
+        """Whether two fits have one apex, which holds still while the hand line moves.
+
+        `within` limits the difference in time, as a share of the shorter half flight.
+        """
         aa, ba = a.arc.apex_t(), b.arc.apex_t()
         ar, br = a.hand_line - a.arc.apex_y(), b.hand_line - b.arc.apex_y()
         return (
-            abs(aa - ba) <= .25 * min(abs(a.event.t - aa), abs(b.event.t - ba))
+            abs(aa - ba) <= within * min(abs(a.event.t - aa), abs(b.event.t - ba))
             and abs(a.arc.apex_y() - b.arc.apex_y()) <= .3 * min(ar, br)
-            and abs(a.event.x - b.event.x) <= .1
             and abs(a.arc.x_at(aa) - b.arc.x_at(ba)) <= .03
         )
 

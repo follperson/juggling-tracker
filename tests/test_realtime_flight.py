@@ -7,33 +7,46 @@ from juggletrack.pipeline import realtime
 from juggletrack.types import Detection, SessionResult
 
 
-def _count(monkeypatch, matcher, flights, hand_lines=(.53, .53)):
-    """Feed two balls' points and let the second flight's fit appear 7 frames after the first's.
+def _fit(start, end, x, speed, top, y=.4):
+    """A fit to one ball from frame `start` to `end` at 25 fps, with its apex at (x, y) at `top` seconds."""
+    ts = [frame / 25 for frame in range(start, end + 1)]
+    return fit_arc(points_array([Detection(frame_idx=0, t=t, x=x + speed * (t - top),
+                                           y=y + .5 * (t - top)**2) for t in ts]))
 
-    Each flight is (first frame, last frame, x at the apex, x speed, apex time).
+
+def _replay(monkeypatch, matcher, first, second, hand_lines=(.53, .53), change_s=4.12, end_s=4.2):
+    """Run live mode while the window's one fit is `first`, then `second` from change_s on.
+
+    Returns the final state and the pending catches shown after each frame from change_s on.
     """
-    def ball(frame, flight):
-        _, _, x, speed, top = flight
-        t = frame / 25
-        return Detection(frame_idx=frame, t=t, x=x + speed * (t - top), y=.4 + .5 * (t - top)**2)
-
     def analyze(dets, config, *, whole_recording):
-        if frame < 96:
-            return SessionResult(meta={"t_last": frame / 25})
-        second = frame >= 103
-        start, end, *_ = flights[second]
-        arc = fit_arc(points_array([ball(f, flights[second]) for f in range(start, end + 1)]))
-        return SessionResult(arcs=[arc], hand_line_y=hand_lines[second], meta={"t_last": frame / 25})
+        arcs = [] if now < 3.84 else [_fit(*(second if now >= change_s else first))]
+        return SessionResult(arcs=arcs, hand_line_y=hand_lines[now >= change_s], meta={"t_last": now})
 
     monkeypatch.setattr(realtime, "analyze_detections", analyze)
     analyzer = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(
         cadence_frames=1, hand_line_ema_alpha=1., catch_matching=matcher, analyze=AnalyzeConfig(min_arcs=1)))
-    reports = []
-    analyzer.on_catch_confirmed = lambda event, arc, hand: reports.append(event.t)
-    for frame in range(104):
-        analyzer.feed([], frame / 25)
+    analyzer.preview_catches = True
+    reports, pending = [], []
+
+    def spoil(event, arc, hand):
+        reports.append(event.t)
+        if matcher == "flight":  # a callback's edits must not reach the count
+            event.t, arc.cy = 99., 9.
+
+    analyzer.on_catch_confirmed = spoil
+    for frame in range(round(end_s * 25) + 1):
+        now = frame / 25
+        analyzer.feed([], now)
+        if now >= change_s:
+            pending.append(analyzer.pending_catch_times)
     final = analyzer.finalize()
     assert len(reports) == final.catches_total
+    return final, pending
+
+
+def _count(*args, **kwargs):
+    final, _ = _replay(*args, **kwargs)
     return final.catches_total, final.throws_total
 
 
@@ -41,20 +54,63 @@ def _count(monkeypatch, matcher, flights, hand_lines=(.53, .53)):
 def test_a_flight_fitted_again_counts_once(monkeypatch, matcher, expected):
     # The hand line moves from .45 to .53 between the fits, which moves the
     # throw and the catch by more than the time tolerance.
-    flights = [(42, 58, .5, .1, 2.), (45, 61, .5, .1, 2.)]
-    assert _count(monkeypatch, matcher, flights, hand_lines=(.45, .53)) == expected
+    fits = (42, 58, .5, .1, 2.), (45, 61, .5, .1, 2.)
+    assert _count(monkeypatch, matcher, *fits, hand_lines=(.45, .53)) == expected
+
+
+def test_a_confirmed_flight_is_not_pending_when_its_landing_moves_later(monkeypatch):
+    # The landing confirms at 2.32 s, then moves to 2.51 s, which is too recent to confirm.
+    fits = (42, 58, .5, .1, 2.), (45, 61, .5, .1, 2.)
+    final, pending = _replay(monkeypatch, "flight", *fits, (.45, .53), change_s=3.88)
+    assert final.catches_total == 1
+    assert not any(pending)
+
+
+def test_a_wide_flight_counts_once_when_the_hand_line_moves(monkeypatch):
+    # The landing moves .16 of the frame width with the hand line.
+    fit = (41, 59, .5, .8, 2.)
+    assert _count(monkeypatch, "flight", fit, fit, hand_lines=(.45, .53)) == (1, 1)
+
+
+def test_landings_that_agree_in_time_and_place_count_once(monkeypatch):
+    # The apexes are .1 s apart, too far for one flight.
+    fits = (38, 62, .5, .1, 2.), (41, 65, .5, .1, 2.1)
+    assert _count(monkeypatch, "flight", *fits) == (1, 1)
+
+
+def test_a_flight_that_leaves_the_frame_counts_once_after_its_rise_leaves_the_window(monkeypatch):
+    # The rise ends at 1.36 s and the fall starts at 2.48 s, so from 9.4 s the
+    # eight-second window holds the fall alone.
+    rise, fall = (27, 34, .5, .1, 2.), (62, 72, .5, .1, 2.)
+    assert _count(monkeypatch, "flight", rise, fall, (.85, .85), change_s=5., end_s=9.8) == (1, 1)
 
 
 @pytest.mark.parametrize("matcher, expected", [("time", (1, 1)), ("flight", (2, 2))])
 def test_balls_landing_in_both_hands_at_once_both_count(monkeypatch, matcher, expected):
-    flights = [(38, 62, .35, .01, 2.), (39, 63, .65, .01, 2.04)]
-    assert _count(monkeypatch, matcher, flights) == expected
+    fits = (38, 62, .35, .01, 2.), (39, 63, .65, .01, 2.04)
+    assert _count(monkeypatch, matcher, *fits) == expected
 
 
-@pytest.mark.parametrize("second", [
-    pytest.param((38, 62, .56, .1, 2.), id="tops-side-by-side"),
-    pytest.param((43, 67, .5, .1, 2.2), id="same-path-later"),
+NARROW = (33, 67, .5, .01, 2.), (37, 71, .5, .01, 2.16)  # the next ball in a narrow, high pattern
+
+
+@pytest.mark.parametrize("first, second, hand_y", [
+    pytest.param((38, 62, .5, .01, 2.), (38, 62, .62, .01, 2.), .53, id="columns-side-by-side"),
+    pytest.param((38, 62, .5, .1, 2.), (43, 67, .5, .1, 2.2), .53, id="same-path-later"),
+    pytest.param((38, 62, .5, .4, 2.), (40, 64, .5, -.4, 2.04), .53, id="crossing-at-one-apex"),
+    pytest.param((25, 75, .5, .01, 2., .1), (29, 79, .56, .01, 2.156, .1), .95, id="slow-columns-a-moment-apart"),
+    pytest.param(*NARROW, .72, id="next-ball-in-a-narrow-pattern"),
+    pytest.param((27, 73, .5, .01, 2.), (35, 65, .5, .01, 2., .65), .85, id="high-and-low-throw-with-tops-in-line"),
 ])
-def test_neighboring_flights_both_count(monkeypatch, second):
-    catches, _ = _count(monkeypatch, "flight", [(38, 62, .5, -.1, 2.), second])
-    assert catches == 2
+def test_neighboring_flights_both_count(monkeypatch, first, second, hand_y):
+    late = dict(change_s=5., end_s=5.2)
+    assert _count(monkeypatch, "flight", first, second, (hand_y, hand_y), **late) == (2, 2)
+
+
+def test_persistent_matching_keeps_its_own_limits(monkeypatch):
+    # A quarter of a half flight between apexes, and .1 of the width between landings.
+    final, _ = _replay(monkeypatch, "persistent", *NARROW, (.72, .72), change_s=4.6, end_s=4.8)
+    assert final.catches_total == 1
+    wide = (41, 59, .5, .8, 2.)
+    final, _ = _replay(monkeypatch, "persistent", wide, wide, (.45, .53))
+    assert final.catches_total == 2
