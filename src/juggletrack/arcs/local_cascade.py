@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from juggletrack.arcs.extract import fit_gravity_range
+from juggletrack.arcs.extract import _USUAL_G_MAX, fit_gravity_range
 from juggletrack.arcs.recover import propose_apex_flights
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
@@ -99,17 +99,48 @@ def recover_local_flights(
         link_max_dist=link_max_dist, static_cell=static_cell,
         static_max_span_s=static_max_span_s,
     )
-    # `_verify` rejects a whole group for one flight with the wrong gravity.
-    g_range = fit_gravity_range(g_range, [a.ay for a in proposed])
-    candidates = []
-    for a in sorted(proposed, key=lambda a: a.t_start):
-        if (a.n_points < min_points or a.duration() < min_duration
-                or not g_range[0] / 2 <= a.ay <= g_range[1] / 2
-                or abs(a.bx) > .6 or a.rmse > resid_tol):
-            continue
+    plausible = [
+        a for a in sorted(proposed, key=lambda a: a.t_start)
+        if a.n_points >= min_points and a.duration() >= min_duration
+        and g_range[0] <= 2 * a.ay <= g_range[1]
+        and abs(a.bx) <= .6 and a.rmse <= resid_tol
+        and min(a.y_at(a.t_start), a.y_at(a.t_end)) - a.apex_y() >= 2 * resid_tol
+    ]
+    found = []
+    for stretch in _split_at_gaps(plausible, link_max_dt):
+        fitted = fit_gravity_range(
+            g_range, [a.ay for a in stretch], [a.duration() for a in stretch],
+        )[1]
+        # `_verify` rejects a whole group for one flight with the wrong gravity,
+        # so a higher limit counts only where it finds more flights.
+        trials = [
+            _verified_groups([a for a in stretch if 2 * a.ay <= top],
+                             resid_tol, link_max_dt, alternating_subgroups)
+            for top in (_USUAL_G_MAX, fitted)
+        ]
+        found.extend(max(trials, key=lambda groups: sum(len(g.arcs) for g in groups)))
+    return found
+
+
+def _split_at_gaps(flights: list[Arc], max_dt: float) -> list[list[Arc]]:
+    """Cut flights, in order of start, wherever none is seen for ``max_dt``."""
+    groups: list[list[Arc]] = []
+    end = -float("inf")
+    for a in flights:
+        if a.t_start > end + max_dt:
+            groups.append([])
+        groups[-1].append(a)
+        end = max(end, a.t_end)
+    return groups
+
+
+def _verified_groups(
+    flights: list[Arc], resid_tol: float, link_max_dt: float, alternating_subgroups: bool,
+) -> list[LocalFlightGroup]:
+    """Group ``flights``, in order of start, and keep the groups that pass `_verify`."""
+    candidates: list[Arc] = []
+    for a in flights:
         apex = a.apex_t()
-        if min(a.y_at(a.t_start), a.y_at(a.t_end)) - a.apex_y() < 2 * resid_tol:
-            continue
         # Reject repeated proposals for one apex/trajectory before they can
         # supply a false quorum. Distinct crossing flights disagree in x(t).
         if any(b.t_start <= apex <= b.t_end
@@ -117,15 +148,8 @@ def recover_local_flights(
                and abs(b.y_at(apex) - a.apex_y()) < 2 * resid_tol for b in candidates):
             continue
         candidates.append(a)
-    groups: list[list[Arc]] = []
-    end = -float("inf")
-    for a in candidates:
-        if a.t_start > end + link_max_dt:
-            groups.append([])
-        groups[-1].append(a)
-        end = max(end, a.t_end)
     verified_groups = []
-    for group in groups:
+    for group in _split_at_gaps(candidates, link_max_dt):
         verified = _verify(group, resid_tol)
         if verified is not None:
             verified_groups.append(verified)
