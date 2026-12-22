@@ -1,11 +1,13 @@
 import numpy as np
 import pytest
 
+from juggletrack.analyze import analyze_detections
 from juggletrack.arcs import extract
 from juggletrack.arcs.extract import (
     _EM_TIME_MARGIN,
     _apexes,
     _em_assign_refit,
+    _follow_falls,
     _gravity_prune,
     _grow_flight,
     _link_fragments,
@@ -23,7 +25,8 @@ from juggletrack.arcs.extract import (
     filter_static_detections,
 )
 from juggletrack.arcs.fit import fit_arc, points_array, x_residuals, y_residuals
-from juggletrack.sim import simulate_cascade
+from juggletrack.events.catches import landing_catches
+from juggletrack.sim import CascadeParams, simulate_cascade
 from juggletrack.types import Arc, Detection
 
 
@@ -424,6 +427,39 @@ def test_drop_scenario_arc_reaches_floor():
     assert 1 <= len(floor_arcs) <= 2
     main = min(floor_arcs, key=lambda a: a.t_start)
     assert main.t_end == pytest.approx(r.drop_t, abs=0.08)
+
+
+@pytest.mark.parametrize("slowed, held, noise, dropout, seed", [
+    (1, True, 0.004, 0.05, 94),
+    (1, False, 0.006, 0.1, 11),
+    (2, False, 0.003, 0.02, 7),
+])
+def test_a_missed_ball_is_a_drop_and_not_a_catch(slowed, held, noise, dropout, seed):
+    """At normal speed the linker swaps this ball for another just before the
+    hands, and the rest of its fall is set aside as a ball in a hand. At half
+    speed the flight is still growing when the fitting passes end. Either way
+    its arc stops near the hands unless the fall is followed."""
+    p = CascadeParams(period_s=0.45 * slowed, dwell_s=0.25 * slowed, g=2 / slowed**2)
+    r = simulate_cascade(n_throws=14, params=p, noise=noise, dropout=dropout, include_held=held,
+                         seed=seed, drop_at_throw=5 + seed % 6)
+    result = analyze_detections(r.detections)
+    tol = 0.15 * p.flight_s
+    assert not [c.t for c in landing_catches(result) if abs(c.t - r.missed_catch_t) <= tol]
+    assert [d.t for d in result.drops] == [pytest.approx(r.missed_catch_t, abs=tol)]
+
+
+@pytest.mark.parametrize("depth, followed", [(0.17, False), (0.25, True)])
+def test_a_deep_catch_is_not_followed_as_a_fall(depth, followed):
+    """A ball sinking with a deep hand stays on its parabola for a while."""
+    line, ay, rise = 0.6, 1.0, 1.0
+    fall = rise / 2 + ((rise / 2) ** 2 + depth / ay) ** 0.5
+    t = np.append(np.arange(0.0, fall, 1 / 30), fall)
+    path = np.column_stack([t, 0.4 + 0.1 * t, line - rise * t + ay * t**2, np.ones_like(t)])
+    arc = fit_arc(path[t <= rise])
+    peers = [arc.model_copy(update={"t_start": 10.0 * i, "t_end": 10.0 * i + rise}) for i in (1, 2, 3)]
+    out = _follow_falls(path, [arc, *peers], 0.02)
+    assert out[0].t_end == pytest.approx(fall if followed else arc.t_end)
+    assert out[1:] == peers
 
 
 def test_held_balls_produce_no_arcs():

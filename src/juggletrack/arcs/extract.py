@@ -12,7 +12,8 @@ from typing import Literal, NamedTuple
 import numpy as np
 
 from juggletrack.arcs.fit import fit_arc, points_array, x_residuals, y_residuals
-from juggletrack.events.catches import derive_events
+from juggletrack.events import FLOOR_MARGIN
+from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.events.handline import estimate_hand_line
 from juggletrack.types import Arc, Detection
 
@@ -253,6 +254,8 @@ def extract_arcs(
             linked_points, arcs, cuts, g_range=g_range, resid_tol=resid_tol,
             min_points=min_points, min_duration=min_duration, max_abs_bx=max_abs_bx,
         )
+
+    arcs = _follow_falls(linked_points, arcs, resid_tol)
 
     # Real, distinct ids are required before the split-stitch pass: every
     # arc up to this point still carries fit_arc's default id=-1, which
@@ -594,6 +597,54 @@ def _preserves_catch_witnesses(arcs: list[Arc], candidate: Arc) -> bool:
         if derive_events([arc], before)[1] and not derive_events([arc], after)[1]:
             return False
     return True
+
+
+def _follow_falls(arr: np.ndarray, arcs: list[Arc], resid_tol: float) -> list[Arc]:
+    """Extend each flight whose ball was seen to fall past the hands.
+
+    A missed ball stays on its parabola down to the floor, but its arc can
+    stop near the hands and look caught. When the linker swaps two balls just
+    before the hands, the rest of the fall is set aside as a ball in a hand
+    (`_in_hand`). In slow motion a flight can still be growing when the fitting
+    passes end. So this reads every point in ``arr``, set aside or not, and
+    follows the parabola until no point lies on it for `_EM_TIME_MARGIN`.
+
+    A ball in a hand leaves the parabola, but a deep catch can stay on it for
+    a while. So a fall counts only once it is twice `FLOOR_MARGIN` below the
+    median lower end of the flights. At one `FLOOR_MARGIN`, live replay
+    reported a caught ball as dropped on two of the labelled clips.
+    """
+    if not arcs:
+        return arcs
+    fallen = float(np.median([max(a.peer_hand_heights()) for a in arcs])) + 2 * FLOOR_MARGIN
+    t = arr[:, 0]
+
+    def on_path(arc: Arc, lo: int, hi: int) -> np.ndarray:
+        window = arr[lo:hi]
+        residual = np.maximum(y_residuals(arc, window), x_residuals(arc, window))
+        return window[residual <= 2 * resid_tol]
+
+    out: list[Arc] = []
+    for arc in arcs:
+        out.append(arc)
+        leaves_frame = hand_line_crossings(arc, 1.0)
+        if leaves_frame is None or arc.vy_at(arc.t_end) <= 0 or arc.y_at(arc.t_end) > fallen:
+            continue
+        lo = np.searchsorted(t, arc.t_start, side="left")
+        mid = np.searchsorted(t, arc.t_end, side="right")
+        hi = np.searchsorted(t, leaves_frame[1] + _EM_TIME_MARGIN, side="right")
+        fall = on_path(arc, mid, hi)
+        gaps = np.flatnonzero(np.diff(fall[:, 0], prepend=arc.t_end) > _EM_TIME_MARGIN)
+        fall = fall[: gaps[0]] if len(gaps) else fall
+        if len(fall) == 0 or fall[-1, 2] <= fallen:
+            continue
+        try:
+            longer = fit_arc(np.concatenate((on_path(arc, lo, mid), fall)))
+        except ValueError:
+            continue
+        if longer.rmse <= resid_tol and abs(longer.ay - arc.ay) <= _GRAVITY_BAND * arc.ay:
+            out[-1] = longer
+    return out
 
 
 def _keeps_falling(pts: np.ndarray, gravity: float, resid_tol: float) -> bool:

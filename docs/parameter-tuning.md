@@ -41,6 +41,14 @@ apex and restores it once the other arcs have settled. Its points must be
 unclaimed, its gravity must agree with at least four other flights, and it must
 not cost a catch that already counted. `recovery_mode="off"` leaves this step out.
 
+**Falls past the hands.** The arc of a missed ball can stop near the hands and look
+caught, because the points of its fall were set aside as a ball in a hand or because
+the fitting passes ended first. `_follow_falls` follows each falling flight along its
+own parabola through every detection. It extends the arc when the ball is seen more
+than twice `FLOOR_MARGIN` below the median lower end of the flights. At one
+`FLOOR_MARGIN`, live replay reported a caught ball as dropped on `ss552_id_091`
+(29.7 s) and `ss5_id_412` (9.5 s).
+
 **Witness margin.** A catch counts when its falling hand-line crossing lies within
 `catch_witness_margin` of the arc's last detection. The margin is
 `max(0.15 s, 0.15 x flight)`, where the flight runs from the rising to the falling
