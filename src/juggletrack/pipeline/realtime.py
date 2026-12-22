@@ -24,6 +24,7 @@ from math import hypot
 from statistics import median
 from typing import Literal, NamedTuple
 
+import numpy as np
 from pydantic import BaseModel, Field, model_validator
 
 from juggletrack.analyze import AnalyzeConfig, _events_from_arcs, analyze_detections
@@ -74,7 +75,9 @@ class RealtimeConfig(BaseModel):
     # treats throws alike. "time" compares times only.
     # Persistent matching compares fitted flight geometry across analysis windows
     # and can retain a repeated observation during a continuing regular cascade.
-    catch_matching: Literal["flight", "time", "persistent", "shared"] = "flight"
+    # "carry" adds an experimental check for a spurious flight stitched from
+    # another ball's launch and motion in the hand after a catch.
+    catch_matching: Literal["flight", "time", "persistent", "shared", "carry"] = "flight"
     # Left-edge guard (symmetric with the freeze horizon's right-edge guard):
     # an arc whose t_start falls within `edge_pad` of the window's trailing
     # cut (`now - window_s`) had its early history trimmed by the sliding
@@ -363,7 +366,7 @@ class RealtimeAnalyzer:
 
     def _analyze(self, *, freeze: float, drop_freeze: float) -> None:
         t0 = time.perf_counter()
-        use_members = self.cfg.catch_matching == "shared"
+        use_members = self.cfg.catch_matching in ("shared", "carry")
         token = record_members.set(use_members)
         try:
             session = analyze_detections(list(self._buffer), self.cfg.analyze, whole_recording=False)
@@ -490,11 +493,17 @@ class RealtimeAnalyzer:
             )
 
         self.pending_catch_times = ()
-        if self.cfg.catch_matching == "flight":
+        if self.cfg.catch_matching in ("flight", "carry"):
             by_id = {a.id: a for a in session.arcs}
             thrown, caught = ([_CatchObservation(e, by_id[e.arc_id], hand_line, self._source_frame,
                                                  self._now) for e in events]
                               for events in (throws, catches))
+            if self.cfg.catch_matching == "carry":
+                # IDs identify fits only inside this window. Exclude their
+                # pending events and previews. Earlier confirmations stand.
+                carries = self._carry_ids(thrown, caught)
+                thrown = [o for o in thrown if o.arc.id not in carries]
+                caught = [o for o in caught if o.arc.id not in carries]
             self._confirm_flights("throw", thrown, self._now - freeze)
             accepted = self._confirm_flights("catch", caught, self._now - freeze)
             if self.preview_catches:
@@ -691,6 +700,73 @@ class RealtimeAnalyzer:
             known.append(et)
             accepted.append(index)
         return accepted
+
+    def _carry_ids(self, thrown: list[_CatchObservation], caught: list[_CatchObservation]) -> set[int]:
+        """Find a weak rise joined across an unwitnessed apex to a slowing hand."""
+        carries: set[int] = set()
+        # Extraction can lose a supporting flight for one cycle. A previously
+        # confirmed observation still witnesses its original samples, even
+        # when the current window reuses its ID for another fit.
+        launches = thrown + self._issued_flights["throw"]
+        landings = list(self._issued_flights["catch"])
+        for obs in sorted(caught, key=lambda o: o.event.t):
+            if self._is_carry(obs, launches, landings):
+                carries.add(obs.arc.id)
+            else:
+                landings.append(obs)
+        return carries
+
+    def _is_carry(self, obs: _CatchObservation, launches: list[_CatchObservation],
+                  landings: list[_CatchObservation]) -> bool:
+        cfg = self.cfg.analyze
+        arc = obs.arc
+        if not isinstance(arc, SupportedArc):
+            return False
+        top = arc.apex_t()
+        up = [p for p in arc._members if p[0] <= top]
+        fall: dict[float, list[float]] = {}
+        for t, _, y in arc._members:
+            if t > top:
+                fall.setdefault(t, []).append(y)
+        if not up or len(fall) < max(3, cfg.min_points):
+            return False
+        first = min(fall)
+        if first - max(t for t, _, _ in up) <= cfg.link_max_dt or max(fall) - first < cfg.min_duration:
+            return False
+        # A landing at the start of the descent can explain later hand
+        # motion. Don't use a fit already rejected in this window.
+        if not any(o.arc.apex_t() < arc.t_start
+                   and top < o.event.t < obs.event.t
+                   and abs(o.event.t - first) <= self.cfg.event_match_tol
+                   and abs(o.event.x - arc.x_at(o.event.t)) <= _SAME_PLACE for o in landings):
+            return False
+        # Multiple boxes at one instant don't establish upward motion.
+        # Keep a rise witnessed in two frames outside the apex tolerance,
+        # even where two paths cross. Never extrapolate the other flight.
+        rise = [(t, x, y) for t, x, y in up if y > arc.apex_y() + cfg.resid_tol]
+        if len({t for t, _, _ in rise}) != 1:
+            return False
+        if not any(self._explains_rise(o.arc, arc, rise) for o in launches):
+            return False
+        # A free ball accelerates downwards. Give each source timestamp
+        # one vote, regardless of the number of overlapping detector boxes.
+        times = sorted(fall)
+        coeff, _, rank, *_ = np.polyfit(np.asarray(times) - first, [median(fall[t]) for t in times],
+                                         2, full=True)
+        # Require a measurable shortfall from the initial constant-velocity
+        # projection. Small errors in box centers can flip the sign alone.
+        return rank == 3 and -coeff[0] * (times[-1] - first)**2 > cfg.resid_tol
+
+    def _explains_rise(self, other: Arc, arc: Arc, rise: list[tuple[float, float, float]]) -> bool:
+        """A higher, overlapping flight was observed at the same instant."""
+        t = rise[0][0]
+        if not (isinstance(other, SupportedArc) and other.t_start < t
+                and arc.apex_t() < other.apex_t() <= other.t_end and other.apex_y() < arc.apex_y()):
+            return False
+        if not any(s == t for s, _, _ in other._members):
+            return False
+        return all(max(abs(x - other.x_at(t)), abs(y - other.y_at(t))) <= self.cfg.analyze.resid_tol
+                   for _, x, y in rise)
 
     def _confirm_flights(self, kind: str, observations: list[_CatchObservation],
                          horizon: float) -> list[int]:
