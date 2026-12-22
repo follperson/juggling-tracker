@@ -8,6 +8,7 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -99,6 +100,11 @@ class PracticeScore:
         return f"Practice {score}  [-] remove  [u] undo"
 
 
+# Consecutive failed reads a webcam is allowed before it counts as gone: a
+# dropped frame is a transient hiccup, not a stopped camera.
+_WEBCAM_READ_RETRIES = 3
+
+
 class SourceOpenError(ValueError):
     """The capture could not open the source."""
 
@@ -113,10 +119,15 @@ def _camera_setup(cap, detector: BallDetector) -> None:
     check = FramingCheck()
     start = time.monotonic()
     idx = 0
+    read_retries_left = _WEBCAM_READ_RETRIES
     while True:
         ok, frame = cap.read()
         if not ok:
+            if read_retries_left > 0:
+                read_retries_left -= 1
+                continue
             raise SetupCancelled("Camera stopped during setup")
+        read_retries_left = _WEBCAM_READ_RETRIES
         t = time.monotonic() - start
         message = check.preview(frame, t, detector.detect(frame, idx, t))
         idx += 1
@@ -162,6 +173,7 @@ def run_live(
     color_preview=None,
     practice: PracticeScore | None = None,
     check_framing: bool = False,
+    preview_catches: bool = False,
 ) -> tuple[RealtimeState, float]:
     """Run the realtime engine over a webcam (``source: int``) or file
     (``source: str``) until the stream ends, ``max_frames`` is reached,
@@ -203,6 +215,7 @@ def run_live(
             expected_file_frames=expected_frames if is_file else None,
         )
     analyzer = RealtimeAnalyzer(config)
+    analyzer.preview_catches = preview_catches
     color = None
     if recovery_profiles:
         from juggletrack.pipeline.live_color import LiveColorRecovery
@@ -299,11 +312,9 @@ def run_live(
     prev_msec = 0.0
     last_good_t = 0.0
     last_good_idx = 0
-    # Bounded retry for a transient webcam read failure (a dropped frame
-    # shouldn't immediately conclude the camera is gone); file sources
-    # never retry -- a file read failure is end-of-stream or corruption,
-    # not a transient hiccup.
-    read_retries_left = 3
+    # File sources never retry: a file read failure is end-of-stream or
+    # corruption, not a transient hiccup.
+    read_retries_left = _WEBCAM_READ_RETRIES
     try:
         if check_framing:
             try:
@@ -321,7 +332,7 @@ def run_live(
                     continue
                 stream_ended = True
                 break
-            read_retries_left = 3
+            read_retries_left = _WEBCAM_READ_RETRIES
             now_wall = time.monotonic()
             if t_wall0 is None:
                 # Anchor AFTER the first successful read, not before
@@ -420,6 +431,9 @@ def run_live(
             if state.run_active and run_history:
                 shown = state.model_copy(update={"catches_current_run": analyzer.current_streak})
             hud = _hud_lines(shown, run_history, fps_ema)
+            if preview_catches:
+                label = "Pending primary catches" if color is not None else "Pending catches"
+                hud.insert(1, f"{label}: {len(analyzer.pending_catch_times)}")
             if run_history and not state.run_active:
                 hud.append(f"Best primary run: {best_run} catches")
             if display and practice is not None and (hint := practice.hint(state)):
@@ -460,7 +474,10 @@ def run_live(
     finally:
         cap.release()
         if display:
-            cv2.destroyAllWindows()
+            # OpenCV without window support raises here, which would replace
+            # whatever error is already ending the session.
+            with suppress(cv2.error):
+                cv2.destroyAllWindows()
         # A file whose reads failed well short of its own reported frame
         # count likely hit a decode problem partway through, not a clean
         # end-of-stream. 90%: tolerates a handful of trailing frames a

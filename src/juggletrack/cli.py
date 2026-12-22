@@ -1523,6 +1523,10 @@ def live(
         help="Experimental shared matching suppresses repeat counts from overlapping fits. "
              "Persistent matching checks flight geometry and can retain recurring cascade catches.",
     ),
+    preview_catches: bool = typer.Option(
+        False, "--preview-catches",
+        help="Show pending catches separately on the HUD. These estimates can disappear.",
+    ),
     preview_color_catches: bool = typer.Option(False, "--preview-color-catches",
         help="Show tentative color catches before confirmation and save their outcomes in --out."),
     learn_colors_for: float | None = typer.Option(
@@ -1704,6 +1708,7 @@ def live(
             src, detector, config=config,
             display=display, max_frames=max_frames, practice=practice,
             **({"check_framing": True} if check_framing else {}),
+            **({"preview_catches": True} if preview_catches else {}),
             **({"recovery_profiles": profiles, "recovery_after": live_recovery_after} if profiles else {}),
             **({"learn_colors_for": learn_colors_for, "color_enrollment": enrollment,
                 "calibration_detector": calibration_detector}

@@ -646,6 +646,52 @@ def test_live_command_file_replay(workspace):
     assert record["end_t"] == saved["t"]
 
 
+def test_live_preview_is_a_separate_hud_line_only(workspace, monkeypatch):
+    from juggletrack.cli import app
+
+    _, video, dets, tmp = workspace
+    labels = []
+    monkeypatch.setattr("juggletrack.pipeline.live.draw_hud",
+                        lambda frame, text, **kwargs: labels.append(text))
+    saved = []
+    for mode, flags in [("normal", []), ("preview", ["--preview-catches"])]:
+        labels.clear()
+        out = tmp / mode
+        result = runner.invoke(app, [
+            "live", str(video), "--detections", str(dets), "--no-display",
+            "--catch-events", "--out", str(out), *flags,
+        ])
+        assert result.exit_code == 0, result.output
+        pending = [line for line in labels if line.startswith("Pending catches")]
+        if flags:
+            assert pending[0] == "Pending catches: 0"
+            assert "Pending catches: 1" in pending
+        else:
+            assert not pending
+        session = json.loads((out / "live_session.json").read_text())
+        session.pop("last_analysis_ms")
+        saved.append(session)
+    assert saved[0] == saved[1]
+
+
+def test_live_command_saves_the_drop_that_ended_a_streak(tmp_path):
+    from juggletrack.cli import app
+
+    sim = simulate_cascade(n_throws=12, drop_at_throw=11)
+    video, dets, out = tmp_path / "drop.mp4", tmp_path / "dets.jsonl", tmp_path / "live_out"
+    write_test_video(video, n_frames=330, fps=30.0)
+    save_detections_jsonl(sim.detections, dets)
+    result = runner.invoke(app, [
+        "live", str(video), "--detections", str(dets), "--no-display", "--out", str(out),
+    ])
+    assert result.exit_code == 0, result.output
+    assert "1 runs, 11 catches, 1 drops" in result.output
+    saved = json.loads((out / "live_session.json").read_text())
+    record, = saved["primary_runs"]["records"]
+    assert record["end_reason"] == "close"
+    assert record["drops"] == saved["drops_total"] == 1
+
+
 def test_live_command_detections_with_webcam_index_rejected(workspace):
     """S7: --detections replays a saved detections.jsonl keyed by frame_idx
     against FILE-source frame timestamps (see FakeDetector); a webcam

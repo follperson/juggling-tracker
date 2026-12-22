@@ -36,6 +36,13 @@ Live webcam demo (press `q` to quit; prints the session summary):
 uv run juggletrack live 0 --model models/juggletrack-v3/best.pt --display
 ```
 
+To see an early estimate while you juggle, add `--preview-catches`.
+The live window shows **Pending catches** separately while the tracker
+checks recent landings. The number can fall when a catch confirms or
+a candidate disappears. A dropped ball may briefly show as pending.
+The streak, history and saved totals still use confirmed catches.
+With color recovery, the preview covers primary catches only.
+
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears
 near an edge, the preview may suggest tilting up or stepping back. When
@@ -72,10 +79,13 @@ With `live --out DIR`, sessions with completed runs include
 tracker closed the run, and confirmed catches, throws and drops. Each
 confirmation counts at most once. The streak uses confirmations issued
 since the previous close whose estimated times are at or after the fitted
-start. When starts overlap a previous streak, a late confirmation can
-therefore belong to the newer one. The last confirmed catch may have a
-fitted landing just past the final frame. Events before a fitted start or confirmed late
-can leave the run totals below the session totals. A short pause can merge
+start. When starts overlap a previous streak, a late catch or throw can
+therefore belong to the newer one. A drop takes longer to confirm than a
+streak takes to close, so a late drop is added to the streak that was active
+when the ball fell, even after that streak closed. The last confirmed catch
+may have a fitted landing just past the final frame. Catches and throws
+confirmed late, and events outside every streak, can leave the run totals
+below the session totals. A short pause can merge
 two attempts. The end reason is `close` after the waiting period or
 `finalize` when you stop, so the end time is approximate.
 
@@ -92,7 +102,10 @@ python3 scripts/record_webcam.py --out ~/Movies/practice/take-01 \
 
 The helper requests 720p at 30 fps and saves a silent, unannotated `raw.mp4`.
 Press Ctrl-C once to finish a take early. Let the recorder check the video
-and print its saved path before starting the next take.
+and print its saved path before starting the next take. A second press within
+a second of the first is ignored. A later one abandons the save and can leave
+an unreadable `capture.partial.mp4`.
+Closing the terminal window also finishes the take and releases the camera.
 The video retains gaps in the camera timestamps. `capture.json` records the
 note, start time, requested duration, and the finished video's dimensions,
 duration and frame count.
@@ -112,11 +125,12 @@ not be checked. Each continuation has its own clock.
 If a camera stops sending frames while it stays
 connected, the helper closes the camera and saves the frames it received.
 The receipt gives the `stop_reason` (`capture_timeout` for a stalled take
-or `user_interrupt` for Ctrl-C). A `partial` value of `true` means the video
+or `user_interrupt` for Ctrl-C or a closed terminal). A `partial` value of `true` means the video
 fell more than one nominal frame short of the requested duration.
 A clean exit with a short video is recorded as `short_capture`. Both early
 camera EOF and a timestamp gap near the cutoff can produce this result.
-`stopped_early` still records whether you pressed Ctrl-C. If no frames arrive,
+`stopped_early` still records whether you pressed Ctrl-C or closed the
+terminal. If no frames arrive,
 capture fails and any partial output stays in the take's directory. Use the MP4 directly with `analyze` or package it for review
 with [`practice-intake`](docs/research-plan.md#package-a-contributed-recording).
 
@@ -142,6 +156,7 @@ tries the same camera index once for the remaining recording time. It prints
 the first saved path before waiting. A successful reopen saves
 `continuation/raw.mp4` with its own source clock and receipt. Ctrl-C during
 capture ends the session, and Ctrl-C during the wait cancels the reopen.
+Closing the terminal ends the session without reopening the camera.
 The helper allows eight seconds for the camera to start sending data. Once
 data arrives, it allows the requested duration plus two seconds before
 stopping the reader. Writing and checking the MP4 can take a little longer.

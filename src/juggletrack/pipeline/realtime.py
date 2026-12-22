@@ -139,7 +139,10 @@ class RealtimeConfig(BaseModel):
 
 
 class RunRecord(BaseModel, frozen=True):
-    """Primary confirmations at close. end_t is the decision clock, including debounce."""
+    """Primary confirmations at close, and drops confirmed later.
+
+    end_t is the decision clock, including debounce.
+    """
 
     start_t: float
     end_t: float
@@ -212,12 +215,18 @@ class RealtimeAnalyzer:
         self._persistent_known: list[_CatchObservation] = []
         self._persistent_recent: list[_CatchObservation] = []
         self._run_records: list[RunRecord] = []
-        self._closed_offsets = dict.fromkeys(self._confirmed, 0)
+        self._closed_offsets = {"throw": 0, "catch": 0}
+        self._unsaved_drops: list[float] = []  # confirmed, not in a saved streak yet
         self._run_start: float | None = None
         self._pending_close_t: float | None = None
         self._finalized = False
         self._last_state = RealtimeState(t=0.0)
         self._hand_line_ema: float | None = None
+        # Recomputed for each HUD refresh. These estimates can disappear and
+        # must never reach the streak, callbacks or serialized state.
+        self.preview_catches = False
+        self.pending_catch_times: tuple[float, ...] = ()
+        self._preview_previous: tuple[float, ...] = ()
         self.capture_drop_candidates = False
         self.on_catch_confirmed: Callable[[CatchEvent, Arc, float], None] | None = None
         self.drop_candidate_snapshot: dict | None = None
@@ -260,10 +269,13 @@ class RealtimeAnalyzer:
 
     @property
     def run_records(self) -> tuple[RunRecord, ...]:
-        """Snapshot completed primary streaks without exposing mutable analyzer state."""
+        """Snapshot completed primary streaks without exposing mutable analyzer state.
+
+        A later snapshot can hold more drops for the same streak.
+        """
         return tuple(self._run_records)
 
-    def _run_count(self, kind: str) -> int:
+    def _run_count(self, kind: Literal["throw", "catch"]) -> int:
         # Refits can backdate a new start. Each confirmation belongs to at
         # most one streak, even if two fitted intervals overlap. Count through
         # the decision clock, including a final fit landing beyond the video.
@@ -283,11 +295,37 @@ class RealtimeAnalyzer:
         assert start is not None
         self._run_records.append(RunRecord(
             start_t=start, end_t=self._now, catches=self.current_streak,
-            throws=self._run_count("throw"), drops=self._run_count("drop"), end_reason=reason,
+            throws=self._run_count("throw"),
+            drops=sum(t >= start for t in self._unsaved_drops), end_reason=reason,
         ))
-        self._closed_offsets = {k: len(v) for k, v in self._confirmed.items()}
+        self._unsaved_drops.clear()
+        self._closed_offsets = {k: len(self._confirmed[k]) for k in self._closed_offsets}
         self._run_start = None
         self._pending_close_t = None
+
+    def _save_late_drops(self) -> None:
+        """Move each drop that belongs to a closed streak into its record.
+
+        drop_freeze_s outlasts the close of a streak whose last ball fell, and
+        the next streak can already be open with a fitted start before that
+        drop. A streak closes after `silence` seconds without a flight, so a
+        drop before the silence goes to the closed streak. A drop during it
+        goes to the open streak if that one had started, else to the closed
+        one. A drop outside every streak counts in the session total only.
+        """
+        silence = self.cfg.freeze_s + self.RUN_CLOSE_DEBOUNCE_S
+        for t in tuple(self._unsaved_drops):
+            spans = [i for i, r in enumerate(self._run_records) if r.start_t <= t <= r.end_t]
+            flying = [i for i in spans if t <= self._run_records[i].end_t - silence]
+            if flying:
+                owner = flying[0]
+            elif spans and (self._run_start is None or t < self._run_start):
+                owner = spans[-1]
+            else:
+                continue
+            record = self._run_records[owner]
+            self._run_records[owner] = record.model_copy(update={"drops": record.drops + 1})
+            self._unsaved_drops.remove(t)
 
     def finalize(self) -> RealtimeState:
         if not self._finalized:
@@ -437,6 +475,7 @@ class RealtimeAnalyzer:
                 ) for d in drops],
             )
 
+        self.pending_catch_times = ()
         self._confirm("throw", [e.t for e in throws], self._now - freeze)
         if self.cfg.catch_matching == "persistent":
             observations = self._confirm_persistent_catches(
@@ -470,11 +509,19 @@ class RealtimeAnalyzer:
                 # Callbacks and returned state may expose mutable fits.
                 self._issued_arcs.extend(candidates[i][1].model_copy() for i in accepted)
             self._confirmed_catch_fits.update(candidates[i][2] for i in accepted)
+            if self.preview_catches:
+                self._update_preview([
+                    (event.t, arc.t_end) for event, arc, _ in candidates
+                    if event.t > self._now - freeze + _CLOCK_EPS_S
+                    and not any(abs(event.t - c) <= self.cfg.event_match_tol
+                                for c in self._confirmed["catch"])
+                ])
             if self.on_catch_confirmed is not None:
                 for index in accepted:
                     event, arc, _ = candidates[index]
                     self.on_catch_confirmed(event, arc, hand_line)
-        self._confirm("drop", [d.t for d in drops], self._now - drop_freeze)
+        accepted = self._confirm("drop", [d.t for d in drops], self._now - drop_freeze)
+        self._unsaved_drops.extend(drops[i].t for i in accepted)
 
         # Run liveness: the naive `end_t > now - freeze` check is exactly
         # right for deciding whether to OPEN a new tracked run (it's
@@ -534,7 +581,8 @@ class RealtimeAnalyzer:
                     if r.end_t > live_horizon
                 ]
                 self._run_start = min(starts)
-        elif self._run_start is not None:
+        self._save_late_drops()
+        if not live and self._run_start is not None:
             if self._pending_close_t is None:
                 self._pending_close_t = self._now
             elif self._now - self._pending_close_t > self.RUN_CLOSE_DEBOUNCE_S + _CLOCK_EPS_S:
@@ -766,8 +814,33 @@ class RealtimeAnalyzer:
         self._persistent_recent = sorted(
             self._persistent_recent + accepted, key=lambda o: o.event.t,
         )[-6:]
+        if self.preview_catches:
+            # Retained losses may still confirm later, but are no longer
+            # visible in this window. Preview only current observations.
+            self._update_preview([
+                (o.event.t, o.arc.t_end) for o in current
+                if o.event.t > horizon + _CLOCK_EPS_S
+                and not o.contradicted
+                and not any(self._same_persistent_flight(o, c) for c in self._persistent_known)
+            ])
         self._pending_catches = current + vanished
         return accepted
+
+    def _update_preview(self, estimates: list[tuple[float, float]]) -> None:
+        """Require a second sighting before showing an unconfirmed catch."""
+        previous = list(self._preview_previous)
+        visible = []
+        for t, end in sorted(estimates):
+            # A ball still descending through the hand might be a miss.
+            # Wait for both the crossing and the end of observed flight.
+            if t > self._now or end >= self._now - _CLOCK_EPS_S or not previous:
+                continue
+            nearest = min(previous, key=lambda old: abs(old - t))
+            if abs(nearest - t) <= self.cfg.event_match_tol:
+                previous.remove(nearest)
+                visible.append(t)
+        self._preview_previous = tuple(t for t, _ in estimates)
+        self.pending_catch_times = tuple(visible)
 
     def _state(self) -> RealtimeState:
         return self._last_state.model_copy(update={"t": self._now})
