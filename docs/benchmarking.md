@@ -338,6 +338,16 @@ clips, with 1,016 flights matched. Six clips were trusted, with 501 flights
 and 344 matched. On `ss3_id_016` the labels show 177 flights, the extractor
 explains 53 of them, and the pipeline counts 41 catches.
 
+On 2026-12-21, with each flight seeded from its own apex, the same root gave
+1,305 catches and 1,273 of 1,485 flights matched, with one duplicate and 13
+unmatched catches. Without that change the counter matched 1,160, with two
+duplicates and eight unmatched. The six trusted clips matched 498 of 501 with one
+unmatched catch, up from 487 of 501 with one. On `ss3_id_016` the extractor
+explains all 177 flights. No clip matched fewer flights than before. The
+unmatched catches are all on flagged clips except one on `ss3_id_987`. Four of them
+are on `ss531_id_989`, which had none before. See
+[the tuning record](parameter-tuning.md#flight-seeding-the-witness-margin-and-drop-timing).
+
 Limits:
 
 - The check counts flights, not human-reviewed catches. Release-grade accuracy

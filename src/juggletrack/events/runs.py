@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from juggletrack.events import EVENT_RULES
 from juggletrack.events.catches import hand_line_crossings
 from juggletrack.events.periodicity import periodicity_score
 from juggletrack.types import Arc, CatchEvent, Run, ThrowEvent
@@ -98,5 +99,6 @@ def segment_runs(
             start_t=start_t, end_t=end_t,
             catches=len(run_catches), throws=len(run_throws),
             arc_ids=sorted(ids), end_reason="stop", period_s=p, quality=quality,
+            event_rules=EVENT_RULES,
         ))
     return runs

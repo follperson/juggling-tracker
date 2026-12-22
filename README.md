@@ -440,7 +440,9 @@ schema of record.
 Each run in `analysis.json` has `start_t`, `end_t`, `catches`, `throws`,
 `end_reason` (`drop`, `stop`, or `video_end`), `period_s`, and the ids of its
 arcs. A run that was already under way when the video started has a negative
-`start_t`: the time of its first throw, extrapolated from the fitted arc. Pass
+`start_t`: the time of its first throw, extrapolated from the fitted arc.
+`event_rules` names the counting rules the run was made with. Keep it when you
+copy or edit a file, because commands recount the run with those rules. Pass
 a saved `detections.jsonl` back with `--detections` to re-run the event core
 without the detector. To reproduce a run that used automatic color recovery,
 supply the original video and add `--recover-color-runs`. The saved detection
@@ -470,9 +472,16 @@ Pass `--no-estimate-contact-times` for a geometry-only replay. See
   complete flights in one run, plus a partial flight at the opening. The
   corrected replay timestamps preserve those 177 matches. Three reviewed
   first-contact windows and separate phone recordings measure how closely
-  those timestamps align with the hands. Earlier live replay measured 208
-  catches and eight drops on this source. The contact-timing pass runs after
-  offline counting. [Counting and timing results](docs/cascade-apex-recovery.md)
+  those timestamps align with the hands. Live replay of the same detections
+  counts 181 catches in one run with no drops. The contact-timing pass runs
+  after offline counting. [Counting and timing results](docs/cascade-apex-recovery.md)
+- On the 22 labelled Meschke clips, offline analysis matches 1,273 of 1,485
+  complete flights, with 14 duplicate or unmatched catches. The thresholds were
+  chosen on these clips, so this is a diagnostic result.
+  [How flights are scored](docs/benchmarking.md#flight-reference-check)
+- Known gap: a held ball moved up and down is counted as caught at most of its
+  tops.
+  [Limits of flight seeding](docs/parameter-tuning.md#limits)
 - Scope: 3-ball patterns. The detector is trained on juggling balls — other
   thrown objects won't detect reliably.
 

@@ -2,6 +2,11 @@
 
 The offline counter matched all 177 complete flights on the long three-ball cascade `ss3_id_016`. It previously matched 40. The CLI now reports one run with 178 catches. One previously counted ball was already in flight when the recording began, so its reception falls outside the complete-flight denominator.
 
+Since 2026-12-21 the extractor seeds each flight from its own apex, which
+finds these flights before any recovery pass runs. The sections below describe
+the recovery passes and their results when they were added.
+[What changed since](#after-flight-seeding) gives the current numbers.
+
 ## Where the catches disappeared
 
 All 12,088 labeled airborne centers had a detection within ten source pixels. Of the 137 missed catches, 124 had no fitted arc near the labeled apex. Continuous ball tracks sometimes carried through the hand and into the next throw. Fitting those observations together flattened the parabola enough to lose a flight. Ten further flights had an explaining arc that ended too early to confirm a crossing of the estimated hand line. Three had arcs outside accepted runs. The baseline split the recording into nine runs.
@@ -27,11 +32,51 @@ The published scorer reports ten existing duplicate or unmatched catches both be
 
 Four more full recordings, with four to seven props, were selected from the prior training and evaluation exclusion screen before running the detector. Both counters matched 76 of 139 reference flights and produced two reference extras. Two previously studied recordings outside the 22 also matched 133 of 176 on both counters with four extras.
 
-Replaying all 113 saved detector streams changed 16 results, covering five source recordings and their detector variants. Drop counts stayed the same on all 113 streams. The 1,280-pixel detector variant of the long cascade still matches 109 of 177. Its fragmented evidence does not satisfy the complete reconstruction checks. A different detector checkpoint on the same recording improved from 47 to 176 matches.
+Replaying all 113 saved detector streams changed 16 results, covering five source recordings and their detector variants. Drop counts stayed the same on all 113 streams. The 1,280-pixel detector variant of the long cascade matched 109 of 177, because its fragmented evidence did not satisfy the complete reconstruction checks. A different detector checkpoint on the same recording improved from 47 to 176 matches.
 
 Model-assisted visual review of three consecutive receptions on the long cascade identified each incoming ball and receiving hand. All three counted events represent distinct receptions. The reported timestamps fell 0.25 to 0.42 seconds after the reviewed first-contact bounds. Ordinary-speed phone and field contact windows showed no change. These measurements support the count improvement on the tested recordings. The [next timing experiment](#first-contact-timing) measured the discrepancy against source-frame brackets.
 
 Three interleaved local timings on saved detections put the long-cascade counting pass at a median of 0.84 seconds, up from 0.21 seconds. The source video lasts 205 seconds. On the short ss3_id_110 cascade the same comparison took 0.026 and 0.021 seconds respectively. These timings exclude video decoding and detector inference.
+
+## After flight seeding
+
+Measured on 2026-12-21 on saved detections, with the recovery passes at their
+defaults on both sides.
+
+| Recording or group | Complete flights | Recovery passes alone | With flight seeding |
+|---|---:|---:|---:|
+| Long cascade, ss3_id_016 | 177 | 177 | 177 |
+| The same, 1,280-pixel detector input | 177 | 109 | 176 |
+| The same, a different checkpoint | 177 | 176 | 177 |
+| All 22 | 1,485 | 1,160 | 1,273 |
+
+With flight seeding, turning off both recovery passes changed no count on the 22
+clips or on 18 other saved streams. The regular-cascade pass runs only when a
+recording splits into several runs, and the long cascade is now one run from the
+start. Both passes remain in place for detections that still fragment.
+
+Live replay of the long cascade went from nine runs, 208 catches and eight
+drops to one run, 181 catches and no drops. All 177 complete flights matched,
+with three duplicates.
+
+Contact timing changed on this recording. The recovered cascade used the hand
+line of the fragmented result, at a height of 0.705. The hand line estimated from
+whole flights is lower in the frame, at 0.765. The estimator accepts a
+transition only past the halfway point between apex and hand line, so it now turns
+away 43 supported transitions here instead of six, and 128 of the 178 catches
+take their time from ball motion instead of 149. Against the same three reviewed
+contacts, the reported times moved from 44, 177 and 0 ms to 90, 209 and 441 ms late.
+The third falls back to its hand-line crossing. Across all 22 clips, 990 of 1,305
+catches take their time from ball motion, against 923 of 1,185 before.
+
+Contact timing also loosened slightly on other clips. Over 1,456 labelled flights that
+both versions count on the other labelled clips, the median absolute error of the reported
+time went from 105 to 114 ms, and the spread between the 10th and 90th percentiles from
+428 to 480 ms.
+
+Scored at the reported times (`--clock reported`), the long cascade keeps all 177
+matches. The 22 clips together match 1,275, with one duplicate and 11 unmatched,
+against 1,161, one and eight before.
 
 ## Reproduce the checks
 

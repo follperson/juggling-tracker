@@ -1,10 +1,15 @@
+import json
+
 import numpy as np
+import pytest
 
 from juggletrack.arcs.extract import extract_arcs
-from juggletrack.events.catches import derive_events
+from juggletrack.events.catches import derive_events, landing_catches, reported_catches
 from juggletrack.events.handline import estimate_hand_line
+from juggletrack.events.runs import segment_runs
+from juggletrack.practice.activity import run_activity
 from juggletrack.sim import simulate_cascade
-from juggletrack.types import Arc
+from juggletrack.types import Arc, SessionResult
 
 
 def pipeline(r):
@@ -72,6 +77,76 @@ def test_truncated_arc_yields_no_phantom_catch():
     throws, catches = derive_events([arc], hand_line)
     assert len(throws) == 1
     assert catches == []
+
+
+def test_slow_motion_catch_counts_when_the_arc_ends_above_the_hand_line():
+    """The witness margin is relative to the flight.
+
+    A slow-motion flight lasts 2.5 s here. Its arc ends 0.3 s before it
+    reaches the hand line, at y 0.60 against a hand line at 0.70: more than
+    0.15 s, but less than 0.15 of the flight. That catch is witnessed. The
+    same geometry at real-time speed, a 0.6 s flight seen until 0.2 s before
+    the crossing, stays unwitnessed: 0.15 of its flight is under 0.15 s.
+    """
+    hand_line = 0.7
+    slow = Arc(
+        id=1, t_start=10.0, t_end=12.2,
+        ay=0.15, by=-0.375, cy=hand_line, bx=0.1, cx=0.4,
+        n_points=66, rmse=0.005,
+    )
+    throws, catches = derive_events([slow], hand_line)
+    assert len(throws) == 1
+    assert [c.t for c in catches] == [pytest.approx(12.5)]
+
+    fast = Arc(
+        id=2, t_start=10.0, t_end=10.4,
+        ay=2.0, by=-1.2, cy=hand_line, bx=0.4, cx=0.4,
+        n_points=12, rmse=0.005,
+    )
+    throws, catches = derive_events([fast], hand_line)
+    assert len(throws) == 1
+    assert catches == []
+
+
+def test_real_time_catch_counts_when_seen_until_0_15_s_before_the_hand_line():
+    """The witness margin never falls below 0.15 s. A real-time flight of
+    0.6 s seen until 0.12 s before it reaches the hand line is witnessed,
+    although 0.12 s is more than 0.15 of the flight."""
+    hand_line = 0.7
+    arc = Arc(
+        id=1, t_start=10.0, t_end=10.48,
+        ay=2.0, by=-1.2, cy=hand_line, bx=0.4, cx=0.4,
+        n_points=15, rmse=0.005,
+    )
+    throws, catches = derive_events([arc], hand_line)
+    assert len(throws) == 1
+    assert [c.t for c in catches] == [pytest.approx(10.6)]
+
+
+def test_a_saved_run_is_read_with_the_margin_that_counted_it():
+    """Three slow-motion flights of 2.5 s, the last seen until 0.3 s before
+    the hand line. The fixed 0.15 s margin counted two catches, and a file
+    saved then has no ``event_rules``. The current margin counts three."""
+    hand_line = 0.7
+    arcs = [
+        Arc(id=i, t_start=2.0 * i, t_end=2.0 * i + seen, ay=0.15, by=-0.375, cy=hand_line,
+            bx=0.1, cx=0.4, n_points=66, rmse=0.005)
+        for i, seen in enumerate([2.5, 2.5, 2.2])
+    ]
+    current = SessionResult(arcs=arcs, hand_line_y=hand_line,
+                            runs=segment_runs(arcs, *derive_events(arcs, hand_line), hand_line))
+    reopened = SessionResult.model_validate_json(current.model_dump_json())
+    assert reopened == current
+    assert [e.arc_id for e in reported_catches(reopened)] == [0, 1, 2]
+    assert run_activity(reopened)[0].last_owned_catch_t == pytest.approx(6.5)
+
+    saved = json.loads(current.model_dump_json())
+    del saved["runs"][0]["event_rules"]
+    saved["runs"][0]["catches"] = 2
+    old = SessionResult.model_validate(saved)
+    assert [e.arc_id for e in landing_catches(old)] == [0, 1]
+    assert [e.arc_id for e in reported_catches(old)] == [0, 1]
+    assert run_activity(old)[0].last_owned_catch_t == pytest.approx(4.5)
 
 
 def test_truncated_rising_arc_yields_throw():

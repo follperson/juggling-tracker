@@ -86,6 +86,7 @@ def apply_baseline_session(report: dict, path: Path, *, source_sha256: str,
         # ffprobe and OpenCV can represent the same native timestamp a few ULPs apart.
         return (all(abs(raw_row[k] - saved_row[k]) <= 1e-9
                     for k in ('estimated_event_t', 'x', 'hand_line_y', 'issued_t'))
+                and raw_row['fit'].keys() == saved_row['fit'].keys()
                 and all(abs(v - saved_row['fit'][k]) <= 1e-9 for k, v in raw_row['fit'].items()))
 
     matches = (len(raw_rows) == len(normalized)
