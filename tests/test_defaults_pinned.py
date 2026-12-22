@@ -45,6 +45,7 @@ def test_remaining_analyze_defaults_are_pinned():
         "estimate_contact_times": True,
         "recover_regular_cascades": True,
         "recover_stable_apexes": True,
+        "recover_noisy_flights": False,
         "g_range": (0.1, 16.0),
         "resid_tol": 0.02,
         "min_points": 6,

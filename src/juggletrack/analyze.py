@@ -1,6 +1,9 @@
 """Detections -> SessionResult: the full event core in one call (spec §3 data flow)."""
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import partial
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from juggletrack.arcs.extract import (
@@ -26,6 +29,7 @@ class AnalyzeConfig(BaseModel):
     estimate_contact_times: bool = True
     recover_regular_cascades: bool = True
     recover_stable_apexes: bool = True
+    recover_noisy_flights: bool = False
 
     g_range: tuple[float, float] = (0.1, 16.0)
     resid_tol: float = Field(0.02, gt=0)
@@ -179,6 +183,54 @@ def _events_from_arcs(
     )
 
 
+def _supplement_stable_run(
+    result: SessionResult, dets: list[Detection], t_last: float, cfg: AnalyzeConfig,
+    *, relink: Callable[[], list[Arc]] | None = None,
+) -> SessionResult:
+    """Add witnessed flights without joining streaks or replacing an existing fit."""
+    from juggletrack.arcs.recover import (
+        accept_stable_flights, propose_apex_flights, recover_relinked_flights, stable_cohort,
+    )
+
+    arcs = result.arcs
+    hand = result.hand_line_y
+    run = result.runs[0]
+    kept_ids = set(run.arc_ids)
+    cohort = stable_cohort([a for a in arcs if a.id in kept_ids], hand, cfg.resid_tol)
+    if cohort is None:
+        return result
+    if relink is None:
+        proposals = propose_apex_flights(
+            dets, resid_tol=cfg.resid_tol, link_max_dt=cfg.link_max_dt,
+            link_max_dist=cfg.link_max_dist, static_cell=cfg.static_cell,
+            static_max_span_s=cfg.static_max_span_s,
+        )
+    else:
+        proposals = relink()
+    proposals = [p for p in proposals if run.start_t <= p.apex_t() <= run.end_t]
+    if relink is None:
+        augmented = accept_stable_flights(
+            arcs, proposals, hand, resid_tol=cfg.resid_tol, min_points=cfg.min_points,
+            min_duration=cfg.min_duration, cohort=cohort,
+        )
+    else:
+        augmented = recover_relinked_flights(arcs, proposals, dets, hand, run, cfg, cohort)
+    added = len(augmented) - len(arcs)
+    if not added:
+        return result
+    candidate = _events_from_arcs(augmented, t_last, cfg, hand_line_override=hand)
+    if len(candidate.runs) != 1 or candidate.drops:
+        return result
+    revised = candidate.runs[0]
+    if not kept_ids.issubset(revised.arc_ids) or revised.catches != run.catches + added:
+        return result
+    if relink is not None:
+        if (revised.start_t, revised.end_t) != (run.start_t, run.end_t):
+            return result
+        candidate.meta["noisy_flights_recovered"] = added
+    return candidate
+
+
 def analyze_detections(
     dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True,
     recover_merged_flights: bool = True,
@@ -191,8 +243,8 @@ def analyze_detections(
     n_raw = len(dets)
     dets = cluster_detections(dets, merge_dist=cfg.cluster_merge_dist)
 
-    arcs = extract_arcs(
-        dets, g_range=cfg.g_range, resid_tol=cfg.resid_tol,
+    extract = partial(
+        extract_arcs, dets, g_range=cfg.g_range, resid_tol=cfg.resid_tol,
         min_points=cfg.min_points, min_duration=cfg.min_duration,
         link_max_dt=cfg.link_max_dt, link_max_dist=cfg.link_max_dist,
         em_iters=cfg.em_iters,
@@ -204,7 +256,7 @@ def analyze_detections(
                        "whole-recording" if whole_recording else "streaming"),
     )
     arcs = dedup_parallel_arcs(
-        arcs, overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,
+        extract(), overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,
     )
     t_last = max(d.t for d in dets)
     hand_line = estimate_hand_line(arcs)
@@ -228,35 +280,15 @@ def analyze_detections(
                     and candidate.runs[0].catches == len(flights)):
                 result = candidate
                 result.meta["regular_cascade_recovered"] = 1
-    if (whole_recording and cfg.recover_stable_apexes and len(result.runs) == 1
-            and not result.drops and not result.meta.get("regular_cascade_recovered")):
-        from juggletrack.arcs.recover import (
-            accept_stable_flights, propose_apex_flights, stable_cohort,
-        )
-
-        hand = result.hand_line_y
-        run = result.runs[0]
-        kept_ids = set(run.arc_ids)
-        cohort = stable_cohort([a for a in arcs if a.id in kept_ids], hand, cfg.resid_tol)
-        if cohort is not None:
-            proposals = propose_apex_flights(
-                dets, resid_tol=cfg.resid_tol, link_max_dt=cfg.link_max_dt,
-                link_max_dist=cfg.link_max_dist, static_cell=cfg.static_cell,
-                static_max_span_s=cfg.static_max_span_s,
+    if (whole_recording and len(result.runs) == 1 and not result.drops
+            and not result.meta.get("regular_cascade_recovered")):
+        if cfg.recover_stable_apexes:
+            result = _supplement_stable_run(result, dets, t_last, cfg)
+        # Complete ordinary recovery first so the second pass cannot replace it.
+        if cfg.recover_noisy_flights and recover_merged_flights:
+            result = _supplement_stable_run(
+                result, dets, t_last, cfg, relink=partial(extract, smooth_velocity=True),
             )
-            # A partial recovery has no evidence to join two streaks or extend
-            # their boundaries. Only add flights inside this established run.
-            proposals = [p for p in proposals if run.start_t <= p.apex_t() <= run.end_t]
-            augmented = accept_stable_flights(
-                arcs, proposals, hand, resid_tol=cfg.resid_tol,
-                min_points=cfg.min_points, min_duration=cfg.min_duration, cohort=cohort,
-            )
-            if len(augmented) > len(arcs):
-                candidate = _events_from_arcs(augmented, t_last, cfg, hand_line_override=hand)
-                if (len(candidate.runs) == 1 and not candidate.drops
-                        and kept_ids.issubset(candidate.runs[0].arc_ids)
-                        and candidate.runs[0].catches == run.catches + len(augmented) - len(arcs)):
-                    result = candidate
     if whole_recording and cfg.estimate_contact_times and result.runs:
         from juggletrack.events.contact_motion import timed_catches
 
