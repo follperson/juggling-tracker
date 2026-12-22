@@ -231,11 +231,13 @@ by the height in metres that the picture shows at the juggler. The upper limit o
 `g_range` therefore sets how close the camera may be. The earlier limit of 8 dropped
 every flight when the picture showed less than 1.23 m.
 
-The limit is now 16, which is a view 0.61 m high. When four flights have grown from
-their tops, `extract_arcs` lowers it to their median gravity plus `_GRAVITY_BAND`, but
-not below 8 (`_USUAL_G_MAX`). A limit that the caller sets is never raised.
+The limit is now 16, which is a view 0.61 m high. Four flights lower it to their median
+gravity plus `_GRAVITY_BAND`, but not below 8 (`fit_gravity_range`). So the limit is 8 in
+views of about 1.6 m and more, and 1.3 times the measured gravity in closer ones.
+`extract_arcs` and `recover_local_flights` both apply this rule. A limit that the caller
+sets is never raised.
 
-Simulated three-ball cascades, 30 throws, 30 fps, flights of 0.5 s:
+Simulated three-ball cascades in a 16:9 picture, 30 throws, 30 fps, flights of 0.5 s:
 
 | Visible height | Gravity | Counted, limit 8 | Counted, limit 16 |
 |---:|---:|---:|---:|
@@ -244,23 +246,27 @@ Simulated three-ball cascades, 30 throws, 30 fps, flights of 0.5 s:
 | 0.7 m | 14.0 | 0 | 30 |
 | 0.6 m | 16.4 | 0 | 0 |
 
-A higher limit does not help at 0.6 m, so another step loses those flights.
-
 **Why 16.** Limits of 12, 14, 16 and 20 were replayed on the saved close-up
 recordings. A limit of 12 misses three live catches that 16 finds, and 14 misses two.
 A limit of 20 finds nothing more.
 
-**Why the flights lower it.** With one limit for every recording, a curve that joins two
-balls can pass in an ordinary view and take their points. On the 36 labelled clips a
-fixed limit of 20 lost three matched catches offline, two on `ss441_id_089` and one on
-`ss5_id_098`. With the measured limit, no labelled score changes. Simulated five-ball and
-seven-ball cascades did not separate the two: in 2,160 runs the measured limit counted
-more catches in 11 and fewer in 14.
+**Why the flights lower it.** On the 36 labelled clips a fixed limit of 20 lost three
+matched catches offline, two on `ss441_id_089` and one on `ss5_id_098`. With the measured
+limit, no labelled score changes. Simulations favour the fixed limit: in 2,160 runs with
+three, five and seven balls, the measured limit counted more than a fixed 16 in 11
+(12 catches) and fewer in 14 (47 catches). The labelled clips decided.
 
-**Saved recordings.** Of 87 distinct recordings, 78 give identical results. Counts moved
-on these five, with events checked against the frames:
+**Why color recovery lowers it too.** `_verify` drops a whole group of flights for one with
+the wrong gravity, so one false curve can remove a real run. In 576 simulated three-ball
+cascades, a fixed limit of 16 lost the run in 16 and 175 catches in all. With the measured
+limit, the totals equal those of the old limit.
 
-| Recording | Before | After | In the frames |
+**Saved detections.** Of 87 saved detection files, 78 give identical results. Several files
+are the same video at another model or input size. Four of the other nine differ only in
+live event times or throw counts. These five changed, with events checked against the
+frames:
+
+| File | Before | After | In the frames |
 |---|---|---|---|
 | Three-ball tutorial, offline | 0 catches | 1 run, 8 catches | A steady cascade |
 | Three-ball tutorial, live | 0 catches | 1 run, 9 catches | A steady cascade |
@@ -269,20 +275,46 @@ on these five, with events checked against the frames:
 | Webcam `174719`, input 640, live | 8 catches, 0 drops | 9 catches, 1 drop | The catch is real. The drop is false |
 | Webcam `175916`, input 1280, live | 3 catches | 4 catches | False. The detector marked a shirt |
 
+**Simulated recordings.** An independent reviewer compared 1,774 recordings with 31,114
+true catches. They cover three, five and seven balls, 12 to 60 fps, noise, false detections,
+drops and a camera that moves:
+
+| Mode | Better | Equal | Worse | True catches found | False catches |
+|---|---:|---:|---:|---:|---:|
+| Offline | 139 | 1,615 | 20 | 16,368 to 17,913 | 341 to 397 |
+| Live | 191 | 1,557 | 26 | 17,627 to 19,572 | 789 to 795 |
+
+The summed error in drops rose from 399 to 415 offline and from 495 to 519 live.
+
 ### Limits
 
+- The picture must also be wide enough. `max_abs_bx` drops a flight that crosses more than
+  0.6 picture widths in a second. A throw of 0.34 m in 0.5 s needs a picture 1.13 m wide.
+  The simulated cascade above therefore counts nothing in a 4:3 picture 0.8 m high, or in a
+  portrait picture 1.5 m high. This limit also stops the count at 0.6 m in the first table.
+  With flights of 0.55 s and no gravity limit, all 30 count there.
+- Quick throws need more room. With flights of 0.4 s, 20 of 30 count at 0.8 m and none at
+  0.7 m.
 - A held ball that is shaken fast now counts more often. Ninety-six simulated clips of 8 s,
   with one or three held balls, gave these false catches:
 
   | Shakes per second | Offline, before | Offline, after | Live, before | Live, after |
   |---:|---:|---:|---:|---:|
   | 1 | 68 | 68 | 118 | 118 |
+  | 1.5 | 81 | 90 | 118 | 136 |
   | 2 | 94 | 108 | 138 | 171 |
+  | 2.5 | 60 | 108 | 109 | 179 |
   | 3 | 67 | 122 | 105 | 188 |
   | 4 | 52 | 108 | 76 | 162 |
 
-- With fewer than four grown flights, nothing lowers the limit. That includes the first
-  seconds of a live session.
+- A detector that marks moving empty hands can cost more in a view of 1.23 to 1.6 m. In 79
+  simulated recordings, false catches rose from 55 to 123 offline and from 111 to 156 live.
+  Real catches found rose from 1,022 to 1,069 and from 1,101 to 1,146.
+- An offline count can fall to zero when the camera distance changes and the near and far
+  flights are equal in number. Their median then fits neither, and `_gravity_prune` rejects
+  both. It happened in 1 of 90 simulated moves.
+- With fewer than four flights, nothing lowers the limit. That includes the first seconds
+  of a live session.
 
 ## Historical parameter rationale
 
