@@ -221,6 +221,8 @@ def analyze(
                                  "Keeps the original clock and saved detections."),
     show_patterns: bool = typer.Option(False, "--patterns",
         help="Write patterns.json and show the observed pattern during each run"),
+    pattern_motion: bool = typer.Option(False, "--pattern-motion",
+        help="Experimental replay cue for repeated high motion one way and low motion back. Implies --patterns."),
     pattern_window_seconds: float | None = typer.Option(None,
         help="Review fixed source-time pattern windows; implies --patterns"),
     save_intermediates: bool = typer.Option(False, help="Save detections.jsonl"),
@@ -272,6 +274,8 @@ def analyze(
 
     if not isfinite(from_s):
         raise typer.BadParameter("must be finite", param_hint="--from-s")
+    if pattern_motion:
+        show_patterns = True
     if pattern_window_seconds is not None:
         if not isfinite(pattern_window_seconds) or pattern_window_seconds <= 0:
             raise typer.BadParameter("must be finite and positive", param_hint="--pattern-window-seconds")
@@ -378,16 +382,21 @@ def analyze(
         _warn_if_short(video, session.meta["frames_decoded"], info.frame_count)
 
     evidence = []
+    motion = {}
     if show_patterns:
         from juggletrack.practice.patterns import recognize_patterns
 
         evidence = recognize_patterns(session, window_seconds=pattern_window_seconds)
         _write_patterns(out_dir / "patterns.json", evidence)
+        if pattern_motion:
+            from juggletrack.practice.motion import opposing_motion
+
+            motion = opposing_motion(evidence, session.arcs, analysed, config)
     if overlay:
         from juggletrack.pipeline.overlay import render_overlay
 
         render_overlay(video, session, out_dir / "overlay.mp4",
-                       detections=analysed, dots=dots.value, patterns=evidence)
+                       detections=analysed, dots=dots.value, patterns=evidence, motion=motion)
 
     from juggletrack.practice.activity import run_activity
 
@@ -399,6 +408,8 @@ def analyze(
             span += " (began before the clip)"
         pattern = f"  pattern={evidence[i].family}" if show_patterns else ""
         typer.echo(f"run {i + 1}: {span}  catches {run.catches}  end={run.end_reason}{pattern}")
+        for cue in motion.get(i + 1, []):
+            typer.echo(f"  Screen motion {cue.start_t:.2f}s to {cue.end_t:.2f}s  {cue.label}")
         owned = activity[i]
         if owned.catches_after_end:
             typer.echo(
