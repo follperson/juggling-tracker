@@ -92,7 +92,10 @@ python3 scripts/record_webcam.py --out ~/Movies/practice/take-01 \
 
 The helper requests 720p at 30 fps and saves a silent, unannotated `raw.mp4`.
 Press Ctrl-C once to finish a take early. Let the recorder check the video
-and print its saved path before starting the next take.
+and print its saved path before starting the next take. A second press within
+a second of the first is ignored. A later one abandons the save and can leave
+an unreadable `capture.partial.mp4`.
+Closing the terminal window also finishes the take and releases the camera.
 The video retains gaps in the camera timestamps. `capture.json` records the
 note, start time, requested duration, and the finished video's dimensions,
 duration and frame count.
@@ -112,11 +115,12 @@ not be checked. Each continuation has its own clock.
 If a camera stops sending frames while it stays
 connected, the helper closes the camera and saves the frames it received.
 The receipt gives the `stop_reason` (`capture_timeout` for a stalled take
-or `user_interrupt` for Ctrl-C). A `partial` value of `true` means the video
+or `user_interrupt` for Ctrl-C or a closed terminal). A `partial` value of `true` means the video
 fell more than one nominal frame short of the requested duration.
 A clean exit with a short video is recorded as `short_capture`. Both early
 camera EOF and a timestamp gap near the cutoff can produce this result.
-`stopped_early` still records whether you pressed Ctrl-C. If no frames arrive,
+`stopped_early` still records whether you pressed Ctrl-C or closed the
+terminal. If no frames arrive,
 capture fails and any partial output stays in the take's directory. Use the MP4 directly with `analyze` or package it for review
 with [`practice-intake`](docs/research-plan.md#package-a-contributed-recording).
 
@@ -142,6 +146,7 @@ tries the same camera index once for the remaining recording time. It prints
 the first saved path before waiting. A successful reopen saves
 `continuation/raw.mp4` with its own source clock and receipt. Ctrl-C during
 capture ends the session, and Ctrl-C during the wait cancels the reopen.
+Closing the terminal ends the session without reopening the camera.
 The helper allows eight seconds for the camera to start sending data. Once
 data arrives, it allows the requested duration plus two seconds before
 stopping the reader. Writing and checking the MP4 can take a little longer.
