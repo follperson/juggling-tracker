@@ -13,12 +13,16 @@ from juggletrack.types import Detection
 from tests.helpers import write_test_video
 
 
-def sequence(*, mirror=False, returns=range(9), missing_center=False):
-    """30 Hz, one high throw every 19 frames and a short return after the catch."""
+def sequence(*, mirror=False, returns=range(9), missing_center=False, fast=False):
+    """30 Hz with a short low return after each high throw."""
     points = []
     for i in range(9):
-        start = 14 + 19 * i
-        for high, first, duration in [(True, start, 29), (False, start + 35, 13)]:
+        start = 14 + (18 if fast else 19) * i
+        high_frames, dwell, low_frames = (29, 6, 13)
+        if fast:
+            high_frames, dwell, low_frames = [(29, 5, 13), (30, 6, 14), (28, 7, 12)][i % 3]
+        low_start = start + high_frames + dwell
+        for high, first, duration in [(True, start, high_frames), (False, low_start, low_frames)]:
             if not high and i not in returns:
                 continue
             for k in range(duration + 1):
@@ -44,6 +48,44 @@ def test_screen_direction_with_short_returns(mirror, missing_center):
     cue, = cues(sequence(mirror=mirror, missing_center=missing_center))[1]
     assert cue.label == ("High left, low right" if mirror else "High right, low left")
     assert (cue.start_t, cue.end_t) == pytest.approx((58 / 30, 172 / 30))
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+def test_fast_returns_keep_one_highlight_across_the_ascent_cutoff(mirror):
+    cue, = cues(sequence(mirror=mirror, fast=True))[1]
+    assert cue.high_right is not mirror
+    assert (cue.start_t, cue.end_t) == pytest.approx((57 / 30, 165 / 30))
+
+
+@pytest.mark.parametrize("offset", [0, 1])
+def test_fast_return_needs_both_flanks_on_approach_and_entry(offset):
+    # These returns reach the middle a frame after the ascent cutoff.
+    missing = {72 + offset, 126 + offset}
+    points = [p for p in sequence(fast=True)
+              if p.frame_idx not in missing or p.x >= .5]
+    before, after = cues(points)[1]
+    # Frame 93 lies exactly on the one-third boundary. Rounding the
+    # fitted span can put it just outside, so frame 94 qualifies instead.
+    assert before.start_t in (93 / 30, 94 / 30)
+    assert (before.end_t, after.start_t, after.end_t) == (111 / 30, 147 / 30, 165 / 30)
+
+
+@pytest.mark.parametrize("positions", [
+    # Tiny detector shifts between stationary fragments.
+    [.85, .85, .85, .849, .848, .72, .719, .718, .56, .56, .56, .4, .4, .4, .24, .24],
+    # A scoop that begins only after the cutoff.
+    [.73, .73, .73, .73, .729, .728, .727, .60, .46, .32],
+    # Missing observations on approach or after entering the middle.
+    [.98, .94, .88, None, .79, .72, .64, .56, .48, .40, .32],
+    [.98, .94, .88, .83, .79, .72, .64, None, None, None, None, .48, .32, .32],
+])
+def test_late_entry_needs_continuous_fast_motion(positions):
+    points = sequence(returns=[])
+    for i in range(1, 9):
+        for frame, fraction in enumerate(positions, start=14 + 19 * i - 1):
+            if fraction is not None:
+                points.append(Detection(frame_idx=frame, t=frame / 30, x=.32 + .36 * fraction, y=.67))
+    assert not cues(sorted(points, key=lambda p: p.t))
 
 
 def test_one_return_is_insufficient_and_missing_return_breaks_the_sequence():

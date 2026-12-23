@@ -616,12 +616,19 @@ last marked frame at 22.50 s. Starting analysis at that passage's first
 mark missed all 26 frames. The family verdict stayed undetermined. The cue
 cannot establish a release, count an extra catch or identify a siteswap.
 
-In three simulated changes, the first sustained highlight began 1.47,
-2.63 and 1.47 seconds after the switch. The faster mirrored case showed
-two short highlights with a gap. No highlight crossed a pickup or appeared
-during an isolated correction or idle hand motion. These times describe
-where to seek in a finished replay. Live response time and performance
-on new jugglers remain unmeasured.
+In a fast simulated switch, the low ball entered the middle of the image
+just as a rising ball passed halfway to its peak. The replay used to show
+**High left, low right** for two 0.60-second stretches. Following the low
+ball into the middle on consecutive frames gave one continuous highlight
+from 7.53 to 11.13 seconds. It began 1.43 seconds after the switch, down
+from 2.63. Two other switches still took 1.47 seconds. No highlight crossed
+a pickup or appeared during an isolated correction or idle hand motion.
+
+The starting frame still matters. In 50 additional versions of that same
+fast switch, varying the frame rate, sampling offset and direction, the
+highlight stayed continuous in 26 cases, up from zero. The other 24 still
+had gaps. These times describe where to seek in a finished replay. They
+do not measure live latency or accuracy on new jugglers.
 
 ## Keeping edge marks visible after zooming
 
