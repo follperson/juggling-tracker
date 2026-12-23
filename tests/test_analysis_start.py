@@ -119,6 +119,7 @@ def test_parked_ball_after_practice_cannot_erase_the_previous_run(tmp_path):
         "--no-overlay", "--out", str(replay),
     ])
     assert result.exit_code == 0, result.output
+    assert "Choose a pause after the last catch" in cli_words(result.output)
     report = json.loads((replay / "analysis.json").read_bytes())
     assert report["meta"]["analysis_to_s"] == 33.
     for key in ("runs", "arcs", "catches", "drops"):

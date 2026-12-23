@@ -377,6 +377,7 @@ def analyze(
         raise
     if to_s is not None:
         typer.echo(f"Analyzing from {from_s:g}s up to but excluding {to_s:g}s on the original video clock.")
+        typer.echo("Choose a pause after the last catch. Cutting through a run can change earlier counts.")
     elif from_s:
         typer.echo(f"Analyzing from {from_s:g}s on the original video clock.")
     if lost := session.meta.get("floor_misses"):

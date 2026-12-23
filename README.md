@@ -266,9 +266,11 @@ uv run juggletrack analyze practice.mp4 --from-s 4 --to-s 33 --detections detect
 Either limit works on its own. Omit `--detections` to run the detector.
 The limits select observations on the original video clock. A flight in
 progress at a boundary can still count, and its estimated throw or catch
-can fall outside the interval. Leave time to see a save or a drop. The
-experimental low-catch check needs a visible hold through the actual end
-of the recording, so it cannot confirm a save if you exclude the tail.
+can fall outside the interval. The tracker fits flights together, so
+cutting through a run can also change earlier catches. Leave time to see
+a save or a drop. The experimental low-catch check needs a visible hold
+through the actual end of the recording, so it cannot confirm a save
+if you exclude the tail.
 
 The overlay leaves excluded frames unmarked. `--save-intermediates` keeps
 the full sampled detection stream so you can try different limits. Choose
