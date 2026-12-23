@@ -19,7 +19,8 @@ def cohort():
 
 def accept(existing, proposed):
     return accept_stable_flights(existing, proposed, .7, resid_tol=.02,
-                                 min_points=6, min_duration=.15, cohort=stable_cohort(existing, .7, .02))
+                                 min_points=6, min_duration=.15, cohort=stable_cohort(existing, .7, .02),
+                                 shape=16 / 9)
 
 
 def test_supplement_preserves_every_baseline_fit_and_adds_independent_flight():

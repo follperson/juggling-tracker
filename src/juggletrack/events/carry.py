@@ -7,7 +7,7 @@ from collections import defaultdict
 import math
 from statistics import median
 
-from juggletrack.arcs.extract import _GRAVITY_BAND, _prune
+from juggletrack.arcs.extract import _GRAVITY_BAND, _prune, picture_shape
 from juggletrack.arcs.fit import fit_arc, points_array, x_residuals
 from juggletrack.events import FLOOR_MARGIN, catch_witness_margin
 from juggletrack.events.catches import hand_line_crossings
@@ -65,6 +65,7 @@ def _trim_candidate(
     g_range: tuple[float, float],
     min_points: int,
     min_duration: float,
+    shape: float,
 ) -> Arc:
     by_frame: dict[int, list[Detection]] = defaultdict(list)
     for d in dets[bisect_left(times, arc.t_start) : bisect_right(times, arc.t_end)]:
@@ -120,7 +121,7 @@ def _trim_candidate(
     refit = fit_arc(retained, arc.id)
     if x_residuals(refit, retained).max() > 2 * tol:
         return arc
-    if not _prune([refit], g_range, tol, min_points, min_duration, max_abs_bx=0.6):
+    if not _prune([refit], g_range, tol, min_points, min_duration, shape):
         return arc
     if abs(refit.ay - arc.ay) > arc.ay * _GRAVITY_BAND or is_floor_bound(refit, hand):
         return arc
@@ -179,9 +180,10 @@ def trim_hand_carry(
         return arcs
     dets = sorted(dets, key=lambda d: (d.t, -d.confidence, d.x, d.y))
     times = [d.t for d in dets]
+    shape = picture_shape(dets)
     replacements = {
         a.id: _trim_candidate(
-            a, arcs, dets, times, hand, tol, link_max_dt, g_range, min_points, min_duration
+            a, arcs, dets, times, hand, tol, link_max_dt, g_range, min_points, min_duration, shape
         )
         for a in candidates
     }

@@ -10,7 +10,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from juggletrack.arcs.extract import _USUAL_G_MAX, fit_gravity_range
+from juggletrack.arcs.extract import (
+    _USUAL_G_MAX, crosses_too_fast, fit_gravity_range, picture_shape,
+)
 from juggletrack.arcs.recover import propose_apex_flights
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
@@ -99,11 +101,12 @@ def recover_local_flights(
         link_max_dist=link_max_dist, static_cell=static_cell,
         static_max_span_s=static_max_span_s,
     )
+    shape = picture_shape(dets)
     plausible = [
         a for a in sorted(proposed, key=lambda a: a.t_start)
         if a.n_points >= min_points and a.duration() >= min_duration
         and g_range[0] <= 2 * a.ay <= g_range[1]
-        and abs(a.bx) <= .6 and a.rmse <= resid_tol
+        and not crosses_too_fast(a, shape) and a.rmse <= resid_tol
         and min(a.y_at(a.t_start), a.y_at(a.t_end)) - a.apex_y() >= 2 * resid_tol
     ]
     found = []

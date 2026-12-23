@@ -48,7 +48,7 @@ def _restore(arr, arcs, cuts, **overrides):
         resid_tol=0.02,
         min_points=6,
         min_duration=0.15,
-        max_abs_bx=0.6,
+        shape=16 / 9,
     )
     config.update(overrides)
     return _restore_enclosed_flights(arr, arcs, cuts, **config)
@@ -108,7 +108,6 @@ def test_accepted_backup_claims_points_before_later_backup():
     [
         {"min_points": 17},
         {"min_duration": 0.6},
-        {"max_abs_bx": 0.01},
         {"g_range": (0.1, 1.5)},
     ],
 )
@@ -117,6 +116,15 @@ def test_recovery_obeys_existing_arc_quality_gates(config):
     cut = _seed_pieces(arr, list(range(len(arr))), 0.02)
     arcs = _cohort()
     assert _restore(arr, arcs, [cut], **config) == arcs
+
+
+def test_recovery_rejects_a_flight_that_crosses_too_fast():
+    arr = _cloud()
+    arr[:, 1] = 0.1 + 0.8 * arr[:, 0]
+    cut = _seed_pieces(arr, list(range(len(arr))), 0.02)
+    arcs = _cohort()
+    assert _restore(arr, arcs, [cut], shape=16 / 9) == arcs
+    assert len(_restore(arr, arcs, [cut], shape=0.1)) == 5
 
 
 def test_recovery_requires_supported_gravity_and_existing_quorum():

@@ -11,6 +11,7 @@ from juggletrack.arcs.extract import (
     ARC_DEDUP_TRAJ_TOL,
     dedup_parallel_arcs,
     extract_arcs,
+    picture_shape,
 )
 from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, catch_witness_margin
@@ -211,7 +212,7 @@ def _supplement_stable_run(
     if relink is None:
         augmented = accept_stable_flights(
             arcs, proposals, hand, resid_tol=cfg.resid_tol, min_points=cfg.min_points,
-            min_duration=cfg.min_duration, cohort=cohort,
+            min_duration=cfg.min_duration, cohort=cohort, shape=picture_shape(dets),
         )
     else:
         augmented = recover_relinked_flights(arcs, proposals, dets, hand, run, cfg, cohort)

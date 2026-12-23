@@ -10,7 +10,7 @@ import numpy as np
 
 from juggletrack.arcs.extract import (
     _Moments, _exact_margin, _flights_distorted_by_two_apex_merge, _link_fragments, _same_flight,
-    assign_detections, filter_static_detections,
+    assign_detections, crosses_too_fast, filter_static_detections, picture_shape,
 )
 from juggletrack.arcs.fit import fit_arc, points_array
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN
@@ -134,7 +134,7 @@ def stable_cohort(arcs: list[Arc], hand_line: float, resid_tol: float
 def accept_stable_flights(
     arcs: list[Arc], proposals: list[Arc], hand_line: float, *,
     resid_tol: float, min_points: int, min_duration: float,
-    cohort: tuple[float, float, float, float] | None,
+    cohort: tuple[float, float, float, float] | None, shape: float,
 ) -> list[Arc]:
     """Append only complete, independent flights supported by a stable existing cohort."""
     if cohort is None:
@@ -146,7 +146,7 @@ def accept_stable_flights(
         if (trial.n_points < min_points or trial.t_end - trial.t_start < min_duration
                 or abs(trial.ay - gravity) > .3 * gravity
                 or abs(trial.apex_y() - apex_y) > max(3 * apex_mad, resid_tol)
-                or abs(trial.bx) > .6 or trial.rmse > resid_tol):
+                or crosses_too_fast(trial, shape) or trial.rmse > resid_tol):
             continue
         crossings = hand_line_crossings(trial, hand_line)
         if crossings is None:
@@ -241,6 +241,7 @@ def recover_relinked_flights(
         return arcs
     observed = [d for d in dets if d.confidence > 0]
     dets = filter_static_detections(observed, cell=cfg.static_cell, max_span_s=cfg.static_max_span_s)
+    shape = picture_shape(dets)
     if require_rethrow:
         _, existing = derive_events([a for a in arcs if a.id in run.arc_ids], hand)
         # Assign only this attempt's points, still checking all competing arcs.
@@ -254,7 +255,7 @@ def recover_relinked_flights(
     for trial in sorted(proposals, key=lambda a: (-a.n_points, a.t_start, a.apex_y())):
         augmented = accept_stable_flights(
             accepted, [trial], hand, resid_tol=cfg.resid_tol, min_points=cfg.min_points,
-            min_duration=cfg.min_duration, cohort=cohort,
+            min_duration=cfg.min_duration, cohort=cohort, shape=shape,
         )
         if len(augmented) == len(accepted):
             continue
