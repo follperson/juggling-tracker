@@ -81,10 +81,12 @@ frame, and 20 to 41 ms with 5.5 to 10. A phone core is 2 to 3 times slower
 The usual tool for Python in an app, Chaquopy, lacks a part that Pydantic needs.
 Whole-recording analysis also needs SciPy, and color recovery needs OpenCV.
 
-**Colors differ between decoders.** OpenCV 5.1 applies a video's color tags and
-earlier versions do not, so the same HDR recording gives the detector different
-pictures. A phone's camera and decoder may give a third version. That is not
-checked.
+**The same recording can reach the detector in different colors.** FFmpeg's color
+converter follows a video's color tags from version 8.12 on. Older versions always
+use the BT.601 formula, which made most of the detector's training pictures.
+OpenCV's packages bundle different converters: version 5.0 has the old one on a Mac
+and the new one on Linux. HDR recordings change most. A phone's decoder may give
+yet other colors. That is not checked.
 
 ## Rules that keep the phone possible
 
@@ -94,6 +96,8 @@ checked.
   device.
 - Score new weights in LiteRT as well as in PyTorch before choosing them.
 - False boxes slow the counting and hurt accuracy. Weigh both.
+- Convert pictures with one fixed formula on every device. An Android app can get
+  the camera's pictures before conversion and apply the formula itself.
 - Test new weights on pictures with shifted colors.
 
 ## License
