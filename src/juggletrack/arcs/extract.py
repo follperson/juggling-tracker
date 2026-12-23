@@ -155,6 +155,7 @@ def extract_arcs(
     static_max_span_s: float = 1.5,
     recovery_mode: MergeRecoveryMode = "whole-recording",
     smooth_velocity: bool = False,
+    before_stitch: list[Arc] | None = None,
 ) -> list[Arc]:
     """Fit flights, optionally recovering constituents of gravity-rejected merges.
 
@@ -162,6 +163,8 @@ def extract_arcs(
     windows recover both distinct-apex constituents only after a stationary
     merge actually lost and restored one ancestor within this extraction.
     Off excludes all recovery, including calibration and enrollment prefixes.
+    When requested, save the fits before joining adjacent fragments for
+    the optional offline check for two throws incorrectly joined as one.
     """
     if recovery_mode not in {"whole-recording", "streaming", "off"}:
         raise ValueError(f"unknown fragment recovery mode: {recovery_mode}")
@@ -285,6 +288,8 @@ def extract_arcs(
     arcs.sort(key=lambda a: a.t_start)
     arcs = [a.model_copy(update={"id": i}) for i, a in enumerate(arcs)]
 
+    if before_stitch is not None:
+        before_stitch.extend(arcs)
     arcs = _stitch_splits(dets, arcs, resid_tol)
 
     arcs.sort(key=lambda a: a.t_start)

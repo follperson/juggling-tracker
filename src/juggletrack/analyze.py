@@ -231,6 +231,53 @@ def _supplement_stable_run(
     return candidate
 
 
+def _undo_flat_stitch(
+    result: SessionResult, before_stitch: list[Arc], dets: list[Detection], t_last: float,
+    cfg: AnalyzeConfig,
+) -> SessionResult:
+    """Replace an uncredited stitch only if its entire run can be checked again."""
+    from juggletrack.arcs.recover import recover_flat_stitch
+    from juggletrack.events.catches import landing_catches
+    from juggletrack.events.contact_motion import timed_catches
+
+    arcs = recover_flat_stitch(result, before_stitch, dets, cfg)
+    if arcs is None:
+        return result
+    candidate = _events_from_arcs(arcs, t_last, cfg, hand_line_override=result.hand_line_y)
+    if candidate.drops != result.drops or len(candidate.runs) != len(result.runs):
+        return result
+    old_ids = {a.id for a in result.arcs}
+    new_ids = {a.id for a in arcs}
+    added = new_ids - old_ids
+    for old, new in zip(result.runs, candidate.runs, strict=True):
+        if set(old.arc_ids) <= new_ids:
+            if old != new:
+                return result
+            continue
+        # Removing a flat extrapolation can shorten this run, but must
+        # never extend it, join two attempts or move a catch across runs.
+        expected = (set(old.arc_ids) & new_ids) | added
+        if (set(new.arc_ids) != expected or new.catches != old.catches + len(added)
+                or new.end_reason != old.end_reason
+                or new.start_t < old.start_t or new.end_t > old.end_t):
+            return result
+
+    # Assigning boxes to a restored flight can change even a neighboring
+    # flight's motion-based timestamp. Preserve every old report exactly.
+    if cfg.estimate_contact_times:
+        original = timed_catches(dets, result)
+        candidate.catches = timed_catches(dets, candidate)
+        reports = candidate.catches
+    else:
+        original, reports = landing_catches(result), landing_catches(candidate)
+    revised = {c.arc_id: c for c in reports}
+    if not added.issubset(revised) or any(revised.get(c.arc_id) != c for c in original):
+        return result
+    candidate.meta.update(result.meta)
+    candidate.meta["noisy_flights_recovered"] = result.meta.get("noisy_flights_recovered", 0) + len(added)
+    return candidate
+
+
 def analyze_detections(
     dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True,
     recover_merged_flights: bool = True,
@@ -255,8 +302,11 @@ def analyze_detections(
         recovery_mode=("off" if not recover_merged_flights else
                        "whole-recording" if whole_recording else "streaming"),
     )
+    revisit = whole_recording and cfg.recover_noisy_flights and recover_merged_flights
+    before_stitch: list[Arc] = []
+    initial = extract(before_stitch=before_stitch) if revisit else extract()
     arcs = dedup_parallel_arcs(
-        extract(), overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,
+        initial, overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,
     )
     t_last = max(d.t for d in dets)
     hand_line = estimate_hand_line(arcs)
@@ -289,7 +339,9 @@ def analyze_detections(
             result = _supplement_stable_run(
                 result, dets, t_last, cfg, relink=partial(extract, smooth_velocity=True),
             )
-    if whole_recording and cfg.estimate_contact_times and result.runs:
+    if revisit and result.runs:
+        result = _undo_flat_stitch(result, before_stitch, dets, t_last, cfg)
+    if whole_recording and cfg.estimate_contact_times and result.runs and result.catches is None:
         from juggletrack.events.contact_motion import timed_catches
 
         result.catches = timed_catches(dets, result)

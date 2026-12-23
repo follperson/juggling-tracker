@@ -45,6 +45,24 @@ three hidden drops as catches. The added checks for hand motion and a
 continuing fall prevented those errors. A hidden miss can still look like
 a successful catch. Default and live counting remain unchanged.
 
+### Two throws mistaken for one
+
+The same offline option can now separate two throws that the tracker
+joined into one flight too flat to count. In an eight-throw simulation,
+each short throw had 13 observations around its own peak. Joining them
+reduced the fitted quadratic coefficient from 0.62 on each throw to 0.023,
+below the configured minimum of 0.05. Rechecking the original flights
+raised the count from **6 to 8** while keeping all six prior reports and their
+times intact. The estimated run boundaries can move inward when the
+tracker removes the old flight.
+
+The count stayed unchanged when the tracker saw no hold at the hand
+or saw only zero-confidence detections there. A visible fall on either
+throw also blocked recovery, including a miss at the end of the run.
+A separate set of 24 simulated cascades and 144 controls gave the same
+results before and after this change. These checks isolate one failure.
+They do not measure accuracy on new jugglers or rule out a hidden drop.
+
 ## Reviewing a ball that disappears between detections
 
 During slow playback, `analyze --dots tracked` adds orange rings for estimated
