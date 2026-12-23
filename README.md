@@ -252,8 +252,9 @@ run 1: 0.51s to 14.72s  catches 36  end=stop
 - **Higher at the end than at the start** compares the tops of the throws in
   the last third of the run with those in the first third. Throws that climb
   slow the pattern down.
-- **Higher to the left of the picture** compares the throws that land on the
-  left of the picture with those that land on the right. In a half shower, or
+- **Higher to the left of the picture** compares the throws that land left of
+  the juggler's middle with those that land right of it. It is left out when the
+  landing sides are not clear. In a half shower, or
   any other pattern that throws higher to one side, this difference belongs to
   the pattern.
 - **Heights to each side vary by about** is the typical difference in height

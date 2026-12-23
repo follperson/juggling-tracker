@@ -7,10 +7,11 @@ from typer.testing import CliRunner
 from juggletrack import cli
 from juggletrack.detect.fake import FakeDetector
 from juggletrack.pipeline.offline import analyze_video, save_detections_jsonl
-from juggletrack.practice.streak_stats import describe, measure_streak, streak_stats
+from juggletrack.practice.streak_stats import describe, streak_stats
 from juggletrack.sim import CascadeParams, simulate_cascade
 from juggletrack.types import Arc, Run, SessionResult
 from tests.helpers import write_test_video
+from tests.test_patterns import alternating
 
 BEAT = 0.4
 HAND_Y = 0.8
@@ -29,7 +30,7 @@ def flight(i, height_cm, *, t=None, picture_m=2.5, sideways=0.3, hand_y=HAND_Y):
 
 def measure(arcs, end_t=1e3):
     run = Run(start_t=0, end_t=end_t, catches=len(arcs), throws=len(arcs), arc_ids=[a.id for a in arcs])
-    return measure_streak(1, run, {a.id: a for a in arcs})
+    return next(iter(streak_stats(SessionResult(runs=[run], arcs=arcs, hand_line_y=HAND_Y))), None)
 
 
 def test_even_streak_reports_its_tempo_and_nothing_to_work_on():
@@ -65,6 +66,32 @@ def test_side_difference_is_not_a_climb():
     stats = measure([flight(i, 75 if i % 2 else 60) for i in range(32)])
     assert stats.climb_cm == pytest.approx(0, abs=1e-6)
     assert describe(stats).startswith("15 cm higher to the left of the picture, ")
+
+
+@pytest.mark.parametrize("drift", [(0.02, 0.02), (0.04, -0.04), (-0.04, 0.04)])
+@pytest.mark.parametrize("higher, word", [(0, "left"), (1, "right")])
+def test_fountain_side_comes_from_the_landing_place(drift, higher, word):
+    # Every ball stays on its side, whichever way it drifts.
+    session = alternating(cross=False, count=30)
+    for i, arc in enumerate(session.arcs):
+        arc.bx = drift[i % 2] / arc.duration()
+        if i % 2 == higher:
+            arc.cy -= 0.03  # 15 cm in a picture 4.9 m high
+    stats, = streak_stats(session)
+    assert abs(stats.left_minus_right_cm) == pytest.approx(14.7, abs=0.1)
+    assert stats.height_change_cm == pytest.approx(0, abs=1e-6)
+    assert describe(stats).startswith(f"15 cm higher to the {word} of the picture, heights to each side vary by about 0 cm")
+
+
+def test_no_side_difference_when_the_landing_side_is_unclear():
+    # Launches spread over 0.6 of the picture, and all throws land near their middle.
+    arcs = [flight(i, 75 if i % 2 else 60) for i in range(30)]
+    for i, arc in enumerate(arcs):
+        arc.cx, arc.bx = (0.2, 0.31 / arc.duration()) if i % 2 else (0.8, -0.31 / arc.duration())
+    stats = measure(arcs)
+    assert stats.left_minus_right_cm is stats.left_minus_right_margin_cm is None
+    assert stats.height_change_cm == pytest.approx(0, abs=1e-6)
+    assert "picture" not in describe(stats)
 
 
 def test_uneven_heights_are_the_typical_step_between_throws_to_one_side():

@@ -144,15 +144,17 @@ class StreakStats(BaseModel):
     throws_per_s: float
     # Height the picture shows at the balls, from their fall.
     picture_height_m: float
-    # Typical difference between the tops of two neighboring throws to one side.
+    # Typical difference between the tops of two throws that are two beats apart.
+    # They go to the same side when the hands take turns.
     height_change_cm: float
     # Tops in the last third of the streak minus tops in the first third. None
     # when a third misses too many throws. The margin grows when the juggler moves
     # toward or away from the camera.
     climb_cm: float | None = None
     climb_margin_cm: float | None = None
-    # Tops of the throws that land on the left of the picture minus those that
-    # land on the right. None when too few neighboring throws go to opposite sides.
+    # Tops of the throws that land left of the juggler's middle, as seen in the
+    # picture, minus those that land right of it. None when too few neighboring
+    # throws land clearly on opposite sides.
     left_minus_right_cm: float | None = None
     left_minus_right_margin_cm: float | None = None
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from juggletrack.practice.patterns import RunPattern, recognize_patterns
 from juggletrack.types import Arc, Run, SessionResult, StreakStats
 
 _GRAVITY = 9.81
@@ -55,14 +56,27 @@ def _beats(tops: np.ndarray) -> np.ndarray:
 def _margin(change: float, first: int, second: int) -> float:
     """Smallest difference between two group medians that is hardly chance.
 
-    ``change`` is the median step between neighbors, 0.95 standard deviations of
-    one throw. A median of n throws is off by 1.25 standard deviations over the
+    ``change`` is the median step between two throws to one side, 0.95 standard
+    deviations of one throw. A median of n throws is off by 1.25 standard deviations over the
     root of n, and 2.5 times that error is the margin.
     """
     return max(_MIN_MARGIN_CM, 3.3 * change * float(np.sqrt(1 / first + 1 / second)))
 
 
-def measure_streak(number: int, run: Run, arcs: dict[int, Arc]) -> StreakStats | None:
+def _landing_sides(flights: list[Arc], pattern: RunPattern) -> np.ndarray:
+    """-1 for a throw that lands left of the juggler's middle, 1 for right, 0 for unclear.
+
+    The direction of flight does not tell the side: in a fountain every ball
+    stays on its own side.
+    """
+    if pattern.midpoint_x is None:
+        return np.zeros(len(flights))
+    landing = {f.arc_id: f.landing_x - pattern.midpoint_x for f in pattern.flights}
+    offsets = np.array([landing.get(a.id, 0.0) for a in flights])
+    return np.where(np.abs(offsets) > pattern.side_margin_x, np.sign(offsets), 0)
+
+
+def _measure(run: Run, arcs: dict[int, Arc], pattern: RunPattern) -> StreakStats | None:
     """Measure one streak, or return None when too few of its throws were seen."""
     flights = sorted(
         # Two flights joined into one can have a flat fit.
@@ -74,7 +88,8 @@ def measure_streak(number: int, run: Run, arcs: dict[int, Arc]) -> StreakStats |
         return None
     tops = np.array([a.apex_t() for a in flights])
     beats = _beats(tops)
-    if np.mean(beats == 1) < _MIN_STEADY:
+    one = beats == 1
+    if np.mean(one) < _MIN_STEADY:
         return None
     heights_m = np.array([_GRAVITY / (2 * a.ay) for a in flights])
     picture_m = float(np.median(heights_m))
@@ -82,46 +97,45 @@ def measure_streak(number: int, run: Run, arcs: dict[int, Arc]) -> StreakStats |
         return None
 
     y = np.array([-a.apex_y() for a in flights]) * picture_m * 100
-    left = np.array([a.bx < 0 for a in flights])
-    change = float(np.median(np.abs(np.concatenate([np.diff(y[left]), np.diff(y[~left])]))))
+    # The hands take turns, so throws two beats apart go to the same side.
+    change = float(np.median(np.abs(y[2:] - y[:-2])[one[1:] & one[:-1]]))
     stats = StreakStats(
-        run_number=number, throws_used=len(y), throws_expected=int(beats.sum()) + 1,
+        run_number=pattern.run_number, throws_used=len(y), throws_expected=int(beats.sum()) + 1,
         throws_per_s=float(beats.sum() / (tops[-1] - tops[0])),
         picture_height_m=picture_m, height_change_cm=change,
     )
 
-    # Heights without the difference between the sides. A third with one more throw
-    # to the higher side would otherwise look like a climb.
-    level = y.copy()
-    for side in (left, ~left):
-        if side.any():
-            level[side] -= np.median(y[side])
     beat = np.concatenate([[0], np.cumsum(beats)])
     third = beat[-1] / 3
     first, last = beat <= third, beat >= 2 * third
-    if min(first.sum(), last.sum()) >= _MIN_THIRD_SEEN * third:
-        climb = float(np.median(level[last]) - np.median(level[first]))
+    if min(len(np.unique(beat[first])), len(np.unique(beat[last]))) >= _MIN_THIRD_SEEN * third:
+        # The mean of two neighbors has no side difference in it. A third with one
+        # more throw to the higher side would otherwise look like a climb.
+        level = (y[1:] + y[:-1]) / 2
+        early, late = level[one & first[1:]], level[one & last[:-1]]
+        climb = float(np.median(late) - np.median(early))
         growth = float(np.median(heights_m[last]) / np.median(heights_m[first])) - 1
         # Walking closer makes the picture show fewer meters. It moves tops above
         # the eye level up and tops below it down.
         reach = _TOPS_ABOVE_EYE_LEVEL if growth * climb < 0 else _TOPS_BELOW_EYE_LEVEL
         stats.climb_cm = climb
-        stats.climb_margin_cm = (_margin(change, first.sum(), last.sum())
+        stats.climb_margin_cm = (_margin(change, len(early), len(late))
                                  + reach * abs(growth) * picture_m * 100)
 
     # Compare neighbors, so a climb during the streak does not look like a side.
-    pairs = (left[1:] != left[:-1]) & (beats == 1)
+    side = _landing_sides(flights, pattern)
+    pairs = one & (side[1:] * side[:-1] < 0)
     if pairs.sum() >= _MIN_PAIRS:
-        steps = np.where(left[1:], np.diff(y), -np.diff(y))
-        stats.left_minus_right_cm = float(np.median(steps[pairs]))
-        stats.left_minus_right_margin_cm = _margin(change, left.sum(), (~left).sum())
+        stats.left_minus_right_cm = float(np.median((-side[1:] * np.diff(y))[pairs]))
+        stats.left_minus_right_margin_cm = _margin(change, np.sum(side < 0), np.sum(side > 0))
     return stats
 
 
 def streak_stats(session: SessionResult) -> list[StreakStats]:
     """Measure the streaks of a finished result that have enough throws."""
     arcs = {arc.id: arc for arc in session.arcs}
-    measured = (measure_streak(i, run, arcs) for i, run in enumerate(session.runs, 1))
+    measured = (_measure(run, arcs, pattern)
+                for run, pattern in zip(session.runs, recognize_patterns(session), strict=True))
     return [stats for stats in measured if stats is not None]
 
 
