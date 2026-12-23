@@ -60,8 +60,9 @@ def detect_drops(
     """Classify fitted arcs and optionally append the fitted-candidate diagnostics.
 
     A continuous source track to rest on the floor bypasses the fitted
-    depth test. Its miss uses the original hand-line crossing. The later
-    confirmation time is stored separately on the arc.
+    depth test, as does a free fall seen past the hand. The miss uses the
+    original hand-line crossing. The later confirmation time is stored
+    separately on the arc.
 
     ``diagnostics`` includes every floor-bound candidate, even those that are
     not emitted. It appends to the caller's list. Global
@@ -76,12 +77,13 @@ def detect_drops(
         run_arcs = [by_id[i] for i in run.arc_ids if i in by_id]
         candidates = []
         for a in run_arcs:
-            if a.reached_floor(run.event_rules):
+            rested = a.reached_floor(run.event_rules)
+            if rested or a.fell_past_hand():
                 crossings = hand_line_crossings(a, hand_line)
                 if crossings:
                     t = crossings[1]
-                    drops.append(DropEvent(t=t, x=a.x_at(t), arc_id=a.id,
-                                           signals=["tracked_descent", "floor_rest"]))
+                    drops.append(DropEvent(t=t, x=a.x_at(t), arc_id=a.id, signals=[
+                        "tracked_descent", "floor_rest" if rested else "free_fall"]))
             elif is_floor_bound(a, hand_line, floor_margin=floor_margin) and not (
                 a.has_controlled_return(run.event_rules)
             ):

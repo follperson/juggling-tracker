@@ -19,6 +19,7 @@ from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.events.carry import trim_hand_carry
 from juggletrack.events.drops import detect_drops
 from juggletrack.events.handline import estimate_hand_line
+from juggletrack.events.missed import mark_missed_flights
 from juggletrack.events.runs import segment_runs
 from juggletrack.events.validate import is_drift_cohort
 from juggletrack.types import Arc, Detection, Run, SessionResult
@@ -372,6 +373,7 @@ def analyze_detections(
         dets, arcs, hand_line, cfg.resid_tol, link_max_dt=cfg.link_max_dt,
         g_range=cfg.g_range, min_points=cfg.min_points, min_duration=cfg.min_duration,
     )
+    arcs = mark_missed_flights(dets, arcs, hand_line, cfg.resid_tol)
     result = _events_from_arcs(arcs, t_last, cfg, hand_line_override=hand_line)
     if whole_recording and cfg.recover_regular_cascades and len(result.runs) >= 2:
         from juggletrack.arcs.cascade import recover_cascade
