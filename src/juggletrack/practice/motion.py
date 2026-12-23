@@ -1,0 +1,190 @@
+"""Retrospective screen directions for repeated high and low motion."""
+
+from __future__ import annotations
+
+from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
+from itertools import groupby
+from math import hypot
+
+from juggletrack.analyze import AnalyzeConfig
+from juggletrack.detect.cluster import cluster_detections
+from juggletrack.events import FLOOR_MARGIN
+from juggletrack.practice.patterns import PatternFlight, RunPattern
+from juggletrack.types import Arc, Detection
+
+
+@dataclass(frozen=True)
+class MotionCue:
+    start_t: float
+    end_t: float
+    high_right: bool
+
+    @property
+    def label(self) -> str:
+        return "High right, low left" if self.high_right else "High left, low right"
+
+
+def _distance(a: Detection, b: Detection) -> float:
+    return hypot(a.x - b.x, a.y - b.y)
+
+
+def _on_arc(p: Detection, arc: Arc, tol: float) -> bool:
+    return (
+        arc.t_start <= p.t <= arc.t_end
+        and abs(p.x - arc.x_at(p.t)) <= tol
+        and abs(p.y - arc.y_at(p.t)) <= tol
+    )
+
+
+def _separate(row: list[Detection], low: Detection, old: Arc, new: Arc, tol: float) -> bool:
+    """See separate centers on either side, one rising and the other falling."""
+    t = low.t
+    if not (old.apex_t() < t <= old.t_end and new.t_start <= t < new.apex_t()):
+        return False
+    left, right = sorted((old, new), key=lambda arc: arc.x_at(t))
+
+    def seen(arc: Arc, side: int) -> bool:
+        return any(
+            p.frame_idx == low.frame_idx and (p.x - low.x) * side > tol and _on_arc(p, arc, tol)
+            for p in row
+        )
+
+    return seen(left, -1) and seen(right, 1)
+
+
+@dataclass(frozen=True)
+class _Path:
+    first: Detection
+    last: Detection
+    count: int = 1
+    advancing: bool = False
+    witnessed: bool = False
+
+
+def _return(
+    flight: PatternFlight,
+    old: Arc,
+    new: Arc,
+    hand: float,
+    points: list[Detection],
+    cfg: AnalyzeConfig,
+) -> tuple[float, float] | None:
+    """Follow a lower path back through the middle third of the high flight's span.
+
+    A carried ball can do this too. This is evidence of motion only.
+    """
+    span = flight.landing_x - flight.launch_x
+    height = hand - new.apex_y()
+    if min(abs(span), height) < 4 * cfg.resid_tol:
+        return None
+
+    def position(p: Detection) -> float:
+        return (p.x - flight.launch_x) / span
+
+    # Limit jumps to half the central band. Match at most once per timestamp.
+    step = min(abs(span) / 6, cfg.link_max_dist)
+    previous: list[_Path] = []
+    for t, group in groupby(points, key=lambda d: d.t):
+        row = list(group)
+        low = [
+            p
+            for p in row
+            if hand - height / 2 <= p.y <= hand + FLOOR_MARGIN
+            and -0.25 <= position(p) <= 1.25
+            and not _on_arc(p, old, cfg.resid_tol)
+            and not _on_arc(p, new, cfg.resid_tol)
+        ]
+        if not low:
+            continue
+        current = []
+        for p in low:
+            path = min(previous, key=lambda item: _distance(item.last, p), default=None)
+            if (
+                path is None
+                or t - path.last.t > cfg.link_max_dt
+                or _distance(p, path.last) > step
+                or min(low, key=lambda d: _distance(d, path.last)) is not p
+            ):
+                current.append(_Path(p, p))
+                continue
+            # Require two steps in the return direction through the middle.
+            # Otherwise stationary fragments can look like a traveling ball.
+            advancing = position(p) < position(path.last)
+            # Look early in the ascent, before the throwing hand can
+            # scoop the next ball back across in a one-handed pattern.
+            witnessed = path.witnessed or (
+                advancing
+                and path.advancing
+                and 1 / 3 <= position(p) <= 2 / 3
+                and t >= flight.launch_t
+                and new.y_at(t) >= hand - height / 2
+                and _separate(row, p, old, new, cfg.resid_tol)
+            )
+            current.append(_Path(path.first, p, path.count + 1, advancing, witnessed))
+            if (
+                witnessed
+                and path.count + 1 >= cfg.min_points
+                and t - path.first.t >= cfg.min_duration
+                and position(path.first) >= 2 / 3
+                and position(p) <= 1 / 3
+            ):
+                return path.first.t, t
+        previous = current
+    return None
+
+
+def opposing_motion(
+    patterns: list[RunPattern], arcs: list[Arc], detections: list[Detection], cfg: AnalyzeConfig
+) -> dict[int, list[MotionCue]]:
+    """Mark repeated exchanges in a saved replay without changing any event."""
+    points = sorted(
+        cluster_detections(detections, merge_dist=cfg.cluster_merge_dist), key=lambda d: d.t
+    )
+    times = [p.t for p in points]
+    by_id = {a.id: a for a in arcs}
+    result: dict[int, list[MotionCue]] = {}
+    for run in patterns:
+        hand = run.hand_line_y
+        if hand is None:
+            continue
+        cues: list[MotionCue] = []
+        last: PatternFlight | None = None
+        first_end: float | None = None
+        last_end: float | None = None
+        for f in run.flights:
+            arc = by_id[f.arc_id]
+            if last is None or f.launch_t >= last.landing_t:
+                last = f
+                first_end = last_end = None
+                continue
+            earlier = by_id[last.arc_id]
+            height, previous_height = hand - arc.apex_y(), hand - earlier.apex_y()
+            if height < previous_height / 2:
+                continue
+            high_right = f.landing_x > f.launch_x
+            same_way = high_right == (last.landing_x > last.launch_x)
+            last = f
+            if not same_way or height > 2 * previous_height:
+                first_end = last_end = None
+                continue
+            # The low motion can start just before the high throw.
+            left = bisect_left(times, f.launch_t - (f.landing_t - f.launch_t) / 4)
+            right = bisect_right(times, arc.apex_t())
+            path = _return(f, earlier, arc, hand, points[left:right], cfg)
+            if path is None:
+                first_end = last_end = None
+                continue
+            # Two distinct returns require three high flights. Highlight
+            # only the interval between observed return completions.
+            start, end = path
+            if last_end is None or start <= last_end:
+                first_end = end
+            elif first_end == last_end:
+                cues.append(MotionCue(first_end, end, high_right))
+            else:
+                cues[-1] = MotionCue(cues[-1].start_t, end, high_right)
+            last_end = end
+        if cues:
+            result[run.run_number] = cues
+    return result

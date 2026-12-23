@@ -23,6 +23,33 @@ The report gives each run's time range, the number of fitted flights with enough
 
 The command reads the fitted arcs already saved by the analyzer. It requires six usable flights, coverage of at least 65% of the run's arc IDs, similar flight durations, overlap between successive flights, and regular spacing and alternating landings on at least 80% of adjacent pairs. Launch positions set the horizontal midpoint for each run. An endpoint near the midpoint stays unresolved. A named family needs clear geometry on at least 80% of usable flights. A family describes the observed throws. Ball count, exact siteswap, and changes of pattern within a run require additional evidence.
 
+## Find a high throw and a low return on replay
+
+When your high throws keep traveling one way and the ball comes back lower,
+the short return can be hard to fit. Try the experimental replay cue on the
+full recording.
+
+```bash
+uv run juggletrack analyze practice.mp4 --pattern-motion --out motion-review
+```
+
+Look for `Screen motion` in the terminal. Seek to the printed times in
+`motion-review/overlay.mp4`. **High right, low left** means the high throws
+travel toward the right of the image and the lower motion travels left.
+Mirroring the video reverses the directions. A ball carried by hand can
+produce the same cue as a short toss.
+
+The tracker looks for two returns between overlapping high throws. It needs
+to see the low ball moving between a rising ball and a falling one. The cue
+spans the observed returns and can leave gaps. Starting mid-pattern or
+hiding a ball behind a hand can remove it. Later frames help establish the
+earlier motion, so use this to review a take after practice.
+
+This option includes `--patterns`. During a highlight the directions take
+the place of the usual replay label. Add `--no-overlay` for just the times
+and reports. Catch counts, drop times and family verdicts in `analysis.json`
+and `patterns.json` stay the same.
+
 ## Original development recordings
 
 The original 22 saved Meschke analyses under `outputs/meschke-val/combo-0.012` contain 30 detected runs. The command recognized a cascade in three of the five recordings labeled siteswap 3 (`079`, `086`, `987`). It returned undetermined on the two others, including all nine fragmented runs in `016`. Across the 17 other recordings it gave one descriptive alternating-landings result on `ss531_id_005` and 16 undetermined results. None received a named family. These results include recordings used to develop the rule.

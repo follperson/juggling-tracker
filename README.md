@@ -54,9 +54,17 @@ near an edge, the preview may suggest tilting up or stepping back. When
 the background shifts across both sides of the preview, the check can
 clear the old hint and start fresh. If the hint sticks after you move
 the camera, press `r` to reset it. **Inconclusive** means you
-should check that your hands and the highest point are visible yourself.
-Poor contrast can look like clipping. Press Space to start counting from
-the next frame or `q` to cancel. Warm-up throws stay out of the session
+check your framing yourself. Poor contrast can look like clipping.
+
+After a catch, press `p` to see the last two seconds of warm-up at half
+speed. Check for space above the ball and around your hands. Replay uses
+up to 121 preview frames held in memory. It cannot show anything outside
+the camera view. Press `p` again or let the replay finish to return to
+the live camera. Returning to live or pressing `r` clears the replay
+and the old hint.
+
+Press Space even during replay to start counting from the next fresh
+camera frame, or `q` to cancel. Warm-up throws stay out of the session
 and the frame limit. This requires a display and a webcam index.
 
 If a slip earned an extra catch, focus the live window during the break.
@@ -159,8 +167,12 @@ python3 scripts/record_webcam.py --out ~/Movies/practice/take-02 \
 only if the encoder finished successfully and every reported frame decodes.
 The terminal shows the recovered frame count. Check the end of the video.
 The receipt records `camera_error` and the reader's `camera_exit_code` even
-when the file spans the requested duration. Recovery alone does not reopen
-the camera. Empty or unreadable files and encoder failures still fail.
+when the file spans the requested duration. If you press Ctrl-C or close the
+terminal just as the camera fails, while the video is still being written,
+`stopped_early` is also `true` and the camera is not reopened. After that, wait
+for the saved path. A Ctrl-C while the recorder checks the video abandons the
+save. With only this option, the camera is never reopened. Empty or unreadable
+files and encoder failures still fail.
 
 With `--reconnect-after 2`, when a saved take
 falls more than one 30 fps frame short, the helper waits two seconds and

@@ -47,6 +47,10 @@ def _signal_child(process: subprocess.Popen, signum: int) -> None:
 class _ReaderError(subprocess.CalledProcessError):
     """Camera reader exited unsuccessfully after the encoder finished cleanly."""
 
+    def __init__(self, returncode: int, cmd: list[str], stopped_by_user: bool):
+        super().__init__(returncode, cmd)
+        self.stopped_by_user = stopped_by_user
+
 
 @contextmanager
 def _restoring_interrupt_handler():
@@ -153,8 +157,8 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
     if forced:
         accepted_camera_codes.add(-signal.SIGKILL)
     if camera_code not in accepted_camera_codes:
-        if camera_code > 0 and stop_reason is None and not (first_press or hangups):
-            raise _ReaderError(camera_code, reader_args)
+        if camera_code > 0:
+            raise _ReaderError(camera_code, reader_args, bool(first_press or hangups))
         raise subprocess.CalledProcessError(camera_code, reader_args)
     return "user_interrupt" if first_press or hangups else stop_reason
 
@@ -218,11 +222,13 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
     try:
         stop_reason = _run_capture(reader_args, encoder_args, seconds,
                                    [] if hangups is None else hangups)
+        stopped_by_user = stop_reason == "user_interrupt"
     except _ReaderError as exc:
         if not recover_reader_error:
             raise
         camera_exit_code = exc.returncode
         stop_reason = "camera_error"
+        stopped_by_user = exc.stopped_by_user
 
     finished = datetime.now(timezone.utc)
     probe_args = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
@@ -255,7 +261,7 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
         "finished_at": finished.isoformat(),
         "camera_index": camera,
         "requested_seconds": seconds,
-        "stopped_early": stop_reason == "user_interrupt",
+        "stopped_early": stopped_by_user,
         "stop_reason": stop_reason or ("short_capture" if partial_take else "duration_reached"),
         "partial": partial_take,
         "duration_seconds": duration,
