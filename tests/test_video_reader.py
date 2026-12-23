@@ -1,3 +1,6 @@
+import threading
+import time
+
 import numpy as np
 import pytest
 
@@ -239,6 +242,92 @@ def test_second_pass_starts_over_when_the_backend_reports_no_position(
     assert len(second) == reader.info.frame_count
     assert (second[0][0], second[0][1]) == (0, 0.0)
     assert np.array_equal(second[0][2], first[0][2])
+
+
+class _WatchedCap:
+    """Counts reads, can fail or block at one of them, and notes a release during a read."""
+
+    def __init__(self, real, *, fail_at=None, block_at=None):
+        self._real, self._fail_at, self._block_at = real, fail_at, block_at
+        self.reads, self.reading, self.released_while_reading = 0, False, False
+        self.blocked, self.unblock = threading.Event(), threading.Event()
+
+    def read(self):
+        self.reading = True
+        self.reads += 1
+        if self.reads == self._block_at:
+            self.blocked.set()
+            assert self.unblock.wait(10)
+        if self.reads == self._fail_at:
+            raise RuntimeError("bad packet")
+        row = self._real.read()
+        self.reading = False
+        return row
+
+    def release(self):
+        self.released_while_reading |= self.reading
+        self._real.release()
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def _decode_threads():
+    return [t for t in threading.enumerate() if t.name.startswith("decode")]
+
+
+def _settled_reads(cap):
+    """The number of reads once the worker has stopped asking for more."""
+    before = -1
+    while cap.reads != before:
+        before = cap.reads
+        time.sleep(0.1)
+    return before
+
+
+def test_reads_ahead_of_the_caller_but_no_further_than_asked(video_path, monkeypatch):
+    with VideoReader(video_path) as reader:
+        cap = _WatchedCap(reader._cap)
+        monkeypatch.setattr(reader, "_cap", cap)
+        frames = reader.frames(ahead=5)
+        next(frames)
+        assert _settled_reads(cap) == 1 + 5
+        next(frames)
+        assert _settled_reads(cap) == 2 + 5
+
+
+def test_span_is_not_complete_until_the_caller_reaches_the_end(video_path):
+    with VideoReader(video_path) as reader:
+        n = reader.info.frame_count
+        frames = reader.frames(ahead=n + 5)
+        for _ in range(n):
+            next(frames)
+        assert reader.decoded_span is None
+        assert next(frames, None) is None
+        assert reader.decoded_span.frames == n
+
+
+def test_decoding_error_follows_the_frames_before_it(video_path, monkeypatch):
+    seen = []
+    with VideoReader(video_path) as reader:
+        monkeypatch.setattr(reader, "_cap", _WatchedCap(reader._cap, fail_at=8))
+        with pytest.raises(RuntimeError, match="bad packet"):
+            for idx, _, _ in reader.frames(ahead=20):
+                seen.append(idx)
+    assert seen == list(range(7))
+
+
+def test_interrupted_caller_leaves_no_thread_reading_a_released_video(video_path, monkeypatch):
+    with pytest.raises(KeyboardInterrupt):
+        with VideoReader(video_path) as reader:
+            cap = _WatchedCap(reader._cap, block_at=4)
+            monkeypatch.setattr(reader, "_cap", cap)
+            for _ in reader.frames():
+                assert cap.blocked.wait(10)
+                threading.Timer(0.2, cap.unblock.set).start()
+                raise KeyboardInterrupt
+    assert not cap.released_while_reading
+    assert not _decode_threads()
 
 
 def test_missing_file_raises():

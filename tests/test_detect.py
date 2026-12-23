@@ -2,6 +2,7 @@ import sys
 import types
 
 import numpy as np
+import pytest
 
 from juggletrack.detect import BallDetector
 from juggletrack.detect.fake import FakeDetector
@@ -151,3 +152,66 @@ def test_yolodetector_leaves_device_unset_without_a_gpu(monkeypatch):
 
 def test_yolodetector_explicit_device_wins_over_mps(monkeypatch):
     assert predicted_device(monkeypatch, device="cpu", mps=True) == "cpu"
+
+
+@pytest.mark.parametrize(("device", "available", "batched"), [
+    (None, {}, False),
+    (None, {"mps": True}, True),
+    (None, {"cuda": True}, True),
+    ("cpu", {"mps": True}, False),
+    ("mps", {"mps": True}, True),
+    ("0", {"cuda": True}, True),
+])
+def test_yolodetector_batches_on_a_gpu_only(monkeypatch, device, available, batched):
+    from juggletrack.detect.yolo import YOLODetector
+
+    install_fake_yolo_model(monkeypatch, {0: "ball"}, **available)
+    det = YOLODetector(model_path=__file__, device=device)
+    assert (det.batch_size > 1) == batched
+
+
+class _Boxes:
+    def __init__(self, value):
+        rows = np.array([[value, value, 0.1, 0.1]]) if value else np.zeros((0, 4))
+        self.xywhn = types.SimpleNamespace(cpu=lambda: types.SimpleNamespace(numpy=lambda: rows))
+        confs = np.full(len(rows), 0.5)
+        self.conf = types.SimpleNamespace(cpu=lambda: types.SimpleNamespace(numpy=lambda: confs))
+        self._n = len(rows)
+
+    def __len__(self):
+        return self._n
+
+
+def _detector_reading_pixels(monkeypatch, predict_seconds):
+    """A YOLODetector whose model boxes each image at its first pixel / 100. Like
+    ultralytics, a call past the time limit returns only its first image's boxes."""
+    from juggletrack.detect import yolo
+
+    install_fake_yolo_model(monkeypatch, {0: "ball"}, mps=True)
+    now = [1000.0]
+    monkeypatch.setattr(yolo.time, "time", lambda: now[0])
+    det = yolo.YOLODetector(model_path=__file__)
+    calls = []
+
+    def predict(images, **kwargs):
+        calls.append(len(images))
+        now[0] += predict_seconds
+        late = predict_seconds > 2.0 + 0.05 * len(images)
+        return [types.SimpleNamespace(boxes=_Boxes(0 if late and i else image[0, 0, 0] / 100))
+                for i, image in enumerate(images)]
+
+    det._model.predict = predict
+    return det, calls
+
+
+@pytest.mark.parametrize(("predict_seconds", "expected_calls"), [(0.1, [3]), (5.0, [3, 1, 1, 1])])
+def test_batch_keeps_each_frames_boxes_even_past_the_filter_time_limit(
+    monkeypatch, predict_seconds, expected_calls,
+):
+    det, calls = _detector_reading_pixels(monkeypatch, predict_seconds)
+    frames = [(7, 0.7, np.full((8, 8, 3), 20, np.uint8)),
+              (8, 0.8, np.zeros((8, 8, 3), np.uint8)),
+              (9, 0.9, np.full((8, 8, 3), 60, np.uint8))]
+    dets = det.detect_batch(frames)
+    assert [(d.frame_idx, d.t, d.x) for d in dets] == [(7, 0.7, 0.2), (9, 0.9, 0.6)]
+    assert calls == expected_calls

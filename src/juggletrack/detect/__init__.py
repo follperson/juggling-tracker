@@ -13,3 +13,16 @@ class BallDetector(Protocol):
     def detect(self, frame: np.ndarray, frame_idx: int, t: float) -> list[Detection]:
         """Return ball detections for one BGR frame (normalized coordinates)."""
         ...
+
+
+@runtime_checkable
+class BatchBallDetector(BallDetector, Protocol):
+    """A detector that is faster when one call covers several frames."""
+
+    batch_size: int
+
+    def detect_batch(self, frames: list[tuple[int, float, np.ndarray]]) -> list[Detection]:
+        """Return the detections of (index, time, BGR image) frames, in frame order.
+
+        They equal those of one ``detect`` call for each frame."""
+        ...
