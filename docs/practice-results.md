@@ -1,4 +1,4 @@
-# Practice counter results through December 22, 2026
+# Practice counter results through December 23, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -48,6 +48,28 @@ A corrected run uses `event_rules: 4`. The miss time uses the original
 hand-line crossing. The arc retains its measured fit and records the later
 confirmation in `floor_rest_t`. The option is for replay and provides no
 live warning.
+
+### A quick rethrow while another ball falls
+
+The optional floor check used to look back at the hand only after the
+fallen ball settled. By then the juggler could have thrown the caught
+ball again. The check now looks for a second patch of matching color
+at the hand during the fall. Seeing it on two successive frames can
+prevent the check from removing the catch. A ball already separate at
+the crossing or a closer color match on the falling path can still
+support a loss.
+
+In 30 simulated replays at 24, 30 and 60 fps, the floor check wrongly
+removed 11 of 15 catches before this change and none afterward. Both
+versions corrected 10 of 15 losses. The five missed losses remained.
+The other catches kept the same paths and times. In a separate set of
+26 simulations created after the change was frozen, both versions kept
+all 12 catches and found 11 of 12 losses. Two exchanges had no unique
+visible identity and neither version removed the catch.
+
+A crowded hand can still hide a switch. The results cover the scripted
+exchanges. We have no evidence yet of a gain across jugglers. Default
+analysis and live counting are unchanged.
 
 ## Low saves at the end of a take
 
