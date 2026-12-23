@@ -174,6 +174,22 @@ def test_a_flight_inside_a_carry_is_restored_in_a_narrow_picture():
     assert len(extract_arcs(dets)) == 19
 
 
+def test_a_flight_merged_with_a_held_ball_is_split_in_a_narrow_picture():
+    """The fourth flight lands and the ball rests in the hand. Without the split 5 flights are found."""
+    dets = []
+    for k in range(6):
+        for i in range(12):
+            t = i / 30
+            dets.append((36 * k + i, 0.2 + 0.7 * t, 1.5 * t * t - 0.66 * t + 0.55))
+        if k == 3:
+            x, y = dets[-1][1], dets[-1][2]
+            dets += [(36 * k + 14 + i, x, y) for i in range(8)]
+    arcs = extract_arcs([
+        Detection(frame_idx=i, t=i / 30, x=x, y=y, w=0.04 * 16 / 9, h=0.04, confidence=1.0) for i, x, y in dets
+    ])
+    assert len(arcs) == 6
+
+
 def test_a_hand_carry_is_trimmed_in_a_narrow_picture():
     dets = []
     for i in range(93):

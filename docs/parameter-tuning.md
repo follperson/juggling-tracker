@@ -304,12 +304,14 @@ has fewer missed and false catches together:
 Measured on 2026-12-23. A flight that crosses the picture too fast is dropped. It is a held
 ball that swings to the side, or false detections that chain into a curve. The limit was 0.6
 picture widths per second. In a picture 1 m wide that is 0.6 m/s, and most throws are faster,
-so an upright phone or a close camera counted nothing.
+so an upright phone or a close camera counted few or none of the catches of a three-ball
+cascade.
 
 A flight may now also cross at up to 1.6 m/s (`crosses_too_fast`). Its own gravity gives the
 height of the picture in metres. The ball boxes give the shape of the picture, because a ball
-is round (`picture_shape`). In pictures more than 2.7 m wide, 0.6 widths per second is still
-the higher limit. If no detection has a box, the picture counts as 16:9.
+is round (`picture_shape`). If the gravity is measured right, 0.6 widths per second is still the
+higher limit in pictures more than 2.7 m wide. If no detection has a box, the picture counts as
+16:9.
 
 Simulated cascades in a portrait picture, 30 fps, 40 catches, counted offline before and now:
 
@@ -360,7 +362,18 @@ phone clips gain one true catch and lose one false drop, offline and live.
 - A held ball that is swung or circled counts more often. In 480 simulated recordings that
   all provoke this, false catches rose from 1,535 to 2,079 offline and from 2,558 to 3,456 live.
   True catches rose from 2,385 to 2,835 and from 2,735 to 3,201. Four runs are lost offline
-  and two live.
+  and two live. Most of the rise is in pictures less than 1.7 m wide.
+- A wide picture already counted such motions. 120 simulated ones without a throw were
+  measured at the same height in a narrow picture and in a 16:9 one. Before the change the 16:9 picture gave
+  1,635 false catches offline and 2,102 live. The narrow one gave 723 and 813, and now gives
+  1,228 and 1,424. Only a ball carried in arcs from side to side now counts more often in the
+  narrow picture: 80 offline and 139 live, against 45 and 127.
+- A flight sets its own limit. A false flight whose fitted gravity is too high can pass in a wide
+  picture too. Two of the four false live catches above have 1.4 and 1.5 times the median gravity.
+  A limit from the median gravity drops them, but it also drops counted catches in a phone clip.
+- The shape can be wrong in both directions. Three recordings from one webcam, detected at two
+  sizes, give 0.99 to 1.55 instead of 1.78, because many boxes are on clothes, hair and lamps. The limit is then too high.
+  With a shape that is 28% too wide, throws of 1.2 m/s to the side and faster can be lost.
 - One ball thrown 1 m to the side in 0.6 s still needs a picture 2.8 m wide. In a narrower
   one it moves at more than 1.6 m/s and 0.6 widths per second.
 - Without boxes an upright recording gains almost nothing. Three balls thrown 0.34 m in 0.5 s
