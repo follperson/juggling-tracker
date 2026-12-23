@@ -1,0 +1,226 @@
+import json
+from math import sqrt
+
+import pytest
+from typer.testing import CliRunner
+
+from juggletrack import cli
+from juggletrack.detect.fake import FakeDetector
+from juggletrack.pipeline.offline import analyze_video, save_detections_jsonl
+from juggletrack.practice.streak_stats import describe, measure_streak, streak_stats
+from juggletrack.sim import CascadeParams, simulate_cascade
+from juggletrack.types import Arc, Run, SessionResult
+from tests.helpers import write_test_video
+
+BEAT = 0.4
+HAND_Y = 0.8
+
+
+def flight(i, height_cm, *, t=None, picture_m=2.5, sideways=0.3, hand_y=HAND_Y):
+    """A throw that peaks at beat ``i``. Even throws land on the right of the picture."""
+    rise = height_cm / 100 / picture_m
+    ay = 9.81 / (2 * picture_m)
+    half = sqrt(rise / ay)
+    top = 1 + i * BEAT if t is None else t
+    bx = (-1 if i % 2 else 1) * sideways / (2 * half)
+    return Arc(id=i, t_start=top - half, t_end=top + half, ay=ay, by=-2 * ay * half, cy=hand_y,
+               bx=bx, cx=0.5, n_points=20, rmse=0.001)
+
+
+def measure(arcs, end_t=1e3):
+    run = Run(start_t=0, end_t=end_t, catches=len(arcs), throws=len(arcs), arc_ids=[a.id for a in arcs])
+    return measure_streak(1, run, {a.id: a for a in arcs})
+
+
+def test_even_streak_reports_its_tempo_and_nothing_to_work_on():
+    stats = measure([flight(i, 60) for i in range(30)])
+    assert stats.throws_used == stats.throws_expected == 30
+    assert stats.throws_per_s == pytest.approx(1 / BEAT)
+    assert stats.picture_height_m == pytest.approx(2.5)
+    assert stats.height_change_cm == pytest.approx(0, abs=1e-6)
+    assert stats.climb_cm == pytest.approx(0, abs=1e-6)
+    assert stats.left_minus_right_cm == pytest.approx(0, abs=1e-6)
+    assert describe(stats) == ("heights to each side vary by about 0 cm, "
+                               "2.5 throws a second (from 30 throws)")
+
+
+@pytest.mark.parametrize("sign, word", [(1, "higher"), (-1, "lower")])
+def test_climb_compares_the_last_third_with_the_first(sign, word):
+    stats = measure([flight(i, 70 + sign * (i - 15)) for i in range(31)])
+    assert stats.climb_cm == pytest.approx(sign * 20)
+    assert stats.left_minus_right_cm == pytest.approx(0, abs=1e-6)
+    assert describe(stats).startswith(f"20 cm {word} at the end than at the start, ")
+
+
+@pytest.mark.parametrize("left, right, word", [(75, 60, "left"), (60, 75, "right")])
+def test_side_difference_survives_a_climb(left, right, word):
+    stats = measure([flight(i, (left if i % 2 else right) + i) for i in range(30)])
+    assert stats.left_minus_right_cm == pytest.approx(left - right, abs=1.01)
+    assert stats.height_change_cm == pytest.approx(2)
+    assert f" cm higher to the {word} of the picture" in describe(stats)
+
+
+def test_side_difference_is_not_a_climb():
+    # Each third holds an odd number of throws, so one side has the majority in it.
+    stats = measure([flight(i, 75 if i % 2 else 60) for i in range(32)])
+    assert stats.climb_cm == pytest.approx(0, abs=1e-6)
+    assert describe(stats).startswith("15 cm higher to the left of the picture, ")
+
+
+def test_uneven_heights_are_the_typical_step_between_throws_to_one_side():
+    # Throws to one side alternate between 60 and 72 cm.
+    stats = measure([flight(i, 60 + 12 * (i // 2 % 2)) for i in range(32)])
+    assert stats.height_change_cm == pytest.approx(12)
+    assert abs(stats.climb_cm) <= stats.climb_margin_cm
+    assert describe(stats).startswith("heights to each side vary by about 12 cm")
+
+
+def test_difference_within_chance_is_not_claimed():
+    # Heights to each side step by 40 cm, so a side difference of 10 cm says little.
+    stats = measure([flight(i, 50 + 40 * (i // 2 % 2) + 10 * (i % 2)) for i in range(32)])
+    assert 8 < stats.left_minus_right_cm < stats.left_minus_right_margin_cm
+    assert describe(stats).startswith("heights to each side vary by about 40 cm")
+
+
+@pytest.mark.parametrize("difference, claimed", [(7, False), (9, True)])
+def test_differences_are_claimed_from_8_cm(difference, claimed):
+    climb = measure([flight(i, 60 + difference * (i >= 15)) for i in range(30)])
+    side = measure([flight(i, 60 + difference * (i % 2)) for i in range(30)])
+    assert climb.climb_cm == pytest.approx(difference)
+    assert side.left_minus_right_cm == pytest.approx(difference)
+    assert ("at the end" in describe(climb)) is ("to the left" in describe(side)) is claimed
+
+
+@pytest.mark.parametrize("bad", [
+    {"ay": 0.0},  # a flat fit
+    {"by": 1.0},  # seen only after the top
+    {"t_end": 4.0},  # seen only before the top
+])
+def test_flights_without_a_visible_top_do_not_count(bad):
+    arcs = [flight(i, 60) for i in range(30)]
+    top = 1 + 10.4 * BEAT
+    arcs.append(flight(100, 60, t=top).model_copy(update=bad))
+    assert measure(arcs).throws_used == 30
+
+
+def test_missed_throws_leave_the_tempo_and_are_reported():
+    stats = measure([flight(i, 60) for i in range(40) if i % 10 != 5])
+    assert (stats.throws_used, stats.throws_expected) == (36, 40)
+    assert stats.throws_per_s == pytest.approx(1 / BEAT)
+    assert describe(stats).endswith("(from 36 of about 40 throws)")
+
+
+def test_false_flight_between_two_throws_does_not_raise_the_tempo():
+    arcs = [flight(i, 60) for i in range(30)]
+    arcs.append(flight(100, 10, t=1 + 10.4 * BEAT))
+    assert measure(arcs).throws_per_s == pytest.approx(1 / BEAT)
+
+
+def test_beat_may_slow_down_during_the_streak():
+    tops = [1.0]
+    for i in range(39):
+        tops.append(tops[-1] + 0.35 + 0.25 * i / 38)
+    stats = measure([flight(i, 60, t=t) for i, t in enumerate(tops)])
+    assert stats.throws_expected == 40
+
+
+@pytest.mark.parametrize("kept", [range(11), [i for i in range(40) if i % 4 != 3]])
+def test_too_few_throws_report_nothing(kept):
+    assert measure([flight(i, 60) for i in kept]) is None
+
+
+@pytest.mark.parametrize("picture_m, measured", [(5.5, True), (8.7, False)])
+def test_slow_motion_reports_nothing(picture_m, measured):
+    stats = measure([flight(i, 60, picture_m=picture_m) for i in range(30)])
+    assert (stats is not None) is measured
+
+
+@pytest.mark.parametrize("gone", [{42, 45, 48, 51, 54, 57}, {2, 5, 8, 11, 14, 17}])
+def test_no_climb_when_the_last_or_the_first_third_misses_throws(gone):
+    stats = measure([flight(i, 60) for i in range(60) if i not in gone])
+    assert stats.climb_cm is stats.climb_margin_cm is None
+    assert stats.left_minus_right_cm is not None
+
+
+@pytest.mark.parametrize("toward", [1, -1])
+@pytest.mark.parametrize("above_eye_level_cm", [300, 100, -120])
+def test_walking_toward_or_away_from_the_camera_is_not_a_climb(toward, above_eye_level_cm):
+    eye_level = {300: 1.3, 100: 0.8, -120: 0.0}[above_eye_level_cm]
+    arcs = []
+    for i in range(30):
+        picture_m = 2.5 - toward * 0.4 * i / 29
+        top_y = eye_level - above_eye_level_cm / 100 / picture_m
+        arcs.append(flight(i, 60, picture_m=picture_m, hand_y=top_y + 0.6 / picture_m))
+    stats = measure(arcs)
+    assert 8 < abs(stats.climb_cm) < stats.climb_margin_cm
+    assert "at the end" not in describe(stats)
+
+
+def test_large_climb_in_a_camera_that_looks_up_is_reported():
+    # High balls are farther away, so the picture shows more meters at them.
+    stats = measure([flight(i, 60 + 2 * i, picture_m=2.5 + 0.3 * i / 29) for i in range(30)])
+    assert describe(stats).startswith("33 cm higher at the end than at the start, ")
+
+
+def test_no_side_difference_without_throws_to_both_sides():
+    arcs = [flight(2 * i, 60, t=1 + i * BEAT) for i in range(50)]
+    # False flights to the other side.
+    arcs += [flight(101 + 2 * i, 10, t=1 + (8 * i + 3.4) * BEAT) for i in range(6)]
+    stats = measure(arcs)
+    assert stats.left_minus_right_cm is stats.left_minus_right_margin_cm is None
+    assert describe(stats).endswith("(from about 50 throws)")
+
+
+def test_flights_after_the_end_of_the_streak_do_not_count():
+    arcs = [flight(i, 60 if i < 20 else 100) for i in range(30)]
+    stats = measure(arcs, end_t=1 + 19.5 * BEAT)
+    assert stats.throws_used == 20
+    assert stats.climb_cm == pytest.approx(0, abs=1e-6)
+
+
+def test_result_without_stats_keeps_its_saved_form():
+    run = Run(start_t=0, end_t=5, catches=3, throws=3, arc_ids=[0, 1, 2])
+    session = SessionResult(runs=[run], arcs=[flight(i, 60) for i in range(3)])
+    saved = session.model_dump_json()
+    assert "streak_stats" not in json.loads(saved)
+    assert SessionResult.model_validate_json(saved) == session
+
+
+def test_stats_name_the_run_they_describe():
+    short, long = [flight(i, 60) for i in range(3)], [flight(i, 60) for i in range(20, 50)]
+    runs = [Run(start_t=0, end_t=99, catches=len(a), throws=len(a), arc_ids=[f.id for f in a])
+            for a in (short, long)]
+    stats, = streak_stats(SessionResult(runs=runs, arcs=short + long))
+    assert (stats.run_number, stats.throws_used) == (2, 30)
+
+
+@pytest.fixture()
+def recording(tmp_path):
+    # A picture 9.81 / 4 = 2.45 m high.
+    sim = simulate_cascade(n_throws=20, params=CascadeParams(g=4.0, hand_y=0.9, period_s=0.4), noise=0.001)
+    video = tmp_path / "practice.mp4"
+    write_test_video(video, n_frames=max(d.frame_idx for d in sim.detections) + 1)
+    return video, sim
+
+
+def test_analysis_file_holds_the_stats(tmp_path, recording):
+    video, sim = recording
+    result = analyze_video(video, FakeDetector(sim.detections), out_dir=tmp_path / "out")
+    saved = SessionResult.model_validate_json((tmp_path / "out/analysis.json").read_text())
+    assert saved == result
+    stats, = saved.streak_stats
+    assert stats.run_number == 1
+    assert stats.throws_used == 20
+    assert stats.throws_per_s == pytest.approx(2.5, rel=0.01)
+    assert stats.picture_height_m == pytest.approx(9.81 / 4, rel=0.02)
+    assert stats.height_change_cm < 1
+
+
+def test_analyze_prints_a_line_for_the_streak(tmp_path, recording):
+    video, sim = recording
+    detections = tmp_path / "detections.jsonl"
+    save_detections_jsonl(sim.detections, detections)
+    result = CliRunner().invoke(cli.app, ["analyze", str(video), "--detections", str(detections),
+                                         "--out", str(tmp_path / "out"), "--no-overlay"])
+    assert result.exit_code == 0, result.output
+    assert "  throws: heights to each side vary by about 0 cm, 2.5 throws a second" in result.output

@@ -128,6 +128,35 @@ class DropEvent(BaseModel):
     signals: list[str] = Field(default_factory=list)
 
 
+class StreakStats(BaseModel):
+    """How even the throws of one streak were (practice.streak_stats explains the measures).
+
+    Each difference has a margin. One below it can be chance, or the juggler walking.
+    """
+
+    # One-based position of the streak in SessionResult.runs.
+    run_number: int
+    # Flights the numbers come from. A false flight can raise it above throws_expected.
+    throws_used: int
+    # Beats between the first and the last throw used. A throw that was not
+    # found leaves a beat without a throw.
+    throws_expected: int
+    throws_per_s: float
+    # Height the picture shows at the balls, from their fall.
+    picture_height_m: float
+    # Typical difference between the tops of two neighboring throws to one side.
+    height_change_cm: float
+    # Tops in the last third of the streak minus tops in the first third. None
+    # when a third misses too many throws. The margin grows when the juggler moves
+    # toward or away from the camera.
+    climb_cm: float | None = None
+    climb_margin_cm: float | None = None
+    # Tops of the throws that land on the left of the picture minus those that
+    # land on the right. None when too few neighboring throws go to opposite sides.
+    left_minus_right_cm: float | None = None
+    left_minus_right_margin_cm: float | None = None
+
+
 class Run(BaseModel):
     start_t: float
     end_t: float
@@ -169,7 +198,17 @@ class SessionResult(BaseModel):
     arcs: list[Arc] = Field(default_factory=list)
     hand_line_y: float = 0.0
     catches: list[TimedCatch] | None = None
+    # The streaks with enough throws to measure. None when nobody measured them.
+    streak_stats: list[StreakStats] | None = None
     meta: dict[str, float | int | str] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def _serialize_session(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """Leave absent streak stats out, so a result without them is saved as before."""
+        data = handler(self)
+        if data.get("streak_stats", 0) is None:
+            del data["streak_stats"]
+        return data
 
 
 def run_hand_line(run: Run, session_height: float) -> float:

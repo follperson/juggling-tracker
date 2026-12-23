@@ -1,0 +1,141 @@
+"""How even the throws of each streak were, read from a finished result.
+
+Every measure uses the tops of the throws. The top is the best observed part of
+a flight. The height of a throw above the hands is left out, because the hand
+line follows the ends of the flights, and those depend on how much of each
+flight the detector saw.
+
+A ball falls with 9.81 m/s², so the fitted gravity tells how many meters the
+picture shows at the balls. That holds for a camera that stands still and a
+recording that plays at real speed.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from juggletrack.types import Arc, Run, SessionResult, StreakStats
+
+_GRAVITY = 9.81
+# Fewer throws than this say little about a streak.
+_MIN_THROWS = 12
+# Share of the gaps between tops that must be one beat. Below it too many
+# throws are missing to tell how long a beat is.
+_MIN_STEADY = 0.8
+# Share of the throws in the first and in the last third that must be found.
+# High throws are missed most, so a gap there can hide a climb.
+_MIN_THIRD_SEEN = 0.75
+# Real-time recordings showed 1.2 to 5.5 m at the balls. In slow motion the balls
+# fall slower, which reads as a taller picture: 8.7 m or more in the clips seen.
+_MAX_PICTURE_M = 7.0
+# A juggler who walks changes the scale at the balls, and that moves the tops by
+# the change times their distance from the camera's eye level. In picture heights,
+# these distances and the 8 cm below covered every simulated walk with a camera
+# tilted up to 32 degrees. The first is that of a phone on the floor.
+_TOPS_ABOVE_EYE_LEVEL = 1.4
+_TOPS_BELOW_EYE_LEVEL = 0.7
+# Neighboring throws to opposite sides that a side difference needs.
+_MIN_PAIRS = 10
+# Two detectors on the same stretch of juggling disagree by up to 6 cm.
+_MIN_MARGIN_CM = 8.0
+
+
+def _beats(tops: np.ndarray) -> np.ndarray:
+    """Beats in each gap between successive tops.
+
+    A gap counts against its neighbors, so the beat may get slower during the
+    streak. A missed throw makes a gap of two beats, and a false flight splits
+    one beat into gaps of which one rounds to zero. The 40th percentile is still
+    one beat where every other gap is two.
+    """
+    gaps = np.diff(tops)
+    local = np.array([np.quantile(gaps[max(0, i - 5):i + 6], 0.4) for i in range(len(gaps))])
+    return np.round(gaps / np.maximum(local, 1e-6)).astype(int)
+
+
+def _margin(change: float, first: int, second: int) -> float:
+    """Smallest difference between two group medians that is hardly chance.
+
+    ``change`` is the median step between neighbors, 0.95 standard deviations of
+    one throw. A median of n throws is off by 1.25 standard deviations over the
+    root of n, and 2.5 times that error is the margin.
+    """
+    return max(_MIN_MARGIN_CM, 3.3 * change * float(np.sqrt(1 / first + 1 / second)))
+
+
+def measure_streak(number: int, run: Run, arcs: dict[int, Arc]) -> StreakStats | None:
+    """Measure one streak, or return None when too few of its throws were seen."""
+    flights = sorted(
+        # Two flights joined into one can have a flat fit.
+        (a for i in run.arc_ids if (a := arcs.get(i)) and a.ay > 0
+         and a.t_start <= a.apex_t() <= min(a.t_end, run.end_t)),
+        key=Arc.apex_t,
+    )
+    if len(flights) < _MIN_THROWS:
+        return None
+    tops = np.array([a.apex_t() for a in flights])
+    beats = _beats(tops)
+    if np.mean(beats == 1) < _MIN_STEADY:
+        return None
+    heights_m = np.array([_GRAVITY / (2 * a.ay) for a in flights])
+    picture_m = float(np.median(heights_m))
+    if picture_m > _MAX_PICTURE_M:
+        return None
+
+    y = np.array([-a.apex_y() for a in flights]) * picture_m * 100
+    left = np.array([a.bx < 0 for a in flights])
+    change = float(np.median(np.abs(np.concatenate([np.diff(y[left]), np.diff(y[~left])]))))
+    stats = StreakStats(
+        run_number=number, throws_used=len(y), throws_expected=int(beats.sum()) + 1,
+        throws_per_s=float(beats.sum() / (tops[-1] - tops[0])),
+        picture_height_m=picture_m, height_change_cm=change,
+    )
+
+    # Heights without the difference between the sides. A third with one more throw
+    # to the higher side would otherwise look like a climb.
+    level = y.copy()
+    for side in (left, ~left):
+        if side.any():
+            level[side] -= np.median(y[side])
+    beat = np.concatenate([[0], np.cumsum(beats)])
+    third = beat[-1] / 3
+    first, last = beat <= third, beat >= 2 * third
+    if min(first.sum(), last.sum()) >= _MIN_THIRD_SEEN * third:
+        climb = float(np.median(level[last]) - np.median(level[first]))
+        growth = float(np.median(heights_m[last]) / np.median(heights_m[first])) - 1
+        # Walking closer makes the picture show fewer meters. It moves tops above
+        # the eye level up and tops below it down.
+        reach = _TOPS_ABOVE_EYE_LEVEL if growth * climb < 0 else _TOPS_BELOW_EYE_LEVEL
+        stats.climb_cm = climb
+        stats.climb_margin_cm = (_margin(change, first.sum(), last.sum())
+                                 + reach * abs(growth) * picture_m * 100)
+
+    # Compare neighbors, so a climb during the streak does not look like a side.
+    pairs = (left[1:] != left[:-1]) & (beats == 1)
+    if pairs.sum() >= _MIN_PAIRS:
+        steps = np.where(left[1:], np.diff(y), -np.diff(y))
+        stats.left_minus_right_cm = float(np.median(steps[pairs]))
+        stats.left_minus_right_margin_cm = _margin(change, left.sum(), (~left).sum())
+    return stats
+
+
+def streak_stats(session: SessionResult) -> list[StreakStats]:
+    """Measure the streaks of a finished result that have enough throws."""
+    arcs = {arc.id: arc for arc in session.arcs}
+    measured = (measure_streak(i, run, arcs) for i, run in enumerate(session.runs, 1))
+    return [stats for stats in measured if stats is not None]
+
+
+def describe(stats: StreakStats) -> str:
+    """One line for the juggler: what stands out first, then the ordinary numbers."""
+    parts = []
+    climb = stats.climb_cm
+    if climb is not None and abs(climb) > stats.climb_margin_cm:
+        parts.append(f"{abs(climb):.0f} cm {'higher' if climb > 0 else 'lower'} at the end than at the start")
+    side = stats.left_minus_right_cm
+    if side is not None and abs(side) > stats.left_minus_right_margin_cm:
+        parts.append(f"{abs(side):.0f} cm higher to the {'left' if side > 0 else 'right'} of the picture")
+    parts.append(f"heights to each side vary by about {stats.height_change_cm:.0f} cm")
+    parts.append(f"{stats.throws_per_s:.1f} throws a second")
+    used, expected = stats.throws_used, stats.throws_expected
+    seen = f"{used} of about {expected}" if used < expected else f"about {expected}" if used > expected else used
+    return f"{', '.join(parts)} (from {seen} throws)"
