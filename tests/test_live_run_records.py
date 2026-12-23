@@ -296,3 +296,17 @@ def test_late_catch_goes_to_its_own_streak_while_the_next_one_is_open(monkeypatc
     assert shown[late - 1] == (1, [4])
     assert shown[late] == (1, [5])
     assert [(r.catches, r.throws) for r in analyzer.run_records] == [(5, 5), (4, 4)]
+
+
+@pytest.mark.parametrize("matching", ["flight", "time", "persistent", "shared"])
+def test_throw_just_before_the_close_starts_the_next_streak(monkeypatch, matching):
+    """The next streak opens only once its first balls have landed, after that throw was confirmed."""
+    first = [_flight(i, 1 + 0.5 * i, 2 + 0.5 * i) for i in range(5)]
+    second = [_flight(10 + i, 5.6 + 0.9 * i, 6.6 + 0.9 * i) for i in range(5)]
+    analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching=matching))
+    _replay_flights(monkeypatch, lambda now: first + second if now < 9 else first[-2:] + second,
+                    until=15.0, analyzer=analyzer)
+
+    closed, following = analyzer.run_records
+    assert closed.end_t > following.start_t == pytest.approx(5.6)
+    assert [(r.catches, r.throws) for r in (closed, following)] == [(5, 5), (5, 5)]

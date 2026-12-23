@@ -158,7 +158,7 @@ class RunRecord(BaseModel, frozen=True):
     """Confirmed events of one primary streak, including those confirmed after it closed.
 
     start_t is the first throw. end_t is the decision clock, including debounce,
-    about two seconds after last_catch_t.
+    about two seconds after the last flight.
     """
 
     start_t: float
@@ -341,19 +341,20 @@ class RealtimeAnalyzer:
         """How long a streak goes without a flight before it closes."""
         return self.cfg.freeze_s + self.RUN_CLOSE_DEBOUNCE_S
 
-    def _closed_owner(self, t: float, open_start: float | None) -> int | None:
+    def _closed_owner(self, kind: Literal["throw", "catch", "drop"], t: float) -> int | None:
         """The closed streak that an event confirmed after its close belongs to.
 
         The next streak can already be open. An event before a streak's
-        silence goes to that streak. An event during the silence goes to the
-        open streak if that one had started, else to the closed one. An event
-        outside every streak counts in the session total only.
+        silence goes to that streak. A catch or drop during the silence goes
+        to the open streak if that one had started, else to the closed one. A
+        throw during the silence can start a streak that is not open yet. An
+        event outside every streak counts in the session total only.
         """
         spans = [i for i, r in enumerate(self._run_records) if r.start_t <= t <= r.end_t]
         flying = [i for i in spans if t <= self._run_records[i].end_t - self._silence_s]
         if flying:
             return flying[0]
-        if spans and (open_start is None or t < open_start):
+        if kind != "throw" and spans and (self._run_start is None or t < self._run_start):
             return spans[-1]
         return None
 
@@ -364,12 +365,10 @@ class RealtimeAnalyzer:
         catch or throw is late when only a later window finds its flight, or
         finds enough flights around it to call them a run.
         """
-        start = self._run_start
-        for kind, field, open_start in (("throw", "throws", None if start is None else self._first_launch),
-                                        ("catch", "catches", start), ("drop", "drops", start)):
+        for kind, field in (("throw", "throws"), ("catch", "catches"), ("drop", "drops")):
             waiting = self._unsaved(kind)
             for t in tuple(waiting):
-                owner = self._closed_owner(t, open_start)
+                owner = self._closed_owner(kind, t)
                 if owner is None:
                     continue
                 record = self._run_records[owner]

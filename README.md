@@ -106,9 +106,11 @@ reason is `close` after the waiting period or `finalize` when you stop.
 
 Each confirmation counts at most once. One that arrives after its streak
 closed is added to that streak, even if the next one is already open. The last
-confirmed catch may have a fitted landing just past the final frame. Throws
-that never became part of a streak, such as single tosses, leave the throws of
-all streaks below the session total. A short pause can merge two attempts.
+confirmed catch may have a fitted landing just past the final frame. The throws
+of all streaks can add up to less than the session total. Single tosses are in
+no streak, and a first throw is left out when a later fit places it just before
+the start. A flight found only after its streak opened does not move the start,
+so its catch can stay outside too. A short pause can merge two attempts.
 
 ### Record a practice take
 

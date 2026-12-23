@@ -404,6 +404,7 @@ The window now shows one other catch during the break. The displayed
 breakdown accounted for the automatic total on all 60 affected idle
 frames, up from zero on the previous version. This was one replay with
 a simulated window. The tracker still reports the same nine events.
+A later change, described next, gives such a catch to its streak.
 
 ## Giving a late catch to its own streak
 
