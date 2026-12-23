@@ -1,16 +1,17 @@
-"""Recover witnessed apexes without replacing credited flights or moving the hand line."""
+"""Recover witnessed flights from stable runs and cascades obscured by hand lifts."""
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
-from itertools import pairwise
+from itertools import groupby, pairwise
 from math import hypot
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from juggletrack.arcs.extract import (
-    _Moments, _exact_margin, _flights_distorted_by_two_apex_merge, _link_fragments, _same_flight,
-    assign_detections, crosses_too_fast, filter_static_detections, picture_shape,
+    _GRAVITY_BAND, _Moments, _exact_margin, _flights_distorted_by_two_apex_merge, _link_fragments, _same_flight,
+    assign_detections, crosses_too_fast, dedup_parallel_arcs, filter_static_detections, picture_shape,
 )
 from juggletrack.arcs.fit import fit_arc, points_array
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN
@@ -353,3 +354,101 @@ def recover_flat_stitch(
                 or not _hand_witnesses(arc, hand, roots[1], run.period_s, dets, owners, by_id, cfg)):
             return None
     return arcs
+
+
+def crossing_flights(fits: list[Arc], result: SessionResult, cfg: AnalyzeConfig) -> list[Arc]:
+    """Look for a cascade discarded by the first gravity vote.
+
+    A ball lifted in one hand can top out like a flight. If only those
+    short lifts survived, check the gravity of the longer throws across
+    the body. Never replace a reported drop or an existing moving fit.
+    """
+    tol = cfg.resid_tol
+    if not fits or result.drops or any(abs(a.bx * a.duration()) > 2 * tol for a in result.arcs):
+        return []
+    moving = [
+        a for a in fits if a.t_start < a.apex_t() < a.t_end
+        and abs(a.bx * a.duration()) > 2 * tol
+    ]
+    original = float(np.median([a.ay for a in fits]))
+    if not moving or any(abs(a.ay - original) <= _GRAVITY_BAND * original for a in moving):
+        return []
+
+    gravity = float(np.median([a.ay for a in moving]))
+    mid = float(np.median([a.x_at(a.apex_t()) for a in moving]))
+    crossing = [
+        a for a in moving if abs(a.ay - gravity) <= _GRAVITY_BAND * gravity
+        and min(a.cx, a.x_at(a.t_end)) < mid - tol
+        and max(a.cx, a.x_at(a.t_end)) > mid + tol
+    ]
+    flights = dedup_parallel_arcs(
+        crossing, overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,
+    )
+    # Lifts can outnumber throws. Require throws in both directions
+    # accounting for more observed time than all other fits combined.
+    if (not flights or 2 * sum(a.duration() for a in flights) <= sum(a.duration() for a in fits)
+            or not min(a.bx for a in flights) < 0 < max(a.bx for a in flights)):
+        return []
+    flights.sort(key=lambda a: a.t_start)
+    return [a.model_copy(update={"id": i}) for i, a in enumerate(flights)]
+
+
+def witnessed_cascade(
+    original: SessionResult, candidate: SessionResult, dets: list[Detection], cfg: AnalyzeConfig,
+) -> bool:
+    """Only replace low lifts when every counted landing has a visible return."""
+    if len(candidate.runs) != 1 or candidate.drops:
+        return False
+    run = candidate.runs[0]
+    if not run.period_s or run.catches <= sum(r.catches for r in original.runs):
+        return False
+    arcs, hand = candidate.arcs, candidate.hand_line_y
+    if len(run.arc_ids) != len(arcs) or stable_cohort(arcs, hand, cfg.resid_tol) is None:
+        return False
+    # A separate attempt or a high vertical throw is not a hand carry.
+    below = max(a.apex_y() for a in arcs) + 2 * cfg.resid_tol
+    if any(a.apex_y() < below or not arcs[0].t_start <= a.apex_t() <= arcs[-1].t_end
+           for a in original.arcs):
+        return False
+    points = sorted((d for d in dets if d.confidence > 0), key=lambda d: (d.t, d.x, d.y))
+    owners = assign_detections(points, arcs, resid_tol=cfg.resid_tol)
+    return all(
+        _lift_after_landing(arcs[c.arc_id], c.t, hand, run.period_s, points, owners, cfg)
+        for c in landing_catches(candidate)
+    )
+
+
+def _lift_after_landing(
+    arc: Arc, landing: float, hand: float, period: float,
+    points: list[Detection], owners: list[int], cfg: AnalyzeConfig,
+) -> bool:
+    """Follow the ball into a lift. A later visit to the same spot is insufficient."""
+    x = arc.x_at(landing)
+    step, tol = cfg.link_max_dt, cfg.resid_tol
+    start = bisect_left(points, min(arc.t_end, landing - step), key=lambda d: d.t)
+    end = bisect_left(points, landing + period, lo=start, key=lambda d: d.t)
+    previous = None
+    low = None
+    for t, frame in groupby(range(start, end), key=lambda i: points[i].t):
+        # Follow the fit to the hand. After contact, look for an upward
+        # turn at the same spot, allowing close duplicate boxes.
+        cx, cy = (arc.x_at(t), arc.y_at(t)) if t <= landing else (x, hand)
+        near = [i for i in frame if hypot(points[i].x - cx, points[i].y - cy) <= cfg.link_max_dist]
+        if not near:
+            continue
+        d = points[near[0]]
+        if any(owners[i] not in (-1, arc.id) or hypot(points[i].x - d.x, points[i].y - d.y) > 2 * tol
+               for i in near):
+            return False
+        if previous is None:
+            if t > landing or owners[near[0]] != arc.id:
+                return False
+        elif (d.frame_idx != previous.frame_idx + 1 or t - previous.t > step
+              or hypot(d.x - previous.x, d.y - previous.y) > cfg.link_max_dist):
+            return False
+        previous = d
+        if t > landing:
+            if low is not None and low - d.y > tol and arc.y_at(t) - d.y > 2 * tol:
+                return True
+            low = max(low, d.y) if low is not None else d.y
+    return False

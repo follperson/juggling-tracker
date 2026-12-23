@@ -162,6 +162,7 @@ def extract_arcs(
     recovery_mode: MergeRecoveryMode = "whole-recording",
     smooth_velocity: bool = False,
     before_stitch: list[Arc] | None = None,
+    before_gravity: list[Arc] | None = None,
 ) -> list[Arc]:
     """Fit flights, optionally recovering constituents of gravity-rejected merges.
 
@@ -171,6 +172,8 @@ def extract_arcs(
     Off excludes all recovery, including calibration and enrollment prefixes.
     When requested, save the fits before joining adjacent fragments for
     the optional offline check for two throws incorrectly joined as one.
+    The first gravity check can discard every crossing throw. Keep its
+    inputs on request so offline recovery can check for a missed cascade.
     """
     if recovery_mode not in {"whole-recording", "streaming", "off"}:
         raise ValueError(f"unknown fragment recovery mode: {recovery_mode}")
@@ -238,7 +241,7 @@ def extract_arcs(
     linked_points = arr
     if held:
         arr = np.delete(arr, _in_hand(arr, held, flights, resid_tol), axis=0)
-    for _ in range(em_iters):
+    for iteration in range(em_iters):
         arcs = _em_assign_refit(arr, arcs, resid_tol, lineage=stationary_lineage)
         merged_flights: list[tuple[Arc, Arc]] | None = [] if recovery_mode != "off" else None
         stationary_candidates: list[Arc] | None = [] if stationary_lineage is not None else None
@@ -260,6 +263,8 @@ def extract_arcs(
         # own current quorum, and unrelated small-cohort arcs are untouched.
         linked_flights = [(union, flight) for union, flight in merged_flights or []
                           if not any(flight is a for a in stationary_candidates or [])]
+        if before_gravity is not None and iteration == 0:
+            before_gravity.extend(arcs)
         arcs = _gravity_prune(
             arcs, merged_flights=merged_flights, restored_flights=restored,
             observed_band=observed_band,

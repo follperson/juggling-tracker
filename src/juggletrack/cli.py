@@ -385,6 +385,9 @@ def analyze(
                    "Check the video for a save or another ball.", err=True)
     if "low_catch_recovered" in session.meta:
         typer.echo("Experimental recovery changed one drop to a catch. Check the video for a slip.", err=True)
+    if session.meta.get("crossing_flights_recovered"):
+        typer.echo("Experimental recovery used throws across the body instead of lifts in the hands. "
+                   "Check the overlay for missed catches.", err=True)
     if added := session.meta.get("noisy_flights_recovered"):
         typer.echo(
             f"Experimental recovery added {added} {'catch' if added == 1 else 'catches'}. "
