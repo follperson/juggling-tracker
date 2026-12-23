@@ -16,11 +16,14 @@ PARAMS = CascadeParams(floor_y=1.5)
 THROW = 8
 
 
-def _after_contact(*, speed, sideways, gravity=1.0, stops_at=1.1, fps=30.0, goes_on=False):
+def _after_contact(*, speed, sideways, gravity=1.0, stops_at=1.1, fps=30.0, goes_on=False,
+                   brakes_after=2.0):
     """Replace the missed ball's path from the moment it reaches the hand.
 
     ``speed`` is the share of its downward speed left by the contact and
-    ``gravity`` the share of free fall it then follows down to ``stops_at``.
+    ``gravity`` the share of free fall it then follows down to ``stops_at``. A hand can
+    also brake it evenly to a stop, over 0.11 s from ``brakes_after`` on, and carry it 0.07
+    to the other side meanwhile.
     """
     clip = simulate_cascade(n_throws=16, fps=fps, params=PARAMS, drop_at_throw=THROW, seed=3,
                             noise=0.002, continue_after_drop=goes_on)
@@ -29,8 +32,10 @@ def _after_contact(*, speed, sideways, gravity=1.0, stops_at=1.1, fps=30.0, goes
     dets = [d for d, b in zip(clip.detections, clip.ball_ids) if b != ball or d.t <= contact]
     for frame in range(int(contact * fps) + 1, int((contact + 2.0) * fps)):
         dt = frame / fps - contact
-        y = PARAMS.hand_y + speed * PARAMS.v0 * dt + gravity * PARAMS.g * dt**2 / 2
-        x = PARAMS.hand_x(1 - THROW % 2) + sideways * dt
+        free, braked = min(dt, brakes_after), min(max(dt - brakes_after, 0.0), 0.11)
+        y = PARAMS.hand_y + speed * PARAMS.v0 * free + gravity * PARAMS.g * free**2 / 2
+        y += (speed * PARAMS.v0 + gravity * PARAMS.g * free) * (braked - braked**2 / 0.22)
+        x = PARAMS.hand_x(1 - THROW % 2) + sideways * dt + 0.07 * braked / 0.11
         y = min(y, stops_at)
         if 0 <= x <= 1 and y <= 1:
             dets.append(Detection(frame_idx=frame, t=frame / fps, x=x, y=y))
@@ -85,6 +90,26 @@ def test_a_ball_that_stops_in_the_hand_stays_a_catch(motion):
     assert result.drops == []
     assert sum(run.catches for run in result.runs) == len(clip.catch_times) + 1
     assert _live(dets)[1].drops_total == 0
+
+
+def _slow_motion(**motion):
+    """The clip recorded at 120 frames per second and played at 30."""
+    clip, dets = _after_contact(sideways=0.0, fps=120.0, **motion)
+    return clip, [d.model_copy(update={"t": d.frame_idx / 30}) for d in dets]
+
+
+def test_a_hand_that_sinks_with_the_ball_in_slow_motion_stays_a_catch():
+    """The hand brakes the ball 0.22 s after the touch. The slow playback turns that into 0.88 s."""
+    _, dets = _slow_motion(speed=0.3, brakes_after=0.22)
+    assert analyze_detections(dets).drops == []
+    assert _live(dets)[1].drops_total == 0
+
+
+def test_a_missed_ball_in_slow_motion_is_a_drop():
+    clip, dets = _slow_motion(speed=0.45)
+    missed = pytest.approx(clip.missed_catch_t * 4, abs=0.2)
+    assert [d.t for d in analyze_detections(dets).drops] == [missed]
+    assert _live(dets)[0].confirmed_drop_times == (missed,)
 
 
 def test_a_flight_split_at_its_top_is_not_a_touch():

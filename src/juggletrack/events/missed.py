@@ -45,10 +45,11 @@ _SPEED_KEPT = 0.15
 # with a caught ball reads low. The touch itself bends the first boxes of a
 # short fall, which then reads high.
 _GRAVITY_SHARE = (0.7, 2.0)
-# A caught ball is seen after the fall, behind where a free ball would be.
+# A caught ball is seen after the fall, behind where a free ball would be. A hand
+# takes longer to stop it in slow motion, where flights last longer than a second.
 _STOP_WINDOW_S = 0.14
 _STOP_SHARE = 0.6
-# Distance in x that tells the two hands apart.
+# Distance in x that tells the two hands apart. A hand stays within it while it stops a ball.
 _HAND_REACH = 0.1
 
 
@@ -151,25 +152,30 @@ def _ends_at_hand(arc: Arc, hand: float) -> bool:
             and arc.vy_at(arc.t_end) > 0)
 
 
-def _passes_hand(fall: _Fall, arc: Arc, boxes: np.ndarray, hand: float, gravity: float,
-                 tol: float) -> bool:
-    """True if a touched ball fell freely past the hand and no box shows that it stopped."""
+def _passes_hand(fall: _Fall, arc: Arc, hand: float, gravity: float, tol: float) -> bool:
+    """True if a touched ball fell freely past the hand."""
     t_end = fall.times[-1]
-    span = t_end - fall.times[0]
     x, y = fall.at(t_end)
-    if (span < _MIN_SPAN_S or y <= hand + FLOOR_MARGIN / 2
-            or np.hypot(arc.x_at(t_end) - x, arc.y_at(t_end) - y) < _BEND * tol
-            or fall.start_vy < _SPEED_KEPT * arc.vy_at(fall.times[0])
-            or not _GRAVITY_SHARE[0] <= fall.y[0] / gravity <= _GRAVITY_SHARE[1]
-            or boxes[-1, 0] < t_end + _STOP_WINDOW_S):
-        return False
-    lo, hi = np.searchsorted(boxes[:, 0], [t_end + 1e-6, t_end + _STOP_WINDOW_S], side="right")
+    bend = np.hypot(arc.x_at(t_end) - x, arc.y_at(t_end) - y)
+    return (t_end - fall.times[0] >= _MIN_SPAN_S and y > hand + FLOOR_MARGIN / 2
+            and bend >= _BEND * tol
+            and fall.start_vy >= _SPEED_KEPT * arc.vy_at(fall.times[0])
+            and _GRAVITY_SHARE[0] <= fall.y[0] / gravity <= _GRAVITY_SHARE[1])
+
+
+def _may_have_stopped(fall: _Fall, boxes: np.ndarray, gravity: float, window: float) -> bool:
+    """True if a box within ``window`` shows the ball held, or the boxes end before that."""
+    t_end = fall.times[-1]
+    if boxes[-1, 0] < t_end + window:
+        return True
+    x, y = fall.at(t_end)
+    lo, hi = np.searchsorted(boxes[:, 0], [t_end + 1e-6, t_end + window], side="right")
     dt = boxes[lo:hi, 0] - t_end
     moved = boxes[lo:hi, 2] - y
-    expected = float(np.polyval(np.polyder(fall.y), span)) * dt + gravity * dt**2
-    held = ((moved > -0.05) & (moved < _STOP_SHARE * expected)
-            & (np.abs(boxes[lo:hi, 1] - x) < 0.05 + 0.5 * abs(fall.x[0]) * dt))
-    return not held.any()
+    speed = float(np.polyval(np.polyder(fall.y), t_end - fall.times[0]))
+    held = ((moved > -0.05) & (moved < _STOP_SHARE * (speed * dt + gravity * dt**2))
+            & (np.abs(boxes[lo:hi, 1] - x) < _HAND_REACH + 0.5 * abs(fall.x[0]) * dt))
+    return bool(held.any())
 
 
 def _hand_below(fall: _Fall, arc: Arc, arcs: list[Arc], hand: float) -> float:
@@ -194,17 +200,19 @@ def mark_missed_flights(dets: list[Detection], arcs: list[Arc], hand: float,
     A separate fit of the same fall is the end of that flight and not another
     throw, so it is left out.
     """
-    whole = [a.ay for a in arcs if a.t_start < a.apex_t() < a.t_end]
+    whole = [a for a in arcs if a.t_start < a.apex_t() < a.t_end]
     if len(whole) < 3:
         return arcs
-    gravity = median(whole)
+    gravity = median(a.ay for a in whole)
+    stop_window = _STOP_WINDOW_S * max(1.0, median(a.t_end - a.t_start for a in whole))
     boxes = np.array(sorted((d.t, d.x, d.y, d.confidence) for d in dets))
     found = []
     for arc in arcs:
         if _ends_at_hand(arc, hand):
             fall = _fall_after(arc, arcs, boxes, gravity, tol)
-            if fall is not None and _passes_hand(
-                    fall, arc, boxes, _hand_below(fall, arc, arcs, hand), gravity, tol):
+            if (fall is not None
+                    and _passes_hand(fall, arc, _hand_below(fall, arc, arcs, hand), gravity, tol)
+                    and not _may_have_stopped(fall, boxes, gravity, stop_window)):
                 found.append((arc, fall))
 
     missed: dict[int, float] = {}
