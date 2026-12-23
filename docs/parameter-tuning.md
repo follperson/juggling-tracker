@@ -410,8 +410,8 @@ on 14 labelled clips that were not used for tuning, and this rule one fewer. The
 nothing where the median has a majority.
 
 **Why live mode keeps the median.** With the new rule, live mode finds 351 instead of 354 of
-the 377 catches at .05, and 342 at .25 either way. In 309 simulated recordings it finds 4,089
-instead of 4,044 of 5,532. Without a gain on real clips, live mode stays as it was.
+the 377 catches at .05, and 342 at .25 either way. In 154 simulated recordings it finds 2,009
+instead of 1,981 of 2,753. Without a gain on real clips, live mode stays as it was.
 
 **Reference events.** `oracle_events` fits each ball of a labelled clip on its own with the same
 rule. On three of the 36 clips it now finds 15 more true flights and no false one, so new scores
