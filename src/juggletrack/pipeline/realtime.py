@@ -225,6 +225,7 @@ class RealtimeAnalyzer:
         self._now = 0.0
         self._confirmed: dict[str, list[float]] = {"throw": [], "catch": [], "drop": []}
         self._source_frame = 0
+        self._confirmed_drop_fits: set[tuple[float, ...]] = set()
         self._confirmed_catch_fits: set[tuple[float, ...]] = set()
         self._issued_arcs: list[Arc] = []
         self._issued_flights: dict[str, list[_CatchObservation]] = {"throw": [], "catch": []}
@@ -560,8 +561,8 @@ class RealtimeAnalyzer:
                 for index in accepted:
                     event, arc, _ = candidates[index]
                     self.on_catch_confirmed(event, arc, hand_line)
-        accepted = self._confirm("drop", [d.t for d in drops], self._now - drop_freeze)
-        self._unsaved_drops.extend(drops[i].t for i in accepted)
+        if drops:
+            self._confirm_drops(drops, session.arcs, self._now - drop_freeze)
 
         # Run liveness: the naive `end_t > now - freeze` check is exactly
         # right for deciding whether to OPEN a new tracked run (it's
@@ -700,6 +701,34 @@ class RealtimeAnalyzer:
             known.append(et)
             accepted.append(index)
         return accepted
+
+    def _confirm_drops(self, drops: list[DropEvent], arcs: list[Arc], horizon: float) -> None:
+        # A moving hand line can shift a miss beyond event_match_tol or
+        # move it to the fitted endpoint. The same fitted descent still
+        # represents one loss. Arc IDs are local to this window.
+        self._confirmed_drop_fits = {
+            key for key in self._confirmed_drop_fits if key[1] >= self._now - self.cfg.window_s
+        }
+        by_id = {a.id: a for a in arcs}
+        candidates = []
+        for drop in drops:
+            arc = by_id.get(drop.arc_id) if drop.arc_id is not None else None
+            key = None
+            if arc is not None:
+                key = (arc.t_start, arc.t_end, arc.ay, arc.by, arc.cy,
+                       arc.bx, arc.cx, arc.n_points, arc.rmse)
+                if key in self._confirmed_drop_fits:
+                    continue
+            candidates.append((drop.t, key))
+
+        # Keep simultaneous losses distinct. Only confirmations from
+        # earlier cycles suppress reports, never pending candidates.
+        accepted = self._confirm("drop", [t for t, _ in candidates], horizon)
+        for i in accepted:
+            t, key = candidates[i]
+            self._unsaved_drops.append(t)
+            if key is not None:
+                self._confirmed_drop_fits.add(key)
 
     def _carry_ids(self, thrown: list[_CatchObservation], caught: list[_CatchObservation]) -> set[int]:
         """Find a weak rise joined across an unwitnessed apex to a slowing hand."""
