@@ -287,8 +287,9 @@ detections, drops and a moving camera have 32,700 true catches:
   them, they rose from 1,790 to 2,185 offline and 3,017 to 3,995 live in views of 1.3 m and
   more, and from 660 to 1,995 and 988 to 2,638 in closer ones. There the old limit found 132
   of 3,417 true catches offline, the new one 3,286.
-- A close view needs four throws each seen for 0.3 s, or the limit is 8. Of 200 views of 0.8
-  to 1.2 m with no shaking and the lowest 5 to 14 cm of each throw hidden, 13 count nothing offline.
+- A close view with four or more flights needs four seen for 0.3 s, or the limit is 8. Of 200
+  views of 0.8 to 1.2 m with no shaking and the lowest 5 to 14 cm of each throw hidden, 13
+  count nothing offline.
 - Wide waving, 16 cm and more each way, is often seen for 0.3 s and can then remove a run.
   Six of the 7 scenes above have it.
 - Where a detector marks moving empty hands in a view of 1.23 to 1.6 m, false catches rose from
