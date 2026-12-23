@@ -6,7 +6,7 @@ near the hand line — an arc that keeps descending toward the floor is a drop
 candidate and yields no catch. A catch must also be witnessed: if the
 falling crossing is only reached by extrapolating the fitted parabola well
 past the arc's last real detection (truncated video, occlusion), it doesn't
-count as a catch either.
+count as a catch either. Rule 3 also accepts an explicitly verified low save.
 """
 from __future__ import annotations
 
@@ -87,7 +87,7 @@ def derive_events(
         throws.append(ThrowEvent(t=t_throw, x=arc.x_at(t_throw), arc_id=arc.id))
         margin = CATCH_EXTRAPOLATION_MARGIN if rules == 1 else catch_witness_margin(t_catch - t_throw)
         witnessed = t_catch <= arc.t_end + margin
-        if arc.y_at(arc.t_end) <= hand_line + floor_margin and witnessed:
+        if witnessed and (arc.has_controlled_return(rules) or arc.y_at(arc.t_end) <= hand_line + floor_margin):
             catches.append(CatchEvent(t=t_catch, x=arc.x_at(t_catch), arc_id=arc.id))
 
     throws.sort(key=lambda e: e.t)

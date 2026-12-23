@@ -16,6 +16,34 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Low saves at the end of a take
+
+On eight new **simulated** endings, the tracker reported a drop every time
+the juggler reached low and held on. The offline option
+`analyze --recover-low-catches` corrected **3 of 8**. The five other false
+drops remained. All 24 simulated losses in the same comparison kept their
+drop and catch records, including balls that slipped after briefly coming
+back up. The new catch estimates were 94–120 ms before simulated contact.
+They use the original hand-line clock.
+
+The test varied frame rate, framing, ball color and position noise.
+The inputs share one motion model. They do not establish a gain on
+recordings of people. An earlier version stopped checking after two beats
+and erased a later slip. The option now follows the ball through the end
+of the recording and requires detections to support the final hold.
+
+In development, the option corrected four false drops in six clean
+simulations and left all 32 loss controls unchanged. Two other clean
+simulations already had the right total but credited the upward return
+instead of the original throw. The option leaves those mistakes in place
+because there is no drop to check.
+
+The revised run uses `event_rules: 3`. Its fitted trajectory keeps the
+observed depth, and `returned_to_hand_t` records the last source time
+checked for continued control. That time is separate from the catch
+estimate. Earlier readers cannot interpret the revised run. Ordinary
+analyses keep their existing format.
+
 ## Missed catches in a steady run
 
 On one familiar 30 fps recording replayed with every second frame, the

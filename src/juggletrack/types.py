@@ -45,16 +45,22 @@ class Arc(BaseModel):
     # observed hand depth that the shorter flight no longer reaches.
     carry_fit_start_y: float | None = None
     carry_fit_end_y: float | None = None
+    # Offline source frames can establish control after a low reception.
+    # Retain the fitted depth and the source time through which we checked.
+    returned_to_hand_t: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
     @model_serializer(mode="wrap")
     def _serialize_arc(self, handler: SerializerFunctionWrapHandler) -> dict:
-        """Leave the carry heights out of an ordinary flight, so every value
+        """Leave optional carry evidence out of an ordinary flight, so every value
         a saved arc holds is a number."""
         data = handler(self)
-        for name in ("carry_fit_start_y", "carry_fit_end_y"):
+        for name in ("carry_fit_start_y", "carry_fit_end_y", "returned_to_hand_t"):
             if data.get(name, 0.0) is None:
                 del data[name]
         return data
+
+    def has_controlled_return(self, rules: int) -> bool:
+        return rules == 3 and self.returned_to_hand_t is not None and self.returned_to_hand_t > self.t_end
 
     def peer_hand_heights(self) -> tuple[float, float]:
         """Heights at which this arc's first and last observations place a hand."""
@@ -137,7 +143,9 @@ class Run(BaseModel):
     #    judged at the session's hand line.
     # 2: the catch margin grows with the flight (events.catch_witness_margin),
     #    and a drop is judged at the hand height of the run's other flights.
-    event_rules: Literal[1, 2] = 1
+    # 3: a witnessed return in the source video can establish a low catch
+    #    beyond the usual floor margin. Only revised runs need this rule.
+    event_rules: Literal[1, 2, 3] = 1
 
 
 class ColorRecoveredRun(Run):

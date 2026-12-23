@@ -61,38 +61,49 @@ def _restoring_interrupt_handler():
         signal.signal(signal.SIGINT, previous)
 
 
-def _ignore_repeat_presses(first_press: float):
-    """Interrupt as usual once the window after the press that stopped the take has passed."""
+def _say(line: str) -> None:
+    """Print at once. Safe inside a signal handler, and harmless after the terminal closes."""
+    try:
+        os.write(1, f"{line}\n".encode())
+    except OSError:
+        pass
+
+
+def _save_through_press(presses: list[float]):
+    """Keep saving through one Ctrl-C, counting one that stopped the take. A separate second one interrupts."""
     def handle(_signum, _frame):
-        if time.monotonic() - first_press >= REPEAT_PRESS_WINDOW:
+        if not presses:
+            presses.append(time.monotonic())
+            _say("\nStill saving the take. Press Ctrl-C again to abandon it.")
+        elif time.monotonic() - presses[0] >= REPEAT_PRESS_WINDOW:
             raise KeyboardInterrupt
     return handle
 
 
 def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float,
-                 hangups: list[int]) -> str | None:
+                 hangups: list[int], presses: list[float]) -> str | None:
     """Return the reason when the recorder stops the camera reader.
 
     ``hangups`` fills when the terminal closes, which ends the take like Ctrl-C.
-    After a Ctrl-C the handler that ignores repeat presses stays installed, so the
-    caller restores SIGINT once the take is saved.
+    ``presses`` gets the first Ctrl-C.
+    The handler that saves through one Ctrl-C stays installed, so the caller restores
+    SIGINT once the take is saved.
     """
-    first_press = None
     aborting = False
     terminating = False
 
     def stop(signum, _frame):
-        nonlocal first_press, aborting, terminating
+        nonlocal aborting, terminating
         if signum == signal.SIGTERM:
             terminating = True
-        elif first_press is None:
-            first_press = time.monotonic()
-        elif time.monotonic() - first_press >= REPEAT_PRESS_WINDOW:
+        elif not presses:
+            presses.append(time.monotonic())
+        elif time.monotonic() - presses[0] >= REPEAT_PRESS_WINDOW:
             aborting = True
 
     # A supervisor's SIGTERM cancels the take. Record the request in the handler
     # so it cannot interrupt child creation before cleanup has been registered.
-    previous_interrupt = signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGINT, stop)
     previous_terminate = signal.signal(signal.SIGTERM, stop)
     try:
         with ExitStack() as children:
@@ -103,7 +114,7 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
                 open_deadline = time.monotonic() + CAMERA_OPEN_TIMEOUT
                 camera_deadline = open_deadline
                 # Give the camera time to open before starting the recording clock.
-                while not (first_press or hangups or terminating) and time.monotonic() < open_deadline:
+                while not (presses or hangups or terminating) and time.monotonic() < open_deadline:
                     readable, _, _ = select([camera_pipe], [], [], 0.05)
                     if readable:
                         camera_deadline = time.monotonic() + seconds + CAPTURE_CLOCK_GRACE
@@ -122,7 +133,7 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
             while not terminating:
                 if aborting:
                     raise KeyboardInterrupt
-                if first_press or hangups:
+                if presses or hangups:
                     stop_reason = "user_interrupt"
                 now = time.monotonic()
                 camera_code, encoder_code = reader.poll(), encoder.poll()
@@ -135,7 +146,7 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
                         drain_deadline = now + ENCODER_DRAIN_GRACE
                     elif now >= drain_deadline:
                         raise ValueError("FFmpeg did not finish writing the take after the camera closed")
-                elif stop_deadline is None and (first_press or hangups or now >= camera_deadline):
+                elif stop_deadline is None and (presses or hangups or now >= camera_deadline):
                     stop_reason = stop_reason or "capture_timeout"
                     _signal_child(reader, signal.SIGINT)
                     stop_deadline = now + CAMERA_STOP_GRACE
@@ -145,8 +156,7 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
                 time.sleep(0.05)
     finally:
         signal.signal(signal.SIGTERM, previous_terminate)
-        signal.signal(signal.SIGINT, previous_interrupt if first_press is None
-                      else _ignore_repeat_presses(first_press))
+        signal.signal(signal.SIGINT, _save_through_press(presses))
     if terminating:
         raise SystemExit(128 + signal.SIGTERM)
     if aborting:
@@ -158,9 +168,9 @@ def _run_capture(reader_args: list[str], encoder_args: list[str], seconds: float
         accepted_camera_codes.add(-signal.SIGKILL)
     if camera_code not in accepted_camera_codes:
         if camera_code > 0:
-            raise _ReaderError(camera_code, reader_args, bool(first_press or hangups))
+            raise _ReaderError(camera_code, reader_args, bool(presses or hangups))
         raise subprocess.CalledProcessError(camera_code, reader_args)
-    return "user_interrupt" if first_press or hangups else stop_reason
+    return "user_interrupt" if presses or hangups else stop_reason
 
 
 def _timestamp_gaps(probe: dict, stream: dict) -> list[dict] | None:
@@ -193,10 +203,9 @@ def _timestamp_gaps(probe: dict, stream: dict) -> list[dict] | None:
     return gaps
 
 
-@_restoring_interrupt_handler()
 def record(out: Path, camera: int, seconds: float, note: str, *,
            continued_from: str | None = None, recover_reader_error: bool = False,
-           hangups: list[int] | None = None) -> Path:
+           hangups: list[int], presses: list[float]) -> Path:
     for tool in ("ffmpeg", "ffprobe"):
         if shutil.which(tool) is None:
             raise ValueError(f"{tool} is required on PATH")
@@ -220,8 +229,7 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
     ]
     camera_exit_code = None
     try:
-        stop_reason = _run_capture(reader_args, encoder_args, seconds,
-                                   [] if hangups is None else hangups)
+        stop_reason = _run_capture(reader_args, encoder_args, seconds, hangups, presses)
         stopped_by_user = stop_reason == "user_interrupt"
     except _ReaderError as exc:
         if not recover_reader_error:
@@ -231,6 +239,8 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
         stopped_by_user = exc.stopped_by_user
 
     finished = datetime.now(timezone.utc)
+    _say("Recording ended. Checking and saving the take."
+         + (" A later Ctrl-C abandons the save." if presses else ""))
     probe_args = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
     if stop_reason is not None:
         probe_args.append("-count_frames")
@@ -254,6 +264,11 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
     if camera_exit_code is not None and (not math.isfinite(duration) or duration <= 0):
         raise ValueError("the recovered take has no usable duration")
     partial_take = seconds - duration > FRAME_DURATION_TOLERANCE
+    # A stop that arrived once the take had its full length did not cut it short.
+    if not partial_take:
+        stopped_by_user = False
+        if stop_reason == "user_interrupt":
+            stop_reason = None
     video = out / "raw.mp4"
     metadata = {
         "video": video.name,
@@ -278,11 +293,15 @@ def record(out: Path, camera: int, seconds: float, note: str, *,
         metadata["continued_from"] = continued_from
     pending = out / "capture.partial.json"
     pending.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # Hold Ctrl-C so that it cannot leave the video without its receipt.
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
     partial.rename(video)
     pending.rename(out / "capture.json")
+    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     return video
 
 
+@_restoring_interrupt_handler()
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path, help="new directory for this take")
@@ -308,11 +327,14 @@ def main() -> None:
     hangups: list[int] = []
     if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
         signal.signal(signal.SIGHUP, lambda signum, _frame: hangups.append(signum))
+    interrupt = signal.getsignal(signal.SIGINT)
+    presses: list[float] = []
     for attempt in range(2):
         try:
             video = record(destination, args.camera, seconds, args.note,
                            continued_from="../raw.mp4" if attempt else None,
-                           recover_reader_error=args.recover_reader_error, hangups=hangups)
+                           recover_reader_error=args.recover_reader_error, hangups=hangups,
+                           presses=presses)
             print(f"Saved {video}", flush=True)
             receipt = json.loads((destination / "capture.json").read_text(encoding="utf-8"))
             if receipt["stop_reason"] == "camera_error":
@@ -333,10 +355,14 @@ def main() -> None:
                 return
             print(f"Camera supplied {receipt['duration_seconds']:.3f} of {seconds:g} requested seconds.",
                   flush=True)
-            if attempt or args.reconnect_after is None:
+            if attempt or args.reconnect_after is None or presses:
                 return
             print(f"Reopening camera {args.camera} once after {args.reconnect_after:g}s. "
                   "The next take has its own clock.", flush=True)
+            # From here a Ctrl-C ends the session at once. Look for one that came just before.
+            signal.signal(signal.SIGINT, interrupt)
+            if presses:
+                return
             time.sleep(args.reconnect_after)
             if hangups:
                 return

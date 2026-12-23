@@ -920,3 +920,253 @@ def test_signal_child_refused_permission(monkeypatch, exits):
             with pytest.raises(PermissionError):
                 _record_webcam._signal_child(child, signal.SIGTERM)
             assert child.returncode is None
+
+
+def _hold_the_video_check(tmp_path, ffprobe):
+    """Make the check wait until the test releases it."""
+    checking, release = tmp_path / "checking", tmp_path / "release-check"
+    probe = tmp_path / "bin" / "ffprobe"
+    probe.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        f"Path({str(checking)!r}).write_text('checking')\n"
+        "deadline = time.monotonic() + 20\n"
+        f"while not Path({str(release)!r}).exists() and time.monotonic() < deadline:\n"
+        "    time.sleep(0.01)\n"
+        f"os.execv({ffprobe!r}, [{ffprobe!r}, *sys.argv[1:]])\n")
+    probe.chmod(0o755)
+    return checking, release
+
+
+def _start_recorder(tmp_path, env, prelude="", *, seconds="0.5"):
+    """Run main() on a take that may reopen once, after ``prelude`` has adjusted the module."""
+    launcher = tmp_path / "launch.py"
+    launcher.write_text(
+        "import builtins, importlib.util, os, signal, sys, time\n"
+        f"spec = importlib.util.spec_from_file_location('record_webcam', {str(SCRIPT)!r})\n"
+        "recorder = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(recorder)\n"
+        "def press(): os.kill(os.getpid(), signal.SIGINT)\n"
+        # As from a terminal. A background job would hand the recorder an ignored SIGINT.
+        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+        f"{prelude}\n"
+        "recorder.main()\n")
+    out, log = tmp_path / "take", tmp_path / "terminal.log"
+    with log.open("w") as stream:
+        proc = subprocess.Popen(
+            [sys.executable, str(launcher), "--out", str(out), "--seconds", seconds,
+             "--camera", "2", "--recover-reader-error", "--reconnect-after", "0"],
+            env=env, stdout=stream, stderr=subprocess.STDOUT)
+    return proc, out, log
+
+
+def _finish(proc):
+    try:
+        return proc.wait(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+
+
+def _camera_opens(env):
+    return len(Path(env["CAPTURE_CALL"]).read_text().splitlines())
+
+
+# The ways a take ends without a key press, and the receipt each one gets.
+_ENDINGS = {
+    "full-length": ({"CAPTURE_SOURCE_DURATION": "0.5"}, "duration_reached", False),
+    "camera-ended-early": ({}, "short_capture", True),
+    "camera-failed": ({"CAPTURE_FAIL_FIRST": "1"}, "camera_error", True),
+}
+
+
+def _ending(env, name):
+    settings, stop_reason, partial = _ENDINGS[name]
+    env.update(CAPTURE_CALL_LOG="1", CAPTURE_OMIT_FRAMES="", **settings)
+    return stop_reason, partial
+
+
+@pytest.mark.parametrize("ending", _ENDINGS)
+def test_one_ctrl_c_during_the_video_check_saves_the_take_and_ends(tmp_path, fake_capture, ending):
+    env, ffprobe = fake_capture
+    stop_reason, partial = _ending(env, ending)
+    checking, release = _hold_the_video_check(tmp_path, ffprobe)
+    proc, out, log = _start_recorder(tmp_path, env)
+    try:
+        _wait_for(checking.exists, proc, "video check")
+        # Printed and flushed while the check is still held.
+        _wait_for(lambda: "Recording ended. Checking and saving the take." in log.read_text(),
+                  proc, "the notice that the check started")
+        proc.send_signal(signal.SIGINT)
+        _wait_for(lambda: "Press Ctrl-C again to abandon it." in log.read_text(),
+                  proc, "the answer to the press")
+        release.write_text("release")
+    finally:
+        returncode = _finish(proc)
+    text = log.read_text()
+    assert returncode == 0, text
+    receipt = json.loads((out / "capture.json").read_text())
+    assert (receipt["stop_reason"], receipt["partial"]) == (stop_reason, partial)
+    assert receipt["stopped_early"] is False
+    assert f"Saved {out / 'raw.mp4'}" in text
+    assert text.count("Recording ended.") == 1
+    assert "Reopening" not in text
+    assert "abandons the save." not in text  # that hint is for a take Ctrl-C stopped
+    assert _camera_opens(env) == 1
+    assert not (out / "continuation").exists()
+
+
+@pytest.mark.parametrize("window,abandoned", [(60, False), (0, True)])
+def test_a_second_ctrl_c_abandons_the_save_only_when_separate(
+    tmp_path, fake_capture, window, abandoned
+):
+    env, ffprobe = fake_capture
+    _ending(env, "camera-ended-early")
+    checking, release = _hold_the_video_check(tmp_path, ffprobe)
+    proc, out, log = _start_recorder(tmp_path, env, f"recorder.REPEAT_PRESS_WINDOW = {window}")
+    try:
+        _wait_for(checking.exists, proc, "video check")
+        proc.send_signal(signal.SIGINT)
+        _wait_for(lambda: "Still saving" in log.read_text(), proc, "the answer to the press")
+        proc.send_signal(signal.SIGINT)
+        if not abandoned:
+            release.write_text("release")
+    finally:
+        returncode = _finish(proc)
+    assert returncode == (130 if abandoned else 0), log.read_text()
+    assert (out / "capture.partial.mp4").exists() is abandoned
+    assert (out / "raw.mp4").exists() is not abandoned
+    assert (out / "capture.json").exists() is not abandoned
+    assert log.read_text().count("Still saving") == 1
+
+
+@pytest.mark.parametrize("ending", _ENDINGS)
+def test_terminal_closed_during_the_video_check_keeps_the_receipt(tmp_path, fake_capture, ending):
+    env, ffprobe = fake_capture
+    stop_reason, partial = _ending(env, ending)
+    checking, release = _hold_the_video_check(tmp_path, ffprobe)
+    out = tmp_path / "closed"
+    previous = signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    try:
+        proc, terminal = _start_in_terminal(
+            env, "--out", out, "--seconds", "0.5", "--camera", "2",
+            "--recover-reader-error", "--reconnect-after", "0")
+    finally:
+        signal.signal(signal.SIGHUP, previous)
+    try:
+        _wait_for(checking.exists, proc, "video check")
+        os.close(terminal)
+        terminal = None
+        release.write_text("release")
+    finally:
+        if terminal is not None:
+            os.close(terminal)
+        _finish(proc)
+    receipt = json.loads((out / "capture.json").read_text())
+    assert (receipt["stop_reason"], receipt["partial"]) == (stop_reason, partial)
+    assert receipt["stopped_early"] is False
+    assert (out / "raw.mp4").stat().st_size > 0
+    assert _camera_opens(env) == 1
+
+
+@pytest.mark.parametrize("stop_signal", [signal.SIGINT, signal.SIGHUP])
+@pytest.mark.parametrize("failed,stop_reason", [(False, "duration_reached"), (True, "camera_error")])
+def test_stop_after_the_full_length_is_not_an_early_stop(
+    tmp_path, fake_capture, stop_signal, failed, stop_reason
+):
+    env, _ = fake_capture
+    env.update(CAPTURE_CALL_LOG="1", CAPTURE_OMIT_FRAMES="", CAPTURE_SOURCE_DURATION="0.5",
+               CAPTURE_RELEASE=str(tmp_path / "release"))
+    if failed:
+        env["CAPTURE_FAIL"] = "1"
+    previous = signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    try:
+        # The stop arrives while the encoder is still writing a take the camera finished.
+        out, returncode, stdout, stderr = _interrupt_capture(
+            tmp_path, fake_capture, "slow-drain", recover=True, stop_signal=stop_signal)
+    finally:
+        signal.signal(signal.SIGHUP, previous)
+    assert returncode == 0, stdout + stderr
+    receipt = json.loads((out / "capture.json").read_text())
+    assert receipt["partial"] is False
+    assert receipt["stopped_early"] is False
+    assert receipt["stop_reason"] == stop_reason
+    assert stdout.count("Recording ended.") == 1
+    if stop_signal == signal.SIGINT:
+        assert "A later Ctrl-C abandons the save." in stdout
+
+
+# Each prelude presses Ctrl-C at one point where nothing else can reach in time.
+_PRESS_AT = {
+    "after the recording": (
+        "run = recorder._run_capture\n"
+        "def run_then_press(*args):\n"
+        "    result = run(*args)\n"
+        "    press()\n"
+        "    return result\n"
+        "recorder._run_capture = run_then_press\n"),
+    "after the save": (
+        "def say(*args, **kwargs):\n"
+        "    builtins.print(*args, **kwargs)\n"
+        "    if str(args[0]).startswith('Saved'): press()\n"
+        "recorder.print = say\n"),
+    "before the wait": (
+        "def say(*args, **kwargs):\n"
+        "    builtins.print(*args, **kwargs)\n"
+        "    if str(args[0]).startswith('Reopening'): press()\n"
+        "recorder.print = say\n"),
+    "between the renames": (
+        "rename = recorder.Path.rename\n"
+        "def rename_then_press(self, target):\n"
+        "    result = rename(self, target)\n"
+        "    if self.name == 'capture.partial.mp4': press()\n"
+        "    return result\n"
+        "recorder.Path.rename = rename_then_press\n"),
+}
+
+
+@pytest.mark.parametrize("point", _PRESS_AT)
+def test_one_ctrl_c_after_the_recording_is_covered_until_the_reopen_decision(
+    tmp_path, fake_capture, point
+):
+    env, _ = fake_capture
+    _ending(env, "camera-ended-early")
+    proc, out, log = _start_recorder(tmp_path, env, _PRESS_AT[point])
+    returncode = _finish(proc)
+    assert returncode == 0, log.read_text()
+    assert (out / "raw.mp4").exists() and (out / "capture.json").exists()
+    assert _camera_opens(env) == 1
+    assert not (out / "continuation").exists()
+    assert ("Reopening" in log.read_text()) is (point == "before the wait")
+
+
+def test_second_ctrl_c_between_the_renames_leaves_the_receipt(tmp_path, fake_capture):
+    env, ffprobe = fake_capture
+    _ending(env, "camera-ended-early")
+    checking, release = _hold_the_video_check(tmp_path, ffprobe)
+    proc, out, log = _start_recorder(
+        tmp_path, env, "recorder.REPEAT_PRESS_WINDOW = 0\n" + _PRESS_AT["between the renames"])
+    try:
+        _wait_for(checking.exists, proc, "video check")
+        proc.send_signal(signal.SIGINT)
+        _wait_for(lambda: "Still saving" in log.read_text(), proc, "the answer to the press")
+        release.write_text("release")
+    finally:
+        returncode = _finish(proc)
+    assert returncode == 130, log.read_text()
+    assert (out / "raw.mp4").exists() and (out / "capture.json").exists()
+
+
+def test_ctrl_c_during_the_reconnect_wait_still_cancels_it(tmp_path, fake_capture):
+    env, _ = fake_capture
+    _ending(env, "camera-ended-early")
+    # The wait is the only sleep of zero seconds.
+    proc, out, log = _start_recorder(tmp_path, env, (
+        "sleep = time.sleep\n"
+        "time.sleep = lambda seconds: press() if seconds == 0 else sleep(seconds)\n"))
+    returncode = _finish(proc)
+    assert returncode == 130, log.read_text()
+    assert (out / "capture.json").exists()
+    assert _camera_opens(env) == 1
