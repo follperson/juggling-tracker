@@ -57,6 +57,10 @@ clear the old hint and start fresh. If the hint sticks after you move
 the camera, press `r` to reset it. **Inconclusive** means you
 check your framing yourself. Poor contrast can look like clipping.
 
+The warm-up and replay show the same camera view with instructions
+underneath. The longer side of the preview is at most 640 pixels.
+The detector still sees the original camera frame.
+
 After a catch, press `p` to see the last two seconds of warm-up at half
 speed. Check for space above the ball and around your hands. Replay uses
 up to 121 preview frames held in memory. It cannot show anything outside

@@ -154,18 +154,24 @@ def _warmup_frame(frame: np.ndarray) -> np.ndarray:
     return cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
 
 
-def _replay_view(frame: np.ndarray) -> np.ndarray:
-    """Keep text below the picture so neither edge of the throw is obscured."""
-    lines = ("Replay 0.5x   P live", "R reset   SPACE start   Q quit")
+def _setup_view(frame: np.ndarray, hint: str | None = None) -> np.ndarray:
+    """Show the entire throw at the same size in warm-up and replay."""
+    controls = "P replay   R reset   SPACE start   Q quit"
+    if hint is None:
+        lines = ("Replay   0.5x", "Check the apex and both hands", "P live   R reset   SPACE start   Q quit")
+    else:
+        lines = ("Setup   Toss one ball repeatedly", hint, controls)
+
+    # Size both footers from the longest row so P never resizes the window.
     font = cv2.FONT_HERSHEY_SIMPLEX
-    width = frame.shape[1]
-    label_width = max(cv2.getTextSize(line, font, 1, 1)[0][0] for line in lines)
-    scale = min(.7, .94 * width / label_width)
+    height, width = frame.shape[:2]
+    scale = min(.8, .94 * width / cv2.getTextSize(controls, font, 1, 1)[0][0])
     line_height = max(18, round(40 * scale))
-    view = cv2.copyMakeBorder(frame, 0, 2 * line_height, 0, 0, cv2.BORDER_CONSTANT)
+    view = cv2.copyMakeBorder(frame, 0, len(lines) * line_height, 0, 0, cv2.BORDER_CONSTANT)
     for i, line in enumerate(lines, 1):
-        y = frame.shape[0] + i * line_height - line_height // 4
-        cv2.putText(view, line, (int(width * .03), y), font, scale, (255, 255, 255), 1, cv2.LINE_AA)
+        y = height + i * line_height - line_height // 4
+        color = (160, 230, 255) if i == 2 else (235, 235, 235)
+        cv2.putText(view, line, (int(width * .03), y), font, scale, color, 1, cv2.LINE_AA)
     return view
 
 
@@ -198,22 +204,13 @@ def _camera_setup(cap, detector: BallDetector) -> None:
             target = first + (t - started) / 2
             while len(history) > 1 and history[1][0] <= target:
                 history.popleft()
-            preview = _replay_view(history[0][1])
+            preview = _setup_view(history[0][1])
         else:
             while history and t - history[0][0] > 2:
                 history.popleft()
             history.append((t, _warmup_frame(frame)))
             message = check.preview(frame, t, detector.detect(frame, idx, t))
-            preview = frame.copy()
-            lines = ("Setup: toss one ball repeatedly", message, "P replay   R reset   SPACE start   Q quit")
-            font = cv2.FONT_HERSHEY_SIMPLEX
-            width = max(cv2.getTextSize(line, font, 1, 2)[0][0] for line in lines)
-            h, w = preview.shape[:2]
-            scale = min(w * .94 / width, h / 160)
-            for i, line in enumerate(lines, 1):
-                pos = (int(w * .03), int(i * 36 * scale))
-                for color, thickness in [((0, 0, 0), 4), ((255, 255, 255), 1)]:
-                    cv2.putText(preview, line, pos, font, scale, color, thickness, cv2.LINE_AA)
+            preview = _setup_view(history[-1][1], message)
         idx += 1
         try:
             cv2.imshow("juggletrack live", preview)

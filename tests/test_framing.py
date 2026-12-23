@@ -82,20 +82,22 @@ def test_reset_clears_advice_and_quit_leaves_frames_untouched(monkeypatch):
     points = [Detection(frame_idx=i, t=i/10, x=.5, y=.35-.1*(i%5))
               for i in range(10) if i % 5 != 4]
     messages = []
+    hint = ""
     monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-    monkeypatch.setattr(live.cv2, "imshow", lambda *args: None)
+    monkeypatch.setattr(live.cv2, "imshow", lambda *args: messages.append(hint))
     monkeypatch.setattr(live.cv2, "waitKey", lambda _: next(keys))
     put = live.cv2.putText
 
     def capture(frame, text, *args):
+        nonlocal hint
         if text.startswith(("Tilt", "Inconclusive")):
-            messages.append(text)
+            hint = text
         return put(frame, text, *args)
 
     monkeypatch.setattr(live.cv2, "putText", capture)
     with pytest.raises(live.SetupCancelled):
         live._camera_setup(SimpleNamespace(read=lambda: (True, raw)), FakeDetector(points))
-    assert messages[-3].startswith("Tilt up")
+    assert messages[-2].startswith("Tilt up")
     assert messages[-1].startswith("Inconclusive")
     assert not raw.any()
 
@@ -264,7 +266,8 @@ def test_setup_replay_uses_elapsed_time_and_keeps_both_edges_clear(monkeypatch):
     for frame, value in zip(shown[5:11], [51, 51, 52, 52, 53, 54], strict=True):
         assert np.all(frame[:240] == value)
         assert np.any(frame[240:])
-    assert shown[-1].shape == raw.shape and shown[-1][-1, -1, 0] == 61
+    assert len({frame.shape for frame in shown}) == 1
+    assert np.all(shown[-1][:240] == 61)
 
 
 @pytest.mark.parametrize("key", [ord("r"), ord("p")])
@@ -278,6 +281,32 @@ def test_leaving_replay_clears_history(monkeypatch, key):
     monkeypatch.setattr(live.cv2, "waitKey", lambda _: next(keys))
     with pytest.raises(live.SetupCancelled, match="Setup cancelled"):
         live._camera_setup(SimpleNamespace(read=frames.__next__), FakeDetector([]))
+    assert len({frame.shape for frame in shown}) == 1
     assert shown[3].shape[1] == 360 and shown[3].shape[0] > 640
     assert np.all(shown[3][:640] == 0)
     assert np.all(shown[-1][:640] == 4)
+
+
+@pytest.mark.parametrize("height,width", [(360, 640), (640, 360), (1080, 1920), (1920, 1080)])
+def test_warmup_leaves_the_throw_visible_above_the_controls(monkeypatch, height, width):
+    raw = np.random.default_rng(3).integers(0, 256, (height, width, 3), dtype=np.uint8)
+    original = raw.copy()
+    shown = []
+    keys = iter([-1, ord("p"), ord(" ")])
+    monkeypatch.setattr(live.cv2, "imshow", lambda _, frame: shown.append(frame))
+    monkeypatch.setattr(live.cv2, "waitKey", lambda _: next(keys))
+
+    def detect(frame, idx, t):
+        assert np.array_equal(frame, original)
+        return []
+
+    live._camera_setup(SimpleNamespace(read=lambda: (True, raw)), SimpleNamespace(detect=detect))
+    expected = live._warmup_frame(original)
+    assert len(shown) == 3 and len({view.shape for view in shown}) == 1
+    for view in shown:
+        assert np.array_equal(view[:len(expected)], expected)
+        footer = view[len(expected):]
+        assert not footer[:, [0, -1]].any()
+        assert all(line.any() for line in np.split(footer, 3))
+    assert not np.array_equal(shown[1], shown[2])
+    assert np.array_equal(raw, original)
