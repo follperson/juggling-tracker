@@ -311,3 +311,26 @@ Even consecutive observations can hide a switch at contact. The default
 gravity rule and live mode are unchanged. Before considering a default
 change, test independent practice recordings with raised carries, short
 vertical throws, slips and other props near the hands.
+
+## Count a fall once when practice resumes
+
+A drop used to reappear in the live total when the next run moved the
+estimated hand height. In a simulated restart at 30 fps, one descending
+ball produced three alerts on frames 143, 215 and 239. The fitted
+crossing moved from 2.217 to 2.398 to 2.556 seconds. Each shift exceeded
+the 150 ms matching window, even though all three fits used the same
+44 observations.
+
+Live mode now keeps the first confirmation. It remembers the time span,
+coefficients, sample count and fit error while the fit can recur. A
+different path can reuse the same window ID. Provisional observations
+remain available for review. The change does not decide whether the
+first report was a real loss, and a changed fit can still be reported
+twice.
+
+With saved simulated detections, the live command reported 148 drops
+for 80 scripted losses before the change and 80 afterward. It retained
+the first confirmation time for every loss and all 560 catch reports.
+The 80 replays varied frame rate, restart time, hand height and which
+runs contained a miss. They come from one generator. These checks cover
+repeat reports, not accuracy across jugglers.
