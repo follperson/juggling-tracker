@@ -283,6 +283,28 @@ Use `--no-recover-color-runs` to skip the additional video passes. For a
 saved detection stream or a strided detector run, use `--recover-color-runs`
 to request this source-pixel pass. [Indoor phone results](docs/practice-results.md)
 
+### Check a slip counted as a catch
+
+If a ball fell past your hand and stayed on the floor, try a second
+analysis of the original video. Pause where the ball has settled. Estimate
+the height of its center **from the top** as a fraction of the picture.
+For a center three quarters of the way down, use 0.75.
+
+```bash
+uv run juggletrack analyze practice.mp4 --check-floor-y 0.75 --out review-floor
+```
+
+This experimental option checks the whole take at that floor level.
+Use a fixed camera with the floor visible. The extra video pass looks
+for a ball continuing down through a credited catch and settling at
+the specified level for about half a second. A quick pickup, a rolling
+ball or an obstructed view can leave the original credit in place.
+
+Check the replay for other balls crossing the same spot. If a correction
+is wrong, keep your first analysis. Use this version or newer to read a
+corrected run. Live counting and the default analysis are unchanged.
+[Results and limits](docs/practice-results.md#checking-a-fall-to-the-floor)
+
 ### Check a low catch at the end of a take
 
 If you reached down to save the last throw but the counter reported a

@@ -1,0 +1,197 @@
+from math import sqrt
+
+import cv2
+import numpy as np
+import pytest
+from typer.testing import CliRunner
+
+from juggletrack.cli import app
+from juggletrack.events.catches import derive_events, reported_catches
+from juggletrack.events.drops import detect_drops
+from juggletrack.pipeline.offline import run_offline, save_detections_jsonl
+from juggletrack.sim import CascadeParams, scheduled_flight
+from juggletrack.types import Detection, SessionResult
+
+FLOOR_Y = 0.94
+
+
+def _finish(video, ending):
+    """Toss 12 is detected through hand height; the ending is visible only on video."""
+    p = CascadeParams(g=2.2, floor_y=FLOOR_Y)
+    flights = [scheduled_flight(p, i, 0.5 + i * p.period_s, caught=True) for i in range(14)]
+    target = flights[11]
+    contact = target.t0 + target.dur
+
+    def after_hand(t):
+        dt = t - contact
+        if ending == "near-floor-save":
+            start_brake = 0.125
+            depth = 0.926
+            x, y = target.pos(contact + start_brake, p)
+            vy = p.v0 + p.g * start_brake
+            brake_duration = 2 * (depth - y) / vy
+            if dt <= start_brake:
+                return target.pos(t, p)
+            q = min(dt - start_brake, brake_duration)
+            lift = min(1.0, max(0.0, (dt - start_brake - brake_duration - 0.08) / 0.34))
+            return x - 0.06 * q + 0.045 * lift, y + vy * q * (
+                1 - q / (2 * brake_duration)
+            ) - 0.26 * lift**2
+        if ending == "rethrow":
+            q = min(dt, 0.066)
+            x, y = target.pos(contact, p)
+            y += p.v0 * q * (1 - q / 0.132)
+            flight = min(max(0.0, dt - q), 0.8)
+            return x + 0.18 * flight, y + 0.5 * p.g * flight * (flight - 0.8)
+        impact_dt = (sqrt(p.v0**2 + 2 * p.g * (FLOOR_Y - p.hand_y)) - p.v0) / p.g
+        # A soft prop stops on floor contact and remains there.
+        return target.pos(contact + min(dt, impact_dt), p)
+
+    fps, width, height, radius = 30, 640, 480, 8
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+    assert writer.isOpened()
+    dets = []
+    try:
+        for idx in range(round((contact + 1.15) * fps) + 1):
+            t = idx / fps
+            frame = np.full((height, width, 3), 165, np.uint8)
+            frame[432:] = (100, 108, 118)
+            for flight in flights:
+                if t < flight.t0 or (flight is not target and t > flight.t0 + flight.dur):
+                    continue
+                past_hand = flight is target and t > contact + 1e-9
+                x, y = after_hand(t) if past_hand else flight.pos(t, p)
+                color = (37, 154, 243) if flight is target else (223, 136, 46)
+                if not (past_hand and ending == "obscured"):
+                    cv2.circle(frame, (round(x * width), round(y * height)), radius, color, -1)
+                if ending == "substitution" and past_hand and t - contact >= 0.43:
+                    # A second ball fell along the same projected path.
+                    # The original is visible again in the receiving hand.
+                    hx, hy = target.pos(contact, p)
+                    cv2.circle(frame, (round(hx * width), round(hy * height)), radius, color, -1)
+                if not past_hand:
+                    dets.append(
+                        Detection(
+                            frame_idx=idx,
+                            t=t,
+                            x=x,
+                            y=y,
+                            w=2 * radius / width,
+                            h=2 * radius / height,
+                        )
+                    )
+            writer.write(frame)
+    finally:
+        writer.release()
+    return dets, contact
+
+
+def _target_catch(session, contact):
+    catches = reported_catches(session)
+    target = min(catches, key=lambda catch: abs(catch.crossing_t - contact))
+    assert target.crossing_t == pytest.approx(contact, abs=0.07)
+    return target
+
+
+def test_check_floor_removes_one_catch_and_round_trips(tmp_path):
+    video, source, out = tmp_path / "soft.mp4", tmp_path / "boxes.jsonl", tmp_path / "out"
+    dets, contact = _finish(video, "soft-drop")
+    baseline = run_offline(video, dets, recover_color_runs=False).session
+    target = _target_catch(baseline, contact)
+    assert not baseline.drops and "floor_misses" not in baseline.meta
+    assert all(arc.floor_rest_t is None for arc in baseline.arcs)
+    assert (
+        run_offline(video, dets, check_floor_y=0.995, recover_color_runs=False).session == baseline
+    )
+
+    save_detections_jsonl(dets, source)
+    result = CliRunner().invoke(
+        app,
+        [
+            "analyze",
+            str(video),
+            "--detections",
+            str(source),
+            "--check-floor-y",
+            str(FLOOR_Y),
+            "--no-overlay",
+            "--out",
+            str(out),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "1 missed drop" in result.stderr
+    saved = SessionResult.model_validate_json((out / "analysis.json").read_bytes())
+    assert saved.meta["floor_misses"] == 1
+    assert saved.meta["floor_y"] == FLOOR_Y
+    assert len(saved.runs) == len(baseline.runs) == 1
+    before, after = baseline.runs[0], saved.runs[0]
+    assert after.catches == before.catches - 1 and after.throws == before.throws
+    assert after.arc_ids == before.arc_ids
+    assert after.event_rules == 4
+    arc = next(arc for arc in saved.arcs if arc.id == target.arc_id)
+    impact_proof = arc.floor_rest_t
+    assert impact_proof is not None and impact_proof > arc.t_end
+    assert reported_catches(saved) == [
+        catch for catch in reported_catches(baseline) if catch != target
+    ]
+    assert (
+        derive_events(saved.arcs, saved.hand_line_y, rules=4)[0]
+        == derive_events(baseline.arcs, baseline.hand_line_y, rules=before.event_rules)[0]
+    )
+    assert len(saved.drops) == 1 and saved.drops[0].arc_id == target.arc_id
+    assert detect_drops(saved.arcs, saved.runs, saved.hand_line_y) == (saved.drops, saved.runs)
+
+
+@pytest.mark.parametrize("ending", ["near-floor-save", "rethrow", "obscured", "substitution"])
+def test_check_floor_preserves_a_catch_without_verified_floor_rest(tmp_path, ending):
+    video = tmp_path / f"{ending}.mp4"
+    dets, contact = _finish(video, ending)
+    baseline = run_offline(video, dets, recover_color_runs=False).session
+    _target_catch(baseline, contact)
+    checked = run_offline(video, dets, check_floor_y=FLOOR_Y, recover_color_runs=False).session
+    assert checked == baseline
+
+
+def test_floor_check_rejects_unrelated_clock(tmp_path):
+    video = tmp_path / "late.mp4"
+    dets, _ = _finish(video, "soft-drop")
+    for d in dets:
+        d.t += 0.01
+    assert (
+        run_offline(video, dets, check_floor_y=FLOOR_Y).session == run_offline(video, dets).session
+    )
+
+
+@pytest.mark.parametrize("floor", [0, 1, float("nan")])
+def test_invalid_floor_level_is_rejected_before_decode(tmp_path, floor):
+    with pytest.raises(ValueError, match="floor level"):
+        run_offline(tmp_path / "missing.mp4", [], check_floor_y=floor)
+
+
+def test_one_ground_contact_cannot_resolve_two_fits(tmp_path):
+    from juggletrack.analyze import AnalyzeConfig
+    from juggletrack.pipeline.floor import check_floor
+
+    video = tmp_path / "ambiguous.mp4"
+    dets, contact = _finish(video, "soft-drop")
+    original = run_offline(video, dets, recover_color_runs=False).session
+    target = _target_catch(original, contact)
+    arc = next(a for a in original.arcs if a.id == target.arc_id)
+    (run,) = original.runs
+    other = arc.model_copy(update={"id": max(a.id for a in original.arcs) + 1})
+    both = run.model_copy(
+        update={
+            "arc_ids": [*run.arc_ids, other.id],
+            "catches": run.catches + 1,
+            "throws": run.throws + 1,
+        }
+    )
+    ambiguous = original.model_copy(
+        update={
+            "arcs": [*original.arcs, other],
+            "runs": [both],
+            "catches": None,
+        }
+    )
+    assert check_floor(video, dets, ambiguous, FLOOR_Y, AnalyzeConfig()) == ambiguous

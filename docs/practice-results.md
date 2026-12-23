@@ -16,6 +16,39 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Checking a fall to the floor
+
+An incoming ball can cross the estimated hand height and keep falling
+after its last detection. The optional `analyze --check-floor-y` pass
+starts from the descending fit. It follows a moving patch of the ball's
+color through the hand area and checks for a new resting spot at the
+floor level supplied by the juggler. A matching ball still at the hand,
+competing centers or a break in the path can prevent a correction.
+
+On eight new simulated takes, the default credited all three missed
+receptions. The option corrected both balls that stayed on the floor.
+It missed the one picked up after about a quarter of a second. All five
+secure receptions kept their credits, including a low save and an
+immediate rethrow. The other catch times and trajectories were unchanged.
+
+Development tests covered a separate set of 21 simulations at 24, 30 and
+60 fps. All three floor losses were corrected. The other 18 takes kept
+their original records. In a harder test a second ball followed the first
+ball’s projected path. An earlier version removed secure catches. Checking
+for competing detections and a ball remaining near the hand preserved all
+15 catches in that test. An identical ball hidden throughout a crossing
+can still fool this check. These simulations share a motion model.
+
+One familiar practice recording also had a missed reception corrected,
+both with full history and after skipping the start. The next two runs
+were unchanged. A separate earlier false drop remained. The two replays
+are the same performance. There is no result yet on independent jugglers.
+
+A corrected run uses `event_rules: 4`. The miss time uses the original
+hand-line crossing. The arc retains its measured fit and records the later
+confirmation in `floor_rest_t`. The option is for replay and provides no
+live warning.
+
 ## Low saves at the end of a take
 
 On eight new **simulated** endings, the tracker reported a drop every time

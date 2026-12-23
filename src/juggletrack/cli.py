@@ -243,6 +243,8 @@ def analyze(
         help="Recover a continuous alternating cascade across fragmented runs"),
     recover_stable_apexes: bool = typer.Option(True,
         help="Recover additional witnessed flights in a stable cohort"),
+    check_floor_y: float | None = typer.Option(None, min=0, max=1,
+        help="Experimental slip check. Ball center at rest on the floor, as a fraction from the top."),
     recover_low_catches: bool = typer.Option(False, "--recover-low-catches",
         help="Experimentally check the video for a low save mistaken for a drop."),
     recover_noisy_flights: bool = typer.Option(False, "--recover-noisy-flights",
@@ -274,6 +276,8 @@ def analyze(
     from juggletrack.analyze import AnalyzeConfig
     from juggletrack.pipeline.offline import AnalysisStartError, run_offline
 
+    if check_floor_y is not None and not 0 < check_floor_y < 1:
+        raise typer.BadParameter("use a fraction strictly between 0 and 1", param_hint="--check-floor-y")
     if not isfinite(from_s):
         raise typer.BadParameter("must be finite", param_hint="--from-s")
     if pattern_motion:
@@ -357,6 +361,7 @@ def analyze(
             video, source,
             out_dir=out_dir, save_intermediates=save_intermediates, stride=stride,
             config=config, recover_color_runs=recover_color_runs, recover_low_catches=recover_low_catches,
+            check_floor_y=check_floor_y,
             recovery_profiles=profiles, profile_motion_recovery=profile_motion_recovery,
             validate_source_frames=detections is not None, from_s=from_s,
         )
@@ -368,6 +373,9 @@ def analyze(
         raise
     if from_s:
         typer.echo(f"Analyzing from {from_s:g}s on the original video clock.")
+    if lost := session.meta.get("floor_misses"):
+        typer.echo(f"Floor check found {lost} missed {'drop' if lost == 1 else 'drops'}. "
+                   "Check the video for a save or another ball.", err=True)
     if "low_catch_recovered" in session.meta:
         typer.echo("Experimental recovery changed one drop to a catch. Check the video for a slip.", err=True)
     if added := session.meta.get("noisy_flights_recovered"):
