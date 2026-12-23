@@ -125,8 +125,8 @@ def detect_drops(
             # A crossing at the last observation, within the fit error, also
             # describes an ordinary catch. Confirm the descent past this line
             # in the observed arc before putting a missed catch on the clock.
-            fell_past_hand = cand.y_at(cand.t_end) - miss_line > cand.rmse
-            if not fell_past_hand and diagnostics is None:
+            ends_below_hand = cand.y_at(cand.t_end) - miss_line > cand.rmse
+            if not ends_below_hand and diagnostics is None:
                 continue
             signals = []
             if cand.vy_at(cand.t_end) > 0:
@@ -164,7 +164,7 @@ def detect_drops(
             if not continuation_ids:
                 signals.append("periodicity_collapse")
 
-            emitted = fell_past_hand and len(signals) >= 2
+            emitted = ends_below_hand and len(signals) >= 2
             if diagnostics is not None:
                 diagnostics.append(DropCandidateDiagnostic(
                     run_index=run_index,

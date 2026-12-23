@@ -113,10 +113,11 @@ def test_a_touch_below_the_estimated_hand_line_is_still_a_miss():
         assert [a.id for a in marked if a.missed_fall_t is not None] == [missed.id]
 
 
-def _shower(tilt, seed):
+def _shower(tilt, seed, late):
     """High throws from the left hand, caught by the right one and passed back low.
 
-    The left hand works ``tilt`` lower. No box shows a ball in a hand.
+    The left hand works ``tilt`` lower. No box shows a ball in a hand, and the first box of a
+    high throw comes ``late`` seconds after its release.
     """
     rng = np.random.default_rng(seed)
     left, right = (0.41, 0.65 + tilt / 2), (0.59, 0.65 - tilt / 2)
@@ -124,7 +125,8 @@ def _shower(tilt, seed):
     for throw in range(11):
         start = 0.5 + 0.48 * throw
         for t0, flight, a, b in ((start, 1.13, left, right), (start + 1.21, 0.15, right, left)):
-            for frame in range(int(t0 * 30) + 1, int((t0 + flight) * 30) + 1):
+            first = t0 + (late if flight > 1 else 0.0)
+            for frame in range(int(first * 30) + 1, int((t0 + flight) * 30) + 1):
                 dt = frame / 30 - t0
                 x = a[0] + (b[0] - a[0]) * dt / flight
                 y = a[1] + ((b[1] - a[1]) / flight - flight) * dt + dt**2
@@ -133,9 +135,9 @@ def _shower(tilt, seed):
     return sorted(dets, key=lambda d: d.frame_idx)
 
 
-@pytest.mark.parametrize("seed", [0, 3])
-def test_a_ball_passed_down_to_a_lower_hand_is_not_a_miss(seed):
-    dets = _shower(0.1, seed)
+@pytest.mark.parametrize("seed, late", [(0, 0.0), (3, 0.0), (0, 0.05), (3, 0.05)])
+def test_a_ball_passed_down_to_a_lower_hand_is_not_a_miss(seed, late):
+    dets = _shower(0.1, seed, late)
     assert analyze_detections(dets).drops == []
     assert _live(dets)[1].drops_total == 0
 

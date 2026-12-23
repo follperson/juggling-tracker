@@ -52,8 +52,8 @@ class Arc(BaseModel):
     # Time the video confirmed a continuous descent and rest on the floor.
     floor_rest_t: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
-    # Last time the boxes showed the ball falling freely past the hand after
-    # this flight ended there. Such a flight is a miss, not a catch.
+    # Set if the boxes showed the ball falling freely past the hand after this
+    # flight ended there: the last time they did. The flight is then a miss.
     missed_fall_t: float | None = Field(default=None, allow_inf_nan=False)
 
     @model_serializer(mode="wrap")

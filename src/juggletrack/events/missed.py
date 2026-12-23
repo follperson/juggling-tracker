@@ -8,7 +8,8 @@ falls on freely.
 
 A ball that comes to rest inside the picture stays undecided here. The boxes
 alone cannot tell a floor from a hand that reached down for a low save. A
-ball passed down to a lower hand falls freely as well, and stays a catch.
+ball passed across to a lower hand falls freely as well. It must fall past
+that hand to count as missed.
 """
 from __future__ import annotations
 
@@ -174,14 +175,16 @@ def _passes_hand(fall: _Fall, arc: Arc, boxes: np.ndarray, hand: float, gravity:
 def _hand_below(fall: _Fall, arc: Arc, arcs: list[Arc], hand: float) -> float:
     """Height the ball must fall past: the hand line, or the other hand if that is lower.
 
-    A ball passed down to a lower hand crosses the hand line in free fall.
+    A ball passed down to a lower hand crosses the hand line in free fall. The
+    first box of a throw can come late, which puts that hand too high, so a
+    ball that ends there must fall further.
     """
     x = fall.at(fall.times[-1])[0]
     if abs(x - arc.x_at(arc.t_end)) <= _HAND_REACH:
         return hand
     throws = [a.y_at(a.t_start) for a in arcs
               if a.by < 0 and abs(a.x_at(a.t_start) - x) <= _HAND_REACH]
-    return max(hand, median(throws)) if throws else hand
+    return max(hand, median(throws) + FLOOR_MARGIN / 2) if throws else hand
 
 
 def mark_missed_flights(dets: list[Detection], arcs: list[Arc], hand: float,
