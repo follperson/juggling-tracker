@@ -219,6 +219,8 @@ def analyze(
     overlay: bool = typer.Option(True, help="Render debug overlay video"),
     from_s: float = typer.Option(0., min=0., help="Ignore setup before this source time in seconds. "
                                  "Keeps the original clock and saved detections."),
+    to_s: float | None = typer.Option(None, help="Ignore observations at or after this source time "
+                                    "in seconds. Choose a pause after the last catch."),
     show_patterns: bool = typer.Option(False, "--patterns",
         help="Write patterns.json and show the observed pattern during each run"),
     pattern_motion: bool = typer.Option(False, "--pattern-motion",
@@ -280,6 +282,8 @@ def analyze(
         raise typer.BadParameter("use a fraction strictly between 0 and 1", param_hint="--check-floor-y")
     if not isfinite(from_s):
         raise typer.BadParameter("must be finite", param_hint="--from-s")
+    if to_s is not None and (not isfinite(to_s) or to_s <= from_s):
+        raise typer.BadParameter("must be finite and greater than --from-s", param_hint="--to-s")
     if pattern_motion:
         show_patterns = True
     if pattern_window_seconds is not None:
@@ -304,7 +308,7 @@ def analyze(
     except ValidationError as exc:
         raise typer.BadParameter(exc.errors()[0]["msg"], param_hint="--link-max-dist") from exc
     out_dir = _check_out_dir(out or Path("outputs") / video.stem)
-    if from_s and detections is not None:
+    if (from_s or to_s is not None) and detections is not None:
         # A replay report must not replace the original detector binding.
         sibling = detections.with_name("analysis.json")
         try:
@@ -363,7 +367,7 @@ def analyze(
             config=config, recover_color_runs=recover_color_runs, recover_low_catches=recover_low_catches,
             check_floor_y=check_floor_y,
             recovery_profiles=profiles, profile_motion_recovery=profile_motion_recovery,
-            validate_source_frames=detections is not None, from_s=from_s,
+            validate_source_frames=detections is not None, from_s=from_s, to_s=to_s,
         )
     except AnalysisStartError as exc:
         raise typer.BadParameter(str(exc), param_hint="--from-s") from exc
@@ -371,7 +375,9 @@ def analyze(
         if detections is not None:
             raise typer.BadParameter(str(exc), param_hint="--detections") from exc
         raise
-    if from_s:
+    if to_s is not None:
+        typer.echo(f"Analyzing from {from_s:g}s up to but excluding {to_s:g}s on the original video clock.")
+    elif from_s:
         typer.echo(f"Analyzing from {from_s:g}s on the original video clock.")
     if lost := session.meta.get("floor_misses"):
         typer.echo(f"Floor check found {lost} missed {'drop' if lost == 1 else 'drops'}. "

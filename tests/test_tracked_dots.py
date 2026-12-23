@@ -141,3 +141,37 @@ def test_owning_runs_hand_line_keeps_estimates_out_of_contact():
     frames, detections, arc, _ = scene()
     result = tracked(frames, detections, [0] * 4, {0: arc}, 0.95, hand_by_arc={0: 0.4})
     assert marked_frames(result) == []
+
+
+@pytest.mark.parametrize("stop, late_endpoint, expected", [
+    (.12, False, []), (.25, True, []), (.25, False, [2, 3, 4]),
+])
+def test_tracked_overlay_respects_observation_and_video_cutoffs(
+    monkeypatch, tmp_path, stop, late_endpoint, expected,
+):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from juggletrack.pipeline import overlay
+    from juggletrack.types import SessionResult
+
+    frames, detections, arc, _ = scene()
+    if late_endpoint:
+        # The sidecar places both witnesses before the cutoff but their
+        # source images are outside the requested interval.
+        frames = [(i, t if i < 5 else t + .07, image) for i, t, image in frames]
+    original = [image.copy() for _, _, image in frames]
+    reader = SimpleNamespace(info=SimpleNamespace(fps=25.), frames=lambda: iter(frames))
+    monkeypatch.setattr(overlay, "VideoReader", lambda path: nullcontext(reader))
+    saved = []
+
+    def write(image, t):
+        saved.append((len(saved), t, image))
+
+    monkeypatch.setattr(overlay, "_timestamp_writer", lambda *args: nullcontext(write))
+    session = SessionResult(arcs=[arc], hand_line_y=.95, meta={"analysis_to_s": stop})
+    overlay.render_overlay(tmp_path / "src.mp4", session, tmp_path / "out.mp4",
+                           detections=detections, dots="tracked")
+    assert [t for _, t, _ in saved] == [t for _, t, _ in frames]
+    assert all(np.array_equal(original[i], image) for i, t, image in saved if t >= stop)
+    assert marked_frames(saved) == expected

@@ -159,3 +159,14 @@ def test_enrolled_colors_cannot_restore_setup_runs(tmp_path, motion):
                            profile_motion_recovery=motion, from_s=2.)
     assert not selected.session.runs
     assert selected.session.meta["analysis_from_s"] == 2.
+
+
+@pytest.mark.parametrize("motion", [False, True])
+def test_enrolled_colors_cannot_restore_excluded_tail(tmp_path, motion):
+    video, profile, _ = diagram(tmp_path)
+    profiles = [BallProfile.model_validate_json(profile.read_bytes())]
+    full = run_offline(video, [], recovery_profiles=profiles, profile_motion_recovery=motion)
+    assert full.session.runs
+    selected = run_offline(video, [], recovery_profiles=profiles,
+                           profile_motion_recovery=motion, to_s=.5)
+    assert not selected.session.runs
