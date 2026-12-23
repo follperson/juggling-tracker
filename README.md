@@ -49,9 +49,17 @@ near an edge, the preview may suggest tilting up or stepping back. When
 the background shifts across both sides of the preview, the check can
 clear the old hint and start fresh. If the hint sticks after you move
 the camera, press `r` to reset it. **Inconclusive** means you
-should check that your hands and the highest point are visible yourself.
-Poor contrast can look like clipping. Press Space to start counting from
-the next frame or `q` to cancel. Warm-up throws stay out of the session
+check your framing yourself. Poor contrast can look like clipping.
+
+After a catch, press `p` to see the last two seconds of warm-up at half
+speed. Check for space above the ball and around your hands. Replay uses
+up to 121 preview frames held in memory. It cannot show anything outside
+the camera view. Press `p` again or let the replay finish to return to
+the live camera. Returning to live or pressing `r` clears the replay
+and the old hint.
+
+Press Space even during replay to start counting from the next fresh
+camera frame, or `q` to cancel. Warm-up throws stay out of the session
 and the frame limit. This requires a display and a webcam index.
 
 If a slip earned an extra catch, focus the live window during the break.

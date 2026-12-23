@@ -211,3 +211,73 @@ def test_setup_message_survives_opencv_without_windows(monkeypatch, ok, message)
     with pytest.raises(live.SetupCancelled, match=message):
         live.run_live(0, FakeDetector([]), check_framing=True)
     assert released
+
+
+@pytest.mark.parametrize("during_replay", [False, True])
+def test_space_after_warmup_replay_preserves_practice_events(monkeypatch, during_replay):
+    sim = simulate_cascade(n_throws=12, fps=30., drop_at_throw=6, seed=1)
+    n = max(d.frame_idx for d in sim.detections) + 1
+    monkeypatch.setattr(live.cv2, "imshow", lambda *args: None)
+    monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
+
+    def session(warmup):
+        keys = iter(warmup + [-1] * n)
+        times = iter(([0.] + [i / 30 for i in range(len(warmup))] if warmup else [])
+                     + [10 + i / 30 for i in range(n)])
+        frames = iter([np.zeros((240, 320, 3), np.uint8)] * len(warmup)
+                      + [np.full((240, 320, 3), 42, np.uint8)] * n)
+        cap = SimpleNamespace(isOpened=lambda: True, read=lambda: (True, next(frames).copy()),
+                              get=lambda _: 30, release=lambda: None)
+        monkeypatch.setattr(live.cv2, "VideoCapture", lambda _: cap)
+        monkeypatch.setattr(live.cv2, "waitKey", lambda _: next(keys))
+        monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: next(times)))
+        events, shown = [], []
+        state, fps = live.run_live(
+            0, FakeDetector(sim.detections), max_frames=n, check_framing=bool(warmup),
+            on_state=lambda s, f: shown.append((s.t, int(f[-1, -1, 0]))),
+            catch_events=events,
+        )
+        assert events and shown[0] == (0., 42)
+        return events, shown, state.catches_total, state.drops_total, fps
+
+    prefix = [-1] * 10 + [ord("p")] + [-1] * (3 if during_replay else 25)
+    assert session(prefix + [ord(" ")]) == session([])
+
+
+def test_setup_replay_uses_elapsed_time_and_keeps_both_edges_clear(monkeypatch):
+    raw = np.empty((240, 320, 3), dtype=np.uint8)
+    shown = []
+    keys = iter([-1] * 4 + [ord("P")] + [-1] * 6 + [32])
+    ticks = iter([0, 0, .5, 1., 2., 2.5, 3.5, 4., 4.5, 5.5, 6.5, 7.5, 7.625])
+
+    def read():
+        raw.fill(50 + len(shown))
+        return True, raw
+
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(live.cv2, "imshow", lambda _, f: shown.append(f.copy()))
+    monkeypatch.setattr(live.cv2, "waitKey", lambda _: next(keys))
+    live._camera_setup(SimpleNamespace(read=read), FakeDetector([]))
+    # The first capture is too old. The one-second gap stays twice as
+    # long as the half-second gap, even with a reused camera buffer.
+    assert len(shown) == 12
+    for frame, value in zip(shown[5:11], [51, 51, 52, 52, 53, 54], strict=True):
+        assert np.all(frame[:240] == value)
+        assert np.any(frame[240:])
+    assert shown[-1].shape == raw.shape and shown[-1][-1, -1, 0] == 61
+
+
+@pytest.mark.parametrize("key", [ord("r"), ord("p")])
+def test_leaving_replay_clears_history(monkeypatch, key):
+    frames = iter((True, np.full((800, 450, 3), i, np.uint8)) for i in range(8))
+    ticks = iter([0.] + [i / 30 for i in range(8)])
+    keys = iter([-1, -1, ord("p"), key, -1, ord("p"), ord("q")])
+    shown = []
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(live.cv2, "imshow", lambda _, f: shown.append(f))
+    monkeypatch.setattr(live.cv2, "waitKey", lambda _: next(keys))
+    with pytest.raises(live.SetupCancelled, match="Setup cancelled"):
+        live._camera_setup(SimpleNamespace(read=frames.__next__), FakeDetector([]))
+    assert shown[3].shape[1] == 360 and shown[3].shape[0] > 640
+    assert np.all(shown[3][:640] == 0)
+    assert np.all(shown[-1][:640] == 4)
