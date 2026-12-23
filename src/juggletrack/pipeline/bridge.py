@@ -40,6 +40,32 @@ def _separated(samples: list[Sample], r: int) -> bool:
     return True
 
 
+def _has_grip(point: Sample, following: Sample, r: int) -> bool:
+    """Look for a narrow grip moving with the ball into the next frame."""
+    im, x, y = point
+    other, u, v = following
+    pad = 3 * r
+    dy, dx = np.mgrid[-pad : pad + 1, -pad : pad + 1]
+    a = np.s_[y - pad : y + pad + 1, x - pad : x + pad + 1]
+    b = np.s_[v - pad : v + pad + 1, u - pad : u + pad + 1]
+    # A fingertip can be outvoted in every sector of _separated. Compare
+    # aligned pixels with the background at both ends of this step.
+    aligned = cv2.absdiff(im[a], other[b]).max(axis=2)
+    before = cv2.absdiff(im[b], other[b]).max(axis=2)
+    after = cv2.absdiff(im[a], other[a]).max(axis=2)
+    moving = 2 * aligned.astype(int) < np.minimum(before, after)
+    moving &= (dx + x - u) ** 2 + (dy + y - v) ** 2 > r**2
+    moving &= (dx + u - x) ** 2 + (dy + v - y) ** 2 > r**2
+
+    # Blurred edges can meet across a sliver of background. Require a
+    # continuous path of 2x2 blocks from the center through the outer ring.
+    solid = moving[:-1, :-1] & moving[:-1, 1:] & moving[1:, :-1] & moving[1:, 1:]
+    _, labels = cv2.connectedComponents(solid.astype(np.uint8))
+    center = labels[pad - 1 : pad + 1, pad - 1 : pad + 1].max()
+    distance = np.hypot(dx[:-1, :-1] + 0.5, dy[:-1, :-1] + 0.5)
+    return bool(center and np.any((labels == center) & (distance >= pad - 1)))
+
+
 def _supported(samples: list[Sample], r: int) -> bool:
     """Reject weak contrast, shape changes and motion attached to the ball."""
     # Compare aligned prop pixels to a stationary patch at each location.
@@ -172,13 +198,16 @@ def tracked(
                 continue
             if not _supported(matched, r):
                 continue
-            for j, (_, cx, cy) in zip(indices, matched[1:-1], strict=True):
+            for i, j in enumerate(indices, start=1):
+                _, cx, cy = matched[i]
                 # Even a rejected detector box may be another prop.
                 if any(hypot(cx - d.x * w, cy - d.y * h) <= 2 * r for d in occupied[j]):
                     continue
-                pending[j].append((cx, cy, r))
+                held = _has_grip(matched[i], matched[i + 1], r)
+                pending[j].append((cx, cy, r, held))
         marks = pending.pop(idx, [])
-        for x, y, r in marks:
-            if sum(hypot(x - u, y - v) <= r + s for u, v, s in marks) == 1:
+        for x, y, r, held in marks:
+            # A suppressed estimate still competes for the same pixels.
+            if not held and sum(hypot(x - u, y - v) <= r + s for u, v, s, _ in marks) == 1:
                 paint(frame, idx, x, y, r)
         yield idx, t, frame
