@@ -108,10 +108,13 @@ python3 scripts/record_webcam.py --out ~/Movies/practice/take-01 \
 ```
 
 The helper requests 720p at 30 fps and saves a silent, unannotated `raw.mp4`.
-Press Ctrl-C once to finish a take early. Let the recorder check the video
-and print its saved path before starting the next take. A second press within
-a second of the first is ignored. A later one abandons the save and can leave
-an unreadable `capture.partial.mp4`.
+Press Ctrl-C once to finish a take early. When the recording ends, the
+recorder says that it is checking and saving the take. Let it print the saved
+path before starting the next take. One Ctrl-C does not lose the take: after a
+recording that ended without one, the first press lets the save finish and does
+not reopen the camera. A second press within a second of the first is ignored.
+A later one abandons the save and can leave an unreadable
+`capture.partial.mp4`.
 Closing the terminal window also finishes the take and releases the camera.
 The video retains gaps in the camera timestamps. `capture.json` records the
 note, start time, requested duration, and the finished video's dimensions,
@@ -136,8 +139,9 @@ or `user_interrupt` for Ctrl-C or a closed terminal). A `partial` value of `true
 fell more than one nominal frame short of the requested duration.
 A clean exit with a short video is recorded as `short_capture`. Both early
 camera EOF and a timestamp gap near the cutoff can produce this result.
-`stopped_early` still records whether you pressed Ctrl-C or closed the
-terminal. If no frames arrive,
+`stopped_early` is `true` when you pressed Ctrl-C or closed the terminal
+before the recorder started to check the video, and the take is partial. A later
+stop, or a take that reached its full length, leaves it `false`. If no frames arrive,
 capture fails and any partial output stays in the take's directory. Use the MP4 directly with `analyze` or package it for review
 with [`practice-intake`](docs/research-plan.md#package-a-contributed-recording).
 
@@ -156,9 +160,8 @@ The terminal shows the recovered frame count. Check the end of the video.
 The receipt records `camera_error` and the reader's `camera_exit_code` even
 when the file spans the requested duration. If you press Ctrl-C or close the
 terminal just as the camera fails, while the video is still being written,
-`stopped_early` is also `true` and the camera is not reopened. After that, wait
-for the saved path. A Ctrl-C while the recorder checks the video abandons the
-save. With only this option, the camera is never reopened. Empty or unreadable
+the camera is not reopened, and `stopped_early` is also `true` if the take is
+partial. With only this option, the camera is never reopened. Empty or unreadable
 files and encoder failures still fail.
 
 With `--reconnect-after 2`, when a saved take
@@ -166,7 +169,8 @@ falls more than one 30 fps frame short, the helper waits two seconds and
 tries the same camera index once for the remaining recording time. It prints
 the first saved path before waiting. A successful reopen saves
 `continuation/raw.mp4` with its own source clock and receipt. Ctrl-C during
-capture ends the session, and Ctrl-C during the wait cancels the reopen.
+capture or while a take is being saved ends the session, and Ctrl-C during the
+wait cancels the reopen.
 Closing the terminal ends the session without reopening the camera.
 The helper allows eight seconds for the camera to start sending data. Once
 data arrives, it allows the requested duration plus two seconds before
