@@ -118,6 +118,7 @@ def test_a_run_of_three_throws_after_long_shaking_counts():
         ([(3, 0.35)] * 4 + [(12, 0.2)] * 9, 16, 8),  # quick throws are longer than shakes
         ([(3, 0.5)] * 4 + [(12, 0.35)] * 9, 16, 8),  # longer throws outweigh slower shakes
         ([(3, 0.5)] * 3 + [(12, 0.2)] * 9, 16, 8),  # three long flights give no measure
+        ([(12, 0.5)] * 3 + [(3, 0.2)] * 9, 16, 8),  # even when their gravity is high
         ([(12, 0.2)] * 4, 16, 8),  # nor do short flights, however high their gravity
         ([(12, 0.2)] * 4, 5, 5),  # and a caller's lower limit stays
     ],
