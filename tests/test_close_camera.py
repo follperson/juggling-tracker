@@ -93,6 +93,17 @@ def test_shaking_before_a_run_does_not_remove_it(metres, balls):
     assert sum(c.t > 11 for c in catches) == 20
 
 
+def test_a_run_of_three_throws_after_long_shaking_counts():
+    """Three throws are too few to measure from, and a limit that fits all the
+    flights fits the shakes."""
+    r = simulate_cascade(
+        n_throws=3, params=CascadeParams(period_s=0.27, dwell_s=0.2, hand_y=0.85, g=9.81 / 1.6),
+        noise=0.0015, dropout=0.05, seed=1,
+    )
+    catches = landing_catches(analyze_detections(_shaken(10, 0.05) + _later(r.detections, 11)))
+    assert sum(c.t > 11 for c in catches) == 3
+
+
 @pytest.mark.parametrize(
     "flights, upper, expected",
     [
@@ -106,8 +117,9 @@ def test_shaking_before_a_run_does_not_remove_it(metres, balls):
         ([(3, 0.5)] * 4 + [(12, 0.2)] * 9, 16, 8),  # shakes are too short to count
         ([(3, 0.35)] * 4 + [(12, 0.2)] * 9, 16, 8),  # quick throws are longer than shakes
         ([(3, 0.5)] * 4 + [(12, 0.35)] * 9, 16, 8),  # longer throws outweigh slower shakes
-        ([(3, 0.5)] * 3 + [(12, 0.2)] * 9, 16, 15.6),  # three throws do not outweigh them
-        ([(3, 0.2)] * 4, 16, 8),  # short flights count where nothing else does
+        ([(3, 0.5)] * 3 + [(12, 0.2)] * 9, 16, 8),  # three long flights give no measure
+        ([(12, 0.2)] * 4, 16, 8),  # nor do short flights, however high their gravity
+        ([(12, 0.2)] * 4, 5, 5),  # and a caller's lower limit stays
     ],
 )
 def test_the_limit_fits_the_flights(flights, upper, expected):

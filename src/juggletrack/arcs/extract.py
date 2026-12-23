@@ -23,15 +23,16 @@ _EM_TIME_MARGIN = 0.15  # arcs may claim points this far beyond their current sp
 # Real flights share one gravity: an arc whose ay is further than this share
 # from the cohort's is not a flight (see _gravity_prune).
 _GRAVITY_BAND = 0.3
-# Four flights never lower the upper gravity limit below this. Gravity in frame
+# Four flights never lower the upper gravity limit below this, and they lower it
+# to this when fewer than four are long enough to measure. Gravity in frame
 # heights per second squared is 9.81 over the height in metres that the frame
 # shows at the juggler, so this one is a view 1.23 m high.
 _USUAL_G_MAX = 8.0
 # A ball that is held and shaken also tops out like a flight, but a shake is
 # short. In a view of up to 2.5 m, one that is seen for 0.4 s has more gravity
 # than a throw only if the ball moves about 11 cm or more each way, and one that
-# is seen for 0.3 s only from about 6 cm. So flights this long count first (see
-# fit_gravity_range).
+# is seen for 0.3 s only from about 6 cm. So only flights this long are measured,
+# the longer length first (see fit_gravity_range).
 _THROW_S = (0.4, 0.3)
 
 # A bin's detections only chain into one "occupancy run" while consecutive
@@ -302,21 +303,21 @@ def fit_gravity_range(
     """Lower the upper gravity limit to fit the flights given by ``ays`` and ``seconds``.
 
     The default limit is high enough for a close camera. In a wider view it also
-    admits a curve that joins two balls, and a ball that is shaken fast. Shakes
-    can outnumber the throws, so the long flights decide: those of the first
-    length in `_THROW_S` if there are four, else those of the second if there
-    are four, else all flights. Four flights are enough evidence of the view, as
-    in `_gravity_prune`. The limit never rises.
+    admits a curve that joins two balls, and a ball that is shaken fast. Four
+    flights are enough evidence to lower it, as in `_gravity_prune`. Shakes can
+    outnumber the throws, so only the long flights are measured: those of the
+    first length in `_THROW_S` if there are four, else those of the second if
+    there are four. Else the limit is `_USUAL_G_MAX`. It never rises.
     """
+    if len(ays) < 4:
+        return g_range
+    upper = _USUAL_G_MAX
     for shortest in _THROW_S:
         thrown = [ay for ay, s in zip(ays, seconds) if s >= shortest]
         if len(thrown) >= 4:
-            ays = thrown
+            upper = max(upper, (1 + _GRAVITY_BAND) * 2 * float(np.median(thrown)))
             break
-    if len(ays) < 4:
-        return g_range
-    measured = (1 + _GRAVITY_BAND) * 2 * float(np.median(ays))
-    return g_range[0], min(g_range[1], max(_USUAL_G_MAX, measured))
+    return g_range[0], min(g_range[1], upper)
 
 
 def _link_fragments(
