@@ -1294,21 +1294,22 @@ def _prune(
 
 
 def _shared_gravity(ays: list[float], band: float = _GRAVITY_BAND) -> float:
-    """The gravity (as ``ay``) of the throws, among fits that may be mostly false.
+    """The gravity (as ``ay``) that the fits of a whole recording share.
 
-    The median is one of the throws only while they are the majority. False
+    The median is a throw's only while the throws are the majority. False
     detections and hand lifts can outnumber them in a long recording, and two
     camera distances can split them. If fewer than half of the fits lie within
-    ``band`` of the median, the value that most fits agree on replaces it.
+    ``band`` of the median, a value that more fits agree on replaces it.
     """
     v = np.sort(ays)
     median = float(np.median(v))
-    if 2 * np.count_nonzero(np.abs(v - median) <= band * median) >= len(v):
-        return median
+    near = np.count_nonzero(np.abs(v - median) <= band * median)
     first = np.searchsorted(v, (1.0 - band) * v, side="left")
     last = np.searchsorted(v, (1.0 + band) * v, side="right")
-    densest = np.argmax(last - first)
-    return float(np.median(v[first[densest]:last[densest]]))
+    largest = np.argmax(last - first)
+    if 2 * near >= len(v) or near >= last[largest] - first[largest]:
+        return median
+    return float(np.median(v[first[largest]:last[largest]]))
 
 
 def _gravity_prune(

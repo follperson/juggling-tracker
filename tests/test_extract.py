@@ -974,6 +974,8 @@ def test_gravity_prune_kills_chimera_curvature():
     ([1.0, 1.02, 1.04, 3.0, 3.1, 3.2], [0, 1, 2]),
     # Five of nine fits agree with the median, so the six around 1.25 don't replace it.
     ([0.2, 0.75, 0.8, 1.0, 1.0, 1.25, 1.35, 1.4, 1.5], [1, 2, 3, 4, 5]),
+    # As many slow fits agree with each other as throws, which is no reason to leave the median.
+    ([0.060, 0.065, 0.070, 1.0, 1.02, 1.04, 3.0], [3, 4, 5]),
 ])
 def test_gravity_prune_needs_a_majority_to_trust_the_median(gravities, kept):
     arcs = [Arc(id=i, t_start=float(i), t_end=i + 1.0, ay=ay, by=-1.1, cy=0.65,
