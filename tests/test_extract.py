@@ -965,6 +965,43 @@ def test_gravity_prune_kills_chimera_curvature():
     assert _gravity_prune(few) == few
 
 
+@pytest.mark.parametrize("gravities, kept", [
+    # Issue #52: three throws, then hand lifts that agree on nothing.
+    ([0.060, 0.064, 0.068, 0.156, 0.420, 0.690], [0, 1, 2]),
+    # False fits outnumber the throws and pull the median down to 1.0.
+    ([1.70, 1.74, 1.78, 1.82, 0.1, 0.2, 0.3, 0.5, 0.8, 1.2], [0, 1, 2, 3]),
+    # The camera distance changed halfway, so the median is in neither group.
+    ([1.0, 1.02, 1.04, 3.0, 3.1, 3.2], [0, 1, 2]),
+    # Five of nine fits agree with the median, so the six around 1.25 don't replace it.
+    ([0.2, 0.75, 0.8, 1.0, 1.0, 1.25, 1.35, 1.4, 1.5], [1, 2, 3, 4, 5]),
+])
+def test_gravity_prune_needs_a_majority_to_trust_the_median(gravities, kept):
+    arcs = [Arc(id=i, t_start=float(i), t_end=i + 1.0, ay=ay, by=-1.1, cy=0.65,
+                bx=0.1, cx=0.4, n_points=20, rmse=0.005) for i, ay in enumerate(gravities)]
+    assert [a.id for a in _gravity_prune(arcs)] == kept
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_false_tracks_that_outnumber_the_throws_do_not_erase_them(seed):
+    """A detector set to a low confidence also follows faces, shadows and lamps.
+    Over a whole recording their fits can outnumber the throws."""
+    sim = simulate_cascade(n_throws=30, fps=30.0, noise=0.002, seed=seed)
+    rng = np.random.default_rng(seed)
+    n_frames = max(d.frame_idx for d in sim.detections) + 1
+    false = []
+    for _ in range(90):
+        start, length = int(rng.integers(0, n_frames - 20)), int(rng.integers(10, 20))
+        gravity, x, y = rng.uniform(0.15, 1.5), rng.uniform(0.05, 0.95), rng.uniform(0.1, 0.9)
+        for k in range(length):
+            dt = (k - length / 2) / 30
+            false.append(Detection(frame_idx=start + k, t=(start + k) / 30,
+                                   x=x + 0.05 * dt, y=y + gravity / 2 * dt**2))
+    clean = analyze_detections(sim.detections)
+    noisy = analyze_detections(sorted([*sim.detections, *false], key=lambda d: d.frame_idx))
+    assert sum(r.catches for r in clean.runs) == 30
+    assert sum(r.catches for r in noisy.runs) >= 27
+
+
 def test_catch_accuracy_seed_sweep():
     """Spec §1 target: catch count within ±1 on >=90% of runs.
 
