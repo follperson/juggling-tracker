@@ -244,7 +244,7 @@ def analyze(
     recover_stable_apexes: bool = typer.Option(True,
         help="Recover additional witnessed flights in a stable cohort"),
     recover_noisy_flights: bool = typer.Option(False, "--recover-noisy-flights",
-        help="Experimental second pass for missed catches in a steady run with jittery detections."),
+        help="Experimental recovery for noisy flights or separate throws mistaken for one flight."),
     detections: Path | None = typer.Option(
         None, exists=True, dir_okay=False,
         help="Replay saved detections.jsonl instead of running the detector",
