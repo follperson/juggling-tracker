@@ -379,6 +379,49 @@ phone clips gain one true catch and lose one false drop, offline and live.
 - Without boxes an upright recording gains almost nothing. Three balls thrown 0.34 m in 0.5 s
   still need a picture 1.4 m wide.
 
+## Gravity when false fits outnumber the throws
+
+Measured on 2026-12-23. All throws in a recording share one gravity, so `_gravity_prune` drops
+each fit more than 30% away from it. That gravity used to be the median of all fits, which is a
+throw only while throws are the majority. With boxes kept from a confidence of .05, one phone
+clip has 144 fits at the first check. Their median is 2.3, the throws have about 3.5, and only
+35 fits lie within 30% of the median. The check dropped most of the throws, and 14 of 59
+catches were found.
+
+If fewer than half of the fits lie within 30% of the median, a whole recording now uses the
+gravity that most fits agree on instead (`_shared_gravity`). That clip now gives 48. Hand lifts
+([#52](https://github.com/follperson/juggling-tracker/issues/52)) have the same cause.
+
+| Recordings, offline | True catches | Found | False catches |
+|---|---:|---:|---:|
+| Five phone clips, boxes from .05 | 377 | 313 to 347 | 15 to 18 |
+| The same clips, 11 detectors, .05 and .25 | 8,294 | 3,758 to 4,185 | 94 to 133 |
+| 36 labelled clips, three detectors, .05 | 6,639 | 3,917 to 4,168 | 118 to 115 |
+| 1,854 simulated recordings | 32,700 | 21,675 to 22,304 | 425 to 430 |
+| 4,400 simulated scenes, most with shaking | 73,567 | 63,570 to 64,016 | 39,089 to 38,965 |
+
+**Why the median still decides first.** Always taking the largest group finds two fewer catches
+on 14 labelled clips that were not used for tuning, and this rule one fewer. The rule changes
+nothing where the median has a majority.
+
+**Why live mode keeps the median.** With the new rule, live mode finds 351 instead of 354 of
+the 377 catches at .05, and 342 at .25 either way. In 309 simulated recordings it finds 4,089
+instead of 4,044 of 5,532. Without a gain on real clips, live mode stays as it was.
+
+**Reference events.** `oracle_events` fits each ball of a labelled clip on its own with the same
+rule. On three of the 36 clips it now finds 15 more true flights and no false one, so scores
+against it are not comparable with older ones there.
+
+### Limits
+
+- False fits that agree with each other and outnumber the throws still win, such as a ball
+  shaken steadily in one hand. In 9 of the 4,400 scenes this loses a run that the median finds,
+  and 39 gain one.
+- A cascade that was missed can now be counted with its mistakes. In 18 simulated takes with
+  hand lifts and one missed ball, found catches rise from 106 to 194 of 258, and the missed ball
+  counts as a catch in 14 takes instead of 7.
+- The five phone clips were used to choose the rule, so expect less on a new recording.
+
 ## Historical parameter rationale
 
 Per-frame duplicate-box clustering radius (see detect/cluster.py's

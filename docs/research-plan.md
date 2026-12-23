@@ -307,10 +307,16 @@ hidden losses kept their previous results, including missed drops.
 
 A duration vote alone added false catches during simulated shaking.
 Trusting a later visit to the hand also gave credit for a missed ball.
-Even consecutive observations can hide a switch at contact. The default
-gravity rule and live mode are unchanged. Before considering a default
-change, test independent practice recordings with raised carries, short
-vertical throws, slips and other props near the hands.
+Even consecutive observations can hide a switch at contact. Live mode is
+unchanged.
+
+The table was measured while the default rule still trusted the median
+gravity. Offline counting now replaces a median without a majority
+([details](parameter-tuning.md#gravity-when-false-fits-outnumber-the-throws)).
+In 12 of these simulations it matches 260 of 360 throws without the option
+instead of 185, with no extra reports instead of 22. Independent practice
+recordings with raised carries, short vertical throws, slips and other
+props near the hands are still untested.
 
 ## Count a fall once when practice resumes
 
