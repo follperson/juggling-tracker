@@ -224,6 +224,84 @@ that meet near their tops change no total in this table.
 - The contact-time estimator accepts fewer transitions on the long cascade. See
   [the timing change](cascade-apex-recovery.md#after-flight-seeding).
 
+## The upper gravity limit and close cameras
+
+Measured on 2026-12-22. Gravity in frame heights per second squared is 9.81 divided by the
+height in metres that the picture shows at the juggler, so the upper limit of `g_range` sets
+how close the camera may be. The old limit of 8 dropped every flight in a view less than
+1.23 m high. The limit is now 16, a view 0.61 m high. On the saved close-ups, 14 misses two
+live catches that 16 finds, and 20 finds no more. Four flights lower it to 1.3 times their
+median gravity, but not below 8 (`fit_gravity_range`). Only flights of at least 0.4 s are
+measured if there are four, else those of at least 0.3 s (`_THROW_S`). With four flights but
+fewer than four that long, the limit is 8. A limit that the caller sets is never raised.
+
+Simulated three-ball cascades in a 16:9 picture, 30 throws, 30 fps, flights of 0.5 s, the same
+offline and live:
+
+| Visible height | Gravity | Counted, limit 8 | Counted, limit 16 |
+|---:|---:|---:|---:|
+| 1.25 m | 7.8 | 30 | 30 |
+| 1.2 m | 8.2 | 0 | 30 |
+| 0.7 m | 14.0 | 0 | 30 |
+| 0.6 m | 16.4 | 0 | 0 |
+
+**Why only long flights are measured.** A held ball that is shaken also tops out like a
+flight. A limit that fits the shakes keeps them, and `_gravity_prune` then drops the throws.
+But a shake is short. In a view of up to 2.5 m, one seen for 0.4 s has more gravity than a
+throw only if the ball moves about 11 cm or more each way, and one seen for 0.3 s from about
+6 cm. Of 4,400 simulated scenes, most with shaking, 7 lose a run offline that the old limit
+finds. With 0.4 s alone none does, but 4,874 fewer catches are found (58,696 against 63,570).
+With 0.3 s alone 50 lose a run, and with all flights 160.
+
+**Other checks.** No score changes on the 36 labelled clips. In 2,160 simulated cascades no
+three-ball count changed. Of the 1,296 with five or seven balls, 106 rose, by up to 17, and
+10 fell, by up to four. Color recovery tries both limits, and in 576 cascades finds the same
+526 runs and 7,053 catches as before. Of 87 saved detection files, 78 are identical. A
+three-ball tutorial goes from no catches to 8 offline and 9 live. Four webcam files gain seven
+live catches, one of them false, and one false drop.
+
+1,854 simulated recordings with three, five and seven balls, 12 to 60 fps, noise, false
+detections, drops and a moving camera have 32,700 true catches. A recording is better when it
+has fewer missed and false catches together:
+
+| Mode | Better | Equal | Worse | True catches found | False catches |
+|---|---:|---:|---:|---:|---:|
+| Offline | 160 | 1,679 | 15 | 17,264 to 19,027 | 348 to 393 |
+| Live | 221 | 1,610 | 23 | 18,571 to 20,749 | 804 to 796 |
+
+### Limits
+
+- The picture must also be wide enough. `max_abs_bx` drops a flight that crosses more than
+  0.6 picture widths in a second. In portrait, a cascade with throws of 0.34 m in 0.5 s counts
+  0 of 60 catches at 1.8 m of height, 27 at 2.0 m and 59 at 2.5 m.
+- Quick throws need more room. With flights of exactly 0.4 s, 20 of 30 count at 0.8 m and
+  none at 0.7 m.
+- A held ball that is shaken fast counts more often. False catches in 16 simulated clips each:
+
+  | Shakes per second | Offline, before | Offline, now | Live, before | Live, now |
+  |---:|---:|---:|---:|---:|
+  | 2 | 94 | 92 | 138 | 143 |
+  | 2.5 | 60 | 65 | 109 | 130 |
+  | 3 | 67 | 67 | 105 | 106 |
+  | 4 | 52 | 63 | 76 | 102 |
+
+- Waving or shaking a ball costs false catches. In 440 simulated scenes made to provoke
+  them, they rose from 1,790 to 2,185 offline and 3,017 to 3,995 live in views of 1.3 m and
+  more, and from 660 to 1,995 and 988 to 2,638 in closer ones. There the old limit found 132
+  of 3,417 true catches offline, the new one 3,286.
+- A close view with four or more flights needs four seen for 0.3 s, or the limit is 8. Of 200
+  views of 0.8 to 1.2 m with no shaking and the lowest 5 to 14 cm of each throw hidden, 13
+  count nothing offline. At 30 fps, 0.3 s is exactly nine frames, so rounding of the clock can
+  decide. When the same views start at another frame, 8 to 14 count nothing.
+- Wide waving, 16 cm and more each way, is often seen for 0.3 s and can then remove a run.
+  Six of the 7 scenes above have it.
+- Where a detector marks moving empty hands in a view of 1.23 to 1.6 m, false catches rose from
+  55 to 113 offline and from 111 to 146 live, in 79 simulated recordings.
+- When the camera distance changes, the limit may fit neither part. One of 170 such recordings
+  lost its whole offline count. Of the other 1,684, one offline and two live counts fell to zero.
+- Live counting measures only the last 8 seconds. After 9 to 12 seconds of fast shaking in a
+  close view, runs of three throws count 5 of 24 catches live and 23 of 24 offline.
+
 ## Historical parameter rationale
 
 Per-frame duplicate-box clustering radius (see detect/cluster.py's

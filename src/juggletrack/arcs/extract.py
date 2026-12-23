@@ -23,6 +23,17 @@ _EM_TIME_MARGIN = 0.15  # arcs may claim points this far beyond their current sp
 # Real flights share one gravity: an arc whose ay is further than this share
 # from the cohort's is not a flight (see _gravity_prune).
 _GRAVITY_BAND = 0.3
+# Four flights never lower the upper gravity limit below this, and they lower it
+# to this when fewer than four are long enough to measure. Gravity in frame
+# heights per second squared is 9.81 over the height in metres that the frame
+# shows at the juggler, so this one is a view 1.23 m high.
+_USUAL_G_MAX = 8.0
+# A ball that is held and shaken also tops out like a flight, but a shake is
+# short. In a view of up to 2.5 m, one that is seen for 0.4 s has more gravity
+# than a throw only if the ball moves about 11 cm or more each way, and one that
+# is seen for 0.3 s only from about 6 cm. So only flights this long are measured,
+# the longer length first (see fit_gravity_range).
+_THROW_S = (0.4, 0.3)
 
 # A bin's detections only chain into one "occupancy run" while consecutive
 # timestamps are within this many seconds of each other (see
@@ -122,7 +133,9 @@ def extract_arcs(
     # cannot invalidate a junk-consistent cohort, and the old absolute floor
     # was the only arc-level defense. Pinned by
     # test_slow_drift_junk_cohort_known_gap.
-    g_range: tuple[float, float] = (0.1, 8.0),
+    # The upper limit admits a close camera, one that shows 0.61 m at the
+    # juggler. Four grown flights lower it (see fit_gravity_range).
+    g_range: tuple[float, float] = (0.1, 16.0),
     # 0.12 -> 0.18: 0.12s tolerated zero consecutive missed-detection frames
     # at 24fps stride-2 (and only ~2 at 30fps stride-1) -- fine for in-domain
     # footage, but turn-4's outdoor/domain-shifted holdout showed 3-4
@@ -176,6 +189,7 @@ def extract_arcs(
     # is, so the fall test reads the median over every grown flight.
     gravities = [g for cut in cuts for g in cut.gravities]
     gravity = float(np.median(gravities)) if gravities else 0.0
+    g_range = fit_gravity_range(g_range, gravities, [s for cut in cuts for s in cut.seconds])
     if len(gravities) >= 4:  # the quorum `_gravity_prune` needs for its median
         cuts = [
             _seed_pieces(arr, frag, resid_tol, gravity)
@@ -281,6 +295,29 @@ def extract_arcs(
 
     arcs.sort(key=lambda a: a.t_start)
     return [a.model_copy(update={"id": i}) for i, a in enumerate(arcs)]
+
+
+def fit_gravity_range(
+    g_range: tuple[float, float], ays: list[float], seconds: list[float],
+) -> tuple[float, float]:
+    """Lower the upper gravity limit to fit the flights given by ``ays`` and ``seconds``.
+
+    The default limit is high enough for a close camera. In a wider view it also
+    admits a curve that joins two balls, and a ball that is shaken fast. Four
+    flights are enough evidence to lower it, as in `_gravity_prune`. Shakes can
+    outnumber the throws, so only the long flights are measured: those of the
+    first length in `_THROW_S` if there are four, else those of the second if
+    there are four. Else the limit is `_USUAL_G_MAX`. It never rises.
+    """
+    if len(ays) < 4:
+        return g_range
+    upper = _USUAL_G_MAX
+    for shortest in _THROW_S:
+        thrown = [ay for ay, s in zip(ays, seconds) if s >= shortest]
+        if len(thrown) >= 4:
+            upper = max(upper, (1 + _GRAVITY_BAND) * 2 * float(np.median(thrown)))
+            break
+    return g_range[0], min(g_range[1], upper)
 
 
 def _link_fragments(
@@ -444,6 +481,7 @@ class _Cut(NamedTuple):
     in_hand: list[list[int]]  # separate stretches between flights with no detected apex
     after: list[int]  # points after the last flight, down to `_sink_end`
     gravities: list[float]  # ay of every flight grown here, seeds or not
+    seconds: list[float]  # how long each of those flights lasts
     enclosed: tuple[_EnclosedFlight, ...] = ()
 
 
@@ -489,6 +527,7 @@ def _seed_pieces(
     swing = 2 * resid_tol
     flights: list[tuple[int, int]] = []
     gravities: list[float] = []
+    seconds: list[float] = []
     failed: list[int] = []  # tops that did not grow into a flight
     free = 0  # first position no flight has claimed yet
     for apex in _apexes(ys, swing):
@@ -503,6 +542,7 @@ def _seed_pieces(
             lo, hi, ay = grown
             flights.append((lo, hi))
             gravities.append(ay)
+            seconds.append(rows[hi][0] - rows[lo][0])
             free = hi + 1
         else:
             failed.append(apex)
@@ -528,7 +568,7 @@ def _seed_pieces(
     else:
         return _Cut(
             [], [piece for piece in scanned if len(piece) >= 4], [], [],
-            gravities, tuple(enclosed),
+            gravities, seconds, tuple(enclosed),
         )
 
     head, last = flights[0][0], flights[-1][1]
@@ -550,6 +590,7 @@ def _seed_pieces(
         in_hand=in_hand,
         after=idxs[last + 1 : tail],
         gravities=gravities,
+        seconds=seconds,
     )
 
 
