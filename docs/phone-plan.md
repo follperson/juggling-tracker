@@ -96,7 +96,9 @@ tags. HDR recordings change most.
 The table follows from the converter in each package. Decoding was tested on a Mac
 with 4.10, 4.14, 5.0 and 5.1, and on Linux with 5.0. Windows and Intel Macs were not
 checked. [Pull request 182](https://github.com/follperson/juggling-tracker/pull/182)
-holds the fix. A phone's decoder may give yet other colors. That is not checked.
+keeps the BT.601 colors on Apple chip Macs.
+[Issue 183](https://github.com/follperson/juggling-tracker/issues/183) covers Linux.
+A phone's decoder may give yet other colors. That is not checked.
 
 ## Rules that keep the phone possible
 
