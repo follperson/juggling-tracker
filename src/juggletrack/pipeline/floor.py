@@ -1,0 +1,298 @@
+"""Experimental source check for a counted flight that continues to the floor."""
+
+from __future__ import annotations
+
+from bisect import bisect_left
+from collections import defaultdict, deque
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from juggletrack.analyze import AnalyzeConfig
+from juggletrack.detect.cluster import cluster_detections
+from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, FLOOR_MARGIN
+from juggletrack.events.catches import landing_catches
+from juggletrack.types import Arc, ColorRecoveredRun, Detection, SessionResult
+from juggletrack.video.reader import VideoReader
+
+
+# Wait through brief bounces and require a stationary finish. A faster
+# pickup gives no verdict. All time gates use the decoded source clock.
+_FLOOR_WINDOW = 0.5
+_SETTLING_TIME = 0.35
+
+
+def _distance(image: np.ndarray, color: np.ndarray) -> np.ndarray:
+    return np.abs(image - color).max(axis=2)
+
+
+def _new_core(delta: np.ndarray, previous: np.ndarray) -> np.ndarray:
+    # Maximum difference across BGR channels in 8-bit source pixels.
+    return ((delta < 48) & (delta * 1.5 < previous)).astype(np.uint8)
+
+
+def _locate(
+    frame: np.ndarray, background: np.ndarray, predicted: np.ndarray, color: np.ndarray, radius: int
+) -> tuple[np.ndarray, float] | None:
+    """Find one newly visible, prop-sized color core near the predicted center."""
+    x, y = np.rint(predicted).astype(int)
+    if not 0 <= x < frame.shape[1] or not 0 <= y < frame.shape[0]:
+        return None
+    pad = 4 * radius
+    left, top = max(x - pad, 0), max(y - pad, 0)
+
+    def difference(image: np.ndarray) -> np.ndarray:
+        roi = image[top : y + pad + 1, left : x + pad + 1]
+        return _distance(roi, color)
+
+    delta = difference(frame)
+    # Keep the original color fixed. A similar patch on clothing or on the
+    # ground that was already there is not evidence for this flight.
+    mask = _new_core(delta, difference(background))
+    width = 2 * max(1, round(radius / 5)) + 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (width, width))
+    closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    distance = cv2.distanceTransform(closed, cv2.DIST_L2, 5)
+    n, labels = cv2.connectedComponents((distance >= 0.6 * radius).astype(np.uint8))
+    match = None
+    for i in range(1, n):
+        region = labels == i
+        depth = float(distance[region].max())
+        rows, cols = np.nonzero(region & (distance >= 0.75 * depth))
+        center = np.array([left + cols.mean(), top + rows.mean()])
+        if np.linalg.norm(center - predicted) <= 2 * radius:
+            if match is not None or depth > 2 * radius:
+                return None
+            match = (center, depth)
+    return match
+
+
+@dataclass
+class _Descent:
+    arc: Arc
+    crossing: float
+    hand: tuple[slice, slice]
+    before: np.ndarray
+    position: np.ndarray
+    velocity: np.ndarray
+    color: np.ndarray
+    radius: int
+    t: float
+    steps: int = 0
+    settled: bool = False
+    impact: float | None = None
+    background: np.ndarray | None = None
+
+    def _at_rest(self, frame: np.ndarray, pos: np.ndarray, floor: float) -> bool:
+        # Another ball can emerge below a hand just as the thrown ball
+        # stops. Check for a matching prop still at the receiving hand.
+        new = _new_core(_distance(frame[self.hand], self.color), self.before)
+        if cv2.distanceTransform(new, cv2.DIST_L2, 5).max() >= self.radius * 0.6:
+            return False
+        if not self.settled:
+            self.position = pos
+            self.settled = True
+        return (
+            abs(pos[1] - floor) <= self.radius
+            and np.linalg.norm(pos - self.position) <= self.radius
+        )
+
+    def follow(self, t: float, frame: np.ndarray, previous: np.ndarray, floor: float) -> bool:
+        dt = t - self.t
+        if not 0 < dt <= CATCH_EXTRAPOLATION_MARGIN:
+            return False
+        gravity = self.arc.ay * frame.shape[0]
+        if self.background is None:
+            predicted = self.position + self.velocity * dt + [0, gravity * dt * dt]
+            predicted[1] = min(predicted[1], floor)
+            match = _locate(frame, previous, predicted, self.color, self.radius)
+        else:
+            # Once on the floor, compare every frame with the same clear
+            # patch from before impact. Allow settling within one diameter.
+            match = _locate(frame, self.background, self.position, self.color, self.radius)
+        if match is None:
+            return False
+        pos, depth = match
+        if self.impact is not None:
+            self.t = t
+            if abs(pos[1] - floor) > 2 * self.radius:
+                return False
+            return t - self.impact < _SETTLING_TIME or self._at_rest(frame, pos, floor)
+
+        if self.t < self.crossing:
+            # The detector may cover only the center of a dark or blurred prop.
+            self.radius = max(self.radius, round(depth))
+        velocity = (pos - self.position) / dt
+        if velocity[1] < 0.5 * self.velocity[1]:
+            return False
+        if t >= self.crossing:
+            if abs(pos[0] - self.arc.x_at(t) * frame.shape[1]) > 2 * self.radius:
+                return False
+            self.steps += 1
+        if abs(pos[1] - floor) <= 2 * self.radius:
+            if self.steps < 4 or t <= self.arc.t_end:
+                return False
+            self.impact = t
+            self.background = previous
+            pos = np.array([pos[0], floor])
+        self.velocity = velocity + [0, gravity * dt]
+        self.position = pos
+        self.t = t
+        return True
+
+
+def _starts(
+    result: SessionResult,
+    dets: list[Detection],
+    ground_y: float,
+) -> dict[int, list[tuple[Arc, float, Detection]]]:
+    """Seed only distinct descending observations leading into a counted landing."""
+    arcs = {a.id: a for a in result.arcs}
+    primary = {
+        i for run in result.runs if not isinstance(run, ColorRecoveredRun) for i in run.arc_ids
+    }
+    starts = defaultdict(list)
+    dets = sorted(dets, key=lambda d: d.t)
+    times = [d.t for d in dets]
+    for catch in landing_catches(result):
+        arc = arcs[catch.arc_id]
+        if (
+            arc.id not in primary
+            or arc.returned_to_hand_t is not None
+            or not arc.t_start < arc.apex_t() < catch.t
+            or ground_y - result.hand_line_y < 2 * FLOOR_MARGIN
+        ):
+            continue
+        start = bisect_left(times, catch.t - CATCH_EXTRAPOLATION_MARGIN)
+        end = bisect_left(times, catch.t)
+        anchors = [
+            d
+            for d in dets[start:end]
+            if arc.apex_t() < d.t <= arc.t_end
+            and d.confidence > 0
+            and np.hypot(d.x - arc.x_at(d.t), d.y - arc.y_at(d.t)) <= 0.01
+        ]
+        if len(anchors) >= 3 and len({d.frame_idx for d in anchors}) == len(anchors):
+            starts[anchors[0].frame_idx].append((arc, catch.t, anchors[0]))
+    return starts
+
+
+def _trace(
+    video: str | Path,
+    result: SessionResult,
+    dets: list[Detection],
+    floor_y: float,
+) -> dict[int, float]:
+    starts = _starts(result, dets, floor_y)
+    if not starts:
+        return {}
+    by_frame = defaultdict(list)
+    for d in dets:
+        by_frame[d.frame_idx].append(d)
+    found = {}
+    # Two simultaneous fits can share one set of detections. Do not use
+    # one resting spot to remove both credits.
+    ambiguous = set()
+    recent_landings = deque()
+    active: list[_Descent] = []
+    with VideoReader(video) as reader:
+        w, h = reader.info.width, reader.info.height
+        # The prop can occupy overlapping pixels in consecutive frames.
+        # Compare to two frames back when available, without retaining a video.
+        recent = deque(maxlen=2)
+        for k, t, frame in reader.frames():
+            if any(abs(d.t - t) > 1e-6 for d in by_frame.get(k, ())):
+                return {}
+            tracks = []
+            for path in active:
+                if not path.follow(t, frame, recent[0], h * floor_y):
+                    continue
+                if (
+                    path.impact is None
+                    and sum(
+                        np.linalg.norm(path.position - [d.x * w, d.y * h]) <= 2 * path.radius
+                        for d in by_frame.get(k, ())
+                    )
+                    > 1
+                ):
+                    continue
+                if path.impact is not None and t - path.impact >= _FLOOR_WINDOW:
+                    while recent_landings and recent_landings[0][0] < path.impact:
+                        recent_landings.popleft()
+                    for _, other_id, center, radius in recent_landings:
+                        if np.linalg.norm(path.position - center) <= path.radius + radius:
+                            ambiguous.update((path.arc.id, other_id))
+                    recent_landings.append((t, path.arc.id, path.position, path.radius))
+                    found[path.arc.id] = t
+                else:
+                    tracks.append(path)
+            active = tracks
+            for arc, crossing, first in starts.get(k, ()):
+                radius = round(min(first.w * w, first.h * h) / 2)
+                x, y = round(first.x * w), round(first.y * h)
+                if not 3 <= radius <= min(h, w) / 10:
+                    continue
+                m = radius // 2
+                if not m <= x < w - m or not m <= y < h - m:
+                    continue
+                patch = frame[y - m : y + m + 1, x - m : x + m + 1]
+                color = np.median(patch, axis=(0, 1)).astype(np.int16)
+                velocity = np.array([arc.bx * w, arc.vy_at(t) * h])
+                cx, cy = round(arc.x_at(crossing) * w), round(arc.y_at(crossing) * h)
+                side = 6 * radius
+                if not 0 <= cx < w or not 0 <= cy < h:
+                    continue
+                hand = (slice(max(0, cy - side), cy + side), slice(max(0, cx - side), cx + side))
+                before = _distance(frame[hand], color)
+                active.append(
+                    _Descent(
+                        arc, crossing, hand, before, np.array([x, y]), velocity, color, radius, t
+                    )
+                )
+            recent.append(frame)
+    return {key: t for key, t in found.items() if key not in ambiguous}
+
+
+def check_floor(
+    video: str | Path,
+    detections: list[Detection],
+    result: SessionResult,
+    floor_y: float,
+    cfg: AnalyzeConfig,
+) -> SessionResult:
+    """Remove only a witnessed loss, preserving every other fit and reported time."""
+    from juggletrack.events.drops import detect_drops
+
+    dets = cluster_detections(detections, merge_dist=cfg.cluster_merge_dist)
+    found = _trace(video, result, dets, floor_y)
+    if not found:
+        return result
+    arcs = [
+        a.model_copy(update={"floor_rest_t": found[a.id]}) if a.id in found else a
+        for a in result.arcs
+    ]
+    runs = []
+    for run in result.runs:
+        count = len(found.keys() & set(run.arc_ids))
+        if count:
+            run = run.model_copy(update={"catches": run.catches - count, "event_rules": 4})
+        runs.append(run)
+    drops, updated = detect_drops(arcs, runs, result.hand_line_y)
+    if {d.arc_id for d in drops if d.arc_id in found} != found.keys():
+        return result
+    if [d for d in drops if d.arc_id not in found] != result.drops:
+        return result
+    catches = (
+        None if result.catches is None else [e for e in result.catches if e.arc_id not in found]
+    )
+    return result.model_copy(
+        update={
+            "arcs": arcs,
+            "runs": updated,
+            "drops": drops,
+            "catches": catches,
+            "meta": {**result.meta, "floor_y": floor_y, "floor_misses": len(found)},
+        }
+    )

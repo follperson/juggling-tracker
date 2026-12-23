@@ -6,7 +6,8 @@ line using the *same* margin. They must stay exact complements of each
 other (catch: ``<= hand_line + FLOOR_MARGIN``; drop candidacy: ``>
 hand_line + FLOOR_MARGIN``) so that every arc falls into exactly one
 bucket and no arc lands in a dead band that yields neither a catch nor a
-drop candidate. An opt-in rule 3 return supersedes the depth gate in both places.
+drop candidate. Opt-in video evidence of a low save (rule 3) or a fall to
+rest on the floor (rule 4) supersedes the depth gate in both places.
 """
 from __future__ import annotations
 

@@ -57,7 +57,11 @@ def detect_drops(
     collapse_factor: float = 1.5,
     diagnostics: list[DropCandidateDiagnostic] | None = None,
 ) -> tuple[list[DropEvent], list[Run]]:
-    """Classify fitted arcs; optionally append evidence without altering decisions.
+    """Classify fitted arcs and optionally append the fitted-candidate diagnostics.
+
+    A continuous source track to rest on the floor bypasses the fitted
+    depth test. Its miss uses the original hand-line crossing. The later
+    confirmation time is stored separately on the arc.
 
     ``diagnostics`` includes every floor-bound candidate, even those that are
     not emitted. It appends to the caller's list. Global
@@ -70,8 +74,18 @@ def detect_drops(
     for run_index, run in enumerate(runs):
         period = run.period_s or 0.5
         run_arcs = [by_id[i] for i in run.arc_ids if i in by_id]
-        candidates = [a for a in run_arcs if is_floor_bound(a, hand_line, floor_margin=floor_margin)
-                      and not a.has_controlled_return(run.event_rules)]
+        candidates = []
+        for a in run_arcs:
+            if a.reached_floor(run.event_rules):
+                crossings = hand_line_crossings(a, hand_line)
+                if crossings:
+                    t = crossings[1]
+                    drops.append(DropEvent(t=t, x=a.x_at(t), arc_id=a.id,
+                                           signals=["tracked_descent", "floor_rest"]))
+            elif is_floor_bound(a, hand_line, floor_margin=floor_margin) and not (
+                a.has_controlled_return(run.event_rules)
+            ):
+                candidates.append(a)
         if not candidates:
             continue
         # Bounce candidates only need to be considered within this run's own
