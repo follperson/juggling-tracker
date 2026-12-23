@@ -1,8 +1,7 @@
-"""Arc-verified auto-labeling: physics-surviving detections become COCO labels.
+"""Propose COCO labels from detections on fitted arcs.
 
-Precision comes from the parabola gate (spec §5): a detection only becomes a
-label if it lies on an extracted arc. Frames holding detections that did NOT
-verify go to the review manifest for a human pass.
+Unassigned detections send their frames to review. The motion backend also
+requires review of every exported frame since clutter can follow an arc.
 """
 from __future__ import annotations
 
@@ -16,6 +15,7 @@ import cv2
 import numpy as np
 
 from juggletrack.arcs.extract import assign_detections
+from juggletrack.data.dataset import new_motion_review
 from juggletrack.types import Arc, Detection
 
 BALL_CATEGORY = {"id": 1, "name": "ball"}
@@ -116,6 +116,7 @@ def export_video_labels(
     out_dir: str | Path,
     *,
     review_frames: list[int] | None = None,
+    motion: bool = False,
     jpeg_quality: int = 90,
 ) -> dict:
     from juggletrack.video.reader import VideoReader
@@ -123,6 +124,7 @@ def export_video_labels(
     out = Path(out_dir)
     (out / "images").mkdir(parents=True, exist_ok=True)
 
+    pending = set(review_frames or [])
     by_frame: dict[int, list[Detection]] = {}
     for lb in labels:
         by_frame.setdefault(lb.frame_idx, []).append(lb)
@@ -144,6 +146,8 @@ def export_video_labels(
                 boxes.append((x_min, y_min, bw, bh))
             if not boxes:
                 continue
+            if motion:
+                pending.add(idx)
             file_name = f"frame_{idx:06d}.jpg"
             cv2.imwrite(
                 str(out / "images" / file_name), frame,
@@ -160,16 +164,20 @@ def export_video_labels(
                     "area": bw * bh, "iscrowd": 0,
                 })
 
+    # Publish the review queue before assembly can see the proposals.
+    review = new_motion_review() if motion else {}
+    (out / "review_manifest.json").write_text(json.dumps({
+        "video": str(video_path),
+        "review_frames": sorted(pending),
+        **review,
+    }, indent=2))
     (out / "annotations.json").write_text(json.dumps({
         "images": images, "annotations": annotations,
         "categories": [BALL_CATEGORY],
-    }, indent=2))
-    (out / "review_manifest.json").write_text(json.dumps({
-        "video": str(video_path),
-        "review_frames": sorted(set(review_frames or [])),
+        **review,
     }, indent=2))
     return {"n_images": len(images), "n_boxes": len(annotations),
-            "n_review_frames": len(set(review_frames or []))}
+            "n_review_frames": len(pending)}
 
 
 def detect_person_boxes(

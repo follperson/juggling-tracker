@@ -3,8 +3,8 @@
 Cold-start bootstrap: on new-environment footage where the appearance-based
 YOLO detector fails (dark balls against foliage/dark clothing), classical
 background subtraction sees anything that MOVES regardless of appearance.
-Precision is supplied downstream by the existing arc-verification gate
-(extract_arcs / select_autolabels), not by this detector.
+Background and body motion can also fit a parabola. Review every proposed
+label before training, including those that survive arc verification.
 
 STATEFUL: `MotionDetector.detect` must be called once per frame, in strict
 temporal order, for a single video -- the background model accumulates across

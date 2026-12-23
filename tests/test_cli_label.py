@@ -82,6 +82,77 @@ def test_label_motion_exports_one_calibrated_box_size(tmp_path):
     assert 0.02 * w_px <= bw <= 0.05 * w_px and 0.02 * h_px <= bh <= 0.05 * h_px
 
 
+@pytest.mark.parametrize("replay", [False, True])
+def test_motion_labels_need_review_even_when_every_point_fits(tmp_path, replay, monkeypatch):
+    from juggletrack.cli import app
+    from juggletrack.data.crop import crop_coco_source
+    from juggletrack.data.dataset import assemble_dataset
+    from juggletrack.detect.motion import MotionDetector
+    from juggletrack.types import Detection
+
+    # One moving patch of clothing can trace a parabola with no stray detections.
+    video = tmp_path / "patch.mp4"
+    write_test_video(video, n_frames=36)
+    points = [
+        Detection(frame_idx=i, t=i / 30, x=0.3 + i / 100, y=0.25 + ((i - 18) / 30) ** 2)
+        for i in range(4, 33)
+    ]
+    out = tmp_path / "raw"
+    args = ["label", str(video), "--detector", "motion", "--out", str(out)]
+    if replay:
+        path = tmp_path / "motion.jsonl"
+        save_detections_jsonl(points, path)
+        args.extend(["--detections", str(path)])
+    else:
+        by_frame = {p.frame_idx: [p] for p in points}
+        monkeypatch.setattr(MotionDetector, "detect", lambda self, frame, idx, t: by_frame.get(idx, []))
+
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert "Review every exported image before training" in result.output
+    crop = tmp_path / "crop"
+    crop_coco_source(out, crop)
+    for source in (out, crop):
+        manifest = json.loads((source / "review_manifest.json").read_text())
+        assert manifest["review_frames"] == [p.frame_idx for p in points]
+        dataset = tmp_path / f"dataset-{source.name}"
+        with pytest.raises(ValueError, match="pending review"):
+            assemble_dataset([source], dataset)
+        assert not dataset.exists()
+        with pytest.warns(UserWarning, match="pending review"):
+            stats = assemble_dataset([source], dataset, allow_pending_review=True)
+        assert stats["n_train_boxes"] == len(points)
+
+
+def test_motion_review_cannot_be_lost_or_reused_with_another_export(tmp_path):
+    from juggletrack.data.autolabel import export_video_labels
+    from juggletrack.data.crop import crop_coco_source
+    from juggletrack.data.dataset import assemble_dataset
+    from juggletrack.types import Detection
+
+    video = tmp_path / "take.mp4"
+    write_test_video(video, n_frames=3)
+    raw, crop = tmp_path / "raw", tmp_path / "crop"
+    proposal = Detection(frame_idx=1, t=1 / 30, x=0.3, y=0.4, w=0.06, h=0.08)
+    export_video_labels(video, [proposal], raw, motion=True)
+    crop_coco_source(raw, crop)
+    queue = raw / "review_manifest.json"
+    reviewed = json.loads(queue.read_text())
+    reviewed["review_frames"] = []
+    queue.write_text(json.dumps(reviewed))
+    assert assemble_dataset([raw], tmp_path / "ok")["n_train_boxes"] == 1
+
+    # A reviewed original does not clear a separately exported crop.
+    (crop / "review_manifest.json").write_text(queue.read_text())
+    with pytest.raises(ValueError, match="motion review does not match"):
+        assemble_dataset([crop], tmp_path / "mixed")
+    queue.unlink()
+    with pytest.raises(ValueError, match="missing motion review"):
+        assemble_dataset([raw], tmp_path / "missing")
+    with pytest.raises(ValueError, match="missing motion review"):
+        crop_coco_source(raw, tmp_path / "new-crop")
+
+
 def test_label_negatives_count_every_raw_junk_box(tmp_path):
     # A static scene feature that the detector double-fires on (a box and a
     # weaker echo 0.007 apart) on every frame, and a 3 s idle tail after the

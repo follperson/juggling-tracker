@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import uuid
 import warnings
 from pathlib import Path
 
@@ -117,12 +118,23 @@ def autolabel_frame_index(file_name: str) -> int:
     return int(match[1])
 
 
-def pending_review_frames(src: Path, images: list[dict]) -> list[int]:
+def new_motion_review() -> dict[str, str]:
+    """Link proposals to their own review queue, even across a repeated export."""
+    return {"motion_review_id": uuid.uuid4().hex}
+
+
+def pending_review_frames(
+    src: Path, images: list[dict], *, motion_review_id: str | None = None,
+) -> list[int]:
     """Match the auto-label review queue to exported files, not sequential COCO IDs."""
     path = src / "review_manifest.json"
     if not path.exists():
+        if motion_review_id is not None:
+            raise ValueError(f"missing motion review queue: {path}")
         return []
     manifest = json.loads(path.read_text())
+    if isinstance(manifest, dict) and manifest.get("motion_review_id") != motion_review_id:
+        raise ValueError(f"motion review does not match annotations.json in {src}")
     frames = manifest.get("review_frames") if isinstance(manifest, dict) else None
     if not isinstance(frames, list) or any(type(f) is not int or f < 0 for f in frames):
         raise ValueError(f"invalid review_frames in {path}")
@@ -192,7 +204,10 @@ def assemble_dataset(
     coco_by_source = {s.name: json.loads((s / "annotations.json").read_text()) for s in sources}
     pending = {}
     for src in sources:
-        frames = pending_review_frames(src, coco_by_source[src.name]["images"])
+        coco = coco_by_source[src.name]
+        frames = pending_review_frames(
+            src, coco["images"], motion_review_id=coco.get("motion_review_id"),
+        )
         if frames:
             pending[src.name] = frames
             message = (

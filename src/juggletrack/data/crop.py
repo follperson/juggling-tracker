@@ -19,6 +19,7 @@ import numpy as np
 
 from juggletrack.data.dataset import (
     autolabel_frame_index,
+    new_motion_review,
     pending_review_frames,
     source_recording_id,
 )
@@ -142,8 +143,9 @@ def crop_coco_source(
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
     recording_id = source_recording_id(src, manifest=manifest)
     coco = json.loads((src / "annotations.json").read_text())
-    auto_labeled = (src / "review_manifest.json").exists()
-    pending = set(pending_review_frames(src, coco["images"]))
+    motion_id = coco.get("motion_review_id")
+    auto_labeled = motion_id is not None or (src / "review_manifest.json").exists()
+    pending = set(pending_review_frames(src, coco["images"], motion_review_id=motion_id))
     (out / "images").mkdir(parents=True, exist_ok=True)
     anns_by_image: dict[int, list[dict]] = {}
     for ann in coco["annotations"]:
@@ -225,9 +227,11 @@ def crop_coco_source(
 
     # Write the review queue before making the crop available for assembly.
     # Recrops need the frame numbers, not the private source video path.
+    review = new_motion_review() if motion_id is not None else {}
     if auto_labeled:
         (out / "review_manifest.json").write_text(json.dumps({
             "review_frames": sorted(pending),
+            **review,
         }, indent=2))
 
     (out / "manifest.json").write_text(json.dumps({
@@ -240,6 +244,7 @@ def crop_coco_source(
         "images": out_images,
         "annotations": out_annotations,
         "categories": coco["categories"],
+        **review,
     }))
 
     def median(xs: list[float]) -> float:

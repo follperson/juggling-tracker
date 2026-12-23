@@ -243,3 +243,22 @@ detector missed the held ball entirely, both builds kept only 14 of 15.
 Review whole frames for both missing balls and false labels. Measure recall
 and false detections on independent recordings after matched retraining.
 These controls exercise data preparation only.
+
+## Keep unreviewed motion labels out of training
+
+For [#36](https://github.com/follperson/juggling-tracker/issues/36), a
+rendered rectangular patch followed a parabola for 66 frames. It produced
+66 false boxes and no review flags. With a ball alongside the patch, the
+export contained 66 correct and 66 false boxes. Both sources previously
+entered a default dataset build, including after cropping.
+
+Motion exports now require review of every proposed image. Assembly
+stopped before writing in both cases. Removing the patch boxes and
+clearing the reviewed frames in the mixed example kept all 66 balls.
+A clean flight also needed 66 frames reviewed. The detector still makes
+the same proposals.
+
+Before reusing motion labels, check center precision and missed balls
+across independent cameras. Compare matched training runs with and
+without the historical motion sources before drawing conclusions about
+detection or catch counts.

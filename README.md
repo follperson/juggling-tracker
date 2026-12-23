@@ -514,7 +514,7 @@ Use `--help` on any command for its options.
 | `pattern-review-eval` | [Compare patterns you marked](docs/pattern-recognition.md#compare-reviewed-frames-with-fixed-window-verdicts) with the tracker's verdicts on the same frames |
 | `eval` | Score an `analysis.json` against hand labels (catch error, run IoU, drop P/R) |
 | `benchmark` | Evaluate a manifest of saved detections and reviewed labels; optional realtime replay, with configuration/input hashes |
-| `label` | Arc-verified auto-labeling → COCO dataset (`--detector motion` for cold-start; `--negatives` mines hard negatives) |
+| `label` | Propose COCO ball boxes for review. Use `--detector motion` with a fixed camera or `--negatives` to mine hard negatives. |
 | `coverage` | Per-frame detection-count stats for a video (detector health check) |
 | `detection-eval` | Compare saved detections with Meschke ball centers: precision, recall, duplicate candidates, and localization error |
 | `tracks` | Export provisional offline detection identities for trajectory review ([format and limitations](docs/offline-track-ids.md)) |
@@ -610,7 +610,20 @@ rerun both test tiers.
 
 For seeded cascades, drops, held balls and empty controls with visible masks, persistent ball IDs, training boxes and replay video, see the [synthetic dataset instructions](docs/synthetic-data.md).
 
-Use a new, empty directory for each crop and dataset. Recreate old auto-label
+Use a new, empty directory for each export, crop and dataset.
+`label --detector motion` can find moving objects without weights. Clothing
+and background patches can also follow a parabola. Every image with a
+proposed motion label needs review, even when all detections fit the arc.
+Use the same `--detector motion` flag when replaying motion detections.
+The replay file alone cannot tell the command which detector produced it.
+
+Keep `annotations.json` and `review_manifest.json` together. Leave their
+`motion_review_id` fields intact when correcting labels. A crop has its
+own review list and ID. If the files are missing or mixed, recover the
+matching pair or export again. Exclude older motion sources, including
+`t2cal-*`, from training until their labels have been checked.
+
+Recreate old auto-label
 crops from the original exports. Earlier crops lost the review list.
 `crop_coco_source` now clips boxes at the image boundary and adds newly
 clipped auto-labels to the crop’s review list.

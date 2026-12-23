@@ -816,12 +816,8 @@ def label(
     ),
     detector: DetectorBackend = typer.Option(
         DetectorBackend.yolo,
-        help="Detector backend. 'motion' (MOG2 background subtraction) is a "
-        "cold-start bootstrap for footage where the appearance detector fails "
-        "(static camera required); it IGNORES --model/--conf/--imgsz. Motion "
-        "labels also get their box sizes physics-calibrated (see "
-        "calibrate_label_boxes) before export, since raw motion-blob boxes "
-        "underestimate ball size and vary with speed.",
+        help="Use 'motion' for review proposals from a fixed camera. It ignores "
+        "--model/--conf/--imgsz. Check every exported image before training.",
     ),
     model: str | None = typer.Option(None, help="Weights (default: env or local v3 model)"),
     conf: float = typer.Option(0.05, min=0, max=1),
@@ -846,7 +842,7 @@ def label(
         "gates. 'none' disables the veto (NOT recommended for training data).",
     ),
 ) -> None:
-    """Auto-label a video: arc-verified detections become COCO 'ball' boxes."""
+    """Propose COCO ball boxes from detections that fit a flight path."""
     from juggletrack.analyze import AnalyzeConfig
     from juggletrack.arcs.extract import dedup_parallel_arcs, extract_arcs
     from juggletrack.data.autolabel import (
@@ -862,6 +858,11 @@ def label(
     if detections is None:
         _warn_sparse_stride(video, stride, cfg.link_max_dt)
     if detector == DetectorBackend.motion:
+        typer.echo(
+            "Review every exported image before training. Motion can label clothing "
+            "or the background as balls, even when the path fits an arc.",
+            err=True,
+        )
         if detections is None and stride > 1:
             typer.echo(
                 "warning: --detector motion degrades at stride>1 (the "
@@ -884,7 +885,10 @@ def label(
     labels, review = select_autolabels(label_dets, label_arcs)
     if detector == DetectorBackend.motion:
         labels = calibrate_label_boxes(labels, label_arcs)
-    stats = export_video_labels(video, labels, out_dir, review_frames=review)
+    stats = export_video_labels(
+        video, labels, out_dir, review_frames=review,
+        motion=detector == DetectorBackend.motion,
+    )
     typer.echo(
         f"{stats['n_images']} images, {stats['n_boxes']} boxes, "
         f"{stats['n_review_frames']} review frames -> {out_dir}"
