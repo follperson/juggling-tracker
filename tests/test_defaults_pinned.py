@@ -13,6 +13,8 @@ import pytest
 
 from juggletrack.analyze import AnalyzeConfig
 from juggletrack.arcs.extract import dedup_parallel_arcs, extract_arcs
+from juggletrack.arcs.local_cascade import recover_local_flights
+from juggletrack.events.carry import trim_hand_carry
 from juggletrack.pipeline.realtime import RealtimeConfig
 
 # Measured effects come from the audit's recorded-clock realtime replay of
@@ -46,7 +48,7 @@ def test_remaining_analyze_defaults_are_pinned():
         "recover_regular_cascades": True,
         "recover_stable_apexes": True,
         "recover_noisy_flights": False,
-        "g_range": (0.1, 8.0),
+        "g_range": (0.1, 16.0),
         "resid_tol": 0.02,
         "min_points": 6,
         "min_duration": 0.15,
@@ -65,6 +67,8 @@ def test_remaining_analyze_defaults_are_pinned():
 
 SHARED_KNOBS = [
     (extract_arcs, "g_range", "g_range"),
+    (recover_local_flights, "g_range", "g_range"),
+    (trim_hand_carry, "g_range", "g_range"),
     (extract_arcs, "resid_tol", "resid_tol"),
     (extract_arcs, "min_points", "min_points"),
     (extract_arcs, "min_duration", "min_duration"),
