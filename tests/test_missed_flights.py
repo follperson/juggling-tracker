@@ -1,0 +1,83 @@
+"""A missed ball that touches the hand is a drop. A ball that stays with the hand is a catch."""
+from collections import defaultdict
+
+import pytest
+
+from juggletrack.analyze import analyze_detections
+from juggletrack.pipeline.realtime import RealtimeAnalyzer
+from juggletrack.sim import CascadeParams, simulate_cascade
+from juggletrack.types import Detection
+
+# The floor lies below the picture, as it does when the camera frames the arms.
+PARAMS = CascadeParams(floor_y=1.5)
+THROW = 8
+
+
+def _after_contact(*, speed, sideways, gravity=1.0, stops_at=1.1, fps=30.0, goes_on=False):
+    """Replace the missed ball's path from the moment it reaches the hand.
+
+    ``speed`` is the share of its downward speed left by the contact and
+    ``gravity`` the share of free fall it then follows down to ``stops_at``.
+    """
+    clip = simulate_cascade(n_throws=16, fps=fps, params=PARAMS, drop_at_throw=THROW, seed=3,
+                            noise=0.002, continue_after_drop=goes_on)
+    ball = THROW % PARAMS.n_balls + 1
+    contact = clip.missed_catch_t
+    dets = [d for d, b in zip(clip.detections, clip.ball_ids) if b != ball or d.t <= contact]
+    for frame in range(int(contact * fps) + 1, int((contact + 2.0) * fps)):
+        dt = frame / fps - contact
+        y = PARAMS.hand_y + speed * PARAMS.v0 * dt + gravity * PARAMS.g * dt**2 / 2
+        x = PARAMS.hand_x(1 - THROW % 2) + sideways * dt
+        y = min(y, stops_at)
+        if 0 <= x <= 1 and y <= 1:
+            dets.append(Detection(frame_idx=frame, t=frame / fps, x=x, y=y))
+    return clip, sorted(dets, key=lambda d: d.frame_idx)
+
+
+def _live(dets, fps=30.0):
+    frames = defaultdict(list)
+    for d in dets:
+        frames[d.frame_idx].append(d)
+    analyzer = RealtimeAnalyzer()
+    for frame in range(max(frames) + 1):
+        analyzer.feed(frames[frame], frame / fps)
+    return analyzer, analyzer.finalize()
+
+
+@pytest.mark.parametrize("fps", [30.0, 60.0])
+@pytest.mark.parametrize("speed, sideways", [(0.0, 0.0), (0.3, -0.4), (0.6, 0.4)])
+def test_a_ball_that_falls_on_after_touching_the_hand_is_a_drop(speed, sideways, fps):
+    clip, dets = _after_contact(speed=speed, sideways=sideways, fps=fps)
+    result = analyze_detections(dets)
+    assert sum(run.catches for run in result.runs) == len(clip.catch_times)
+    assert [d.t for d in result.drops] == [pytest.approx(clip.missed_catch_t, abs=0.1)]
+    assert [run.end_reason for run in result.runs] == ["drop"]
+
+
+@pytest.mark.parametrize("speed, sideways", [(0.0, 0.0), (0.3, -0.4), (0.6, 0.4)])
+def test_live_counting_reports_the_same_drop(speed, sideways):
+    clip, dets = _after_contact(speed=speed, sideways=sideways)
+    analyzer, final = _live(dets)
+    assert final.catches_total == len(clip.catch_times)
+    assert analyzer.confirmed_drop_times == (pytest.approx(clip.missed_catch_t, abs=0.1),)
+
+
+def test_the_fall_is_one_drop_and_no_throw_when_the_other_balls_go_on():
+    clip, dets = _after_contact(speed=0.3, sideways=0.0, goes_on=True)
+    result = analyze_detections(dets)
+    assert len(result.drops) == 1
+    assert sum(run.throws for run in result.runs) == len(clip.throw_times)
+    assert sum(run.catches for run in result.runs) == len(clip.catch_times)
+
+
+@pytest.mark.parametrize("motion", [
+    pytest.param(dict(gravity=0.5), id="hand-sinks-out-of-the-picture"),
+    pytest.param(dict(stops_at=0.9), id="ball-stops-low"),
+    pytest.param(dict(gravity=0.0), id="hand-holds-still"),
+])
+def test_a_ball_that_does_not_fall_freely_stays_a_catch(motion):
+    clip, dets = _after_contact(speed=0.0, sideways=0.0, **motion)
+    result = analyze_detections(dets)
+    assert result.drops == []
+    assert sum(run.catches for run in result.runs) == len(clip.catch_times) + 1
+    assert _live(dets)[1].drops_total == 0
