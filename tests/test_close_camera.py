@@ -31,6 +31,16 @@ def _shaken(seconds: float, reach: float, *, hz: float = 3.0, balls: int = 1):
     ]
 
 
+def _live(dets):
+    frames = {}
+    for d in dets:
+        frames.setdefault(d.frame_idx, []).append(d)
+    live = RealtimeAnalyzer()
+    for i in range(max(frames) + 60):
+        live.feed(frames.get(i, []), i / 30)
+    return live.finalize()
+
+
 def _later(dets, seconds: float):
     return [
         d.model_copy(update={"t": d.t + seconds, "frame_idx": d.frame_idx + round(30 * seconds)})
@@ -47,13 +57,7 @@ def test_every_catch_counts_when_the_camera_is_close(metres, seed):
     offline = analyze_detections(r.detections)
     assert (len(offline.runs), len(landing_catches(offline))) == (1, 20)
 
-    frames = {}
-    for d in r.detections:
-        frames.setdefault(d.frame_idx, []).append(d)
-    live = RealtimeAnalyzer()
-    for i in range(max(frames) + 60):
-        live.feed(frames.get(i, []), i / 30)
-    stats = live.finalize()
+    stats = _live(r.detections)
     assert (stats.runs_completed, stats.catches_total) == (1, 20)
 
 
@@ -102,6 +106,16 @@ def test_a_run_of_three_throws_after_long_shaking_counts():
     )
     catches = landing_catches(analyze_detections(_shaken(10, 0.05) + _later(r.detections, 11)))
     assert sum(c.t > 11 for c in catches) == 3
+
+
+def test_live_counting_ignores_long_shaking_before_a_run_of_three():
+    r = simulate_cascade(
+        n_throws=3, params=CascadeParams(period_s=0.27, dwell_s=0.2, hand_y=0.85, g=9.81 / 2),
+        noise=0.0015, dropout=0.05, seed=1,
+    )
+    shaken = _shaken(10, 0.04)
+    assert _live(shaken).catches_total == 0
+    assert _live(shaken + _later(r.detections, 11)).catches_total == 3
 
 
 @pytest.mark.parametrize(
