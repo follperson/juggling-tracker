@@ -104,13 +104,15 @@ lies before that. A streak closes about two seconds after its last flight, or
 when you stop, so use `last_catch_t` for the end of the juggling. The end
 reason is `close` after the waiting period or `finalize` when you stop.
 
-Each confirmation counts at most once. One that arrives after its streak
-closed is added to that streak, even if the next one is already open. The last
-confirmed catch may have a fitted landing just past the final frame. The throws
-of all streaks can add up to less than the session total. Single tosses are in
-no streak, and a first throw is left out when a later fit places it just before
-the start. A flight found only after its streak opened does not move the start,
-so its catch can stay outside too. A short pause can merge two attempts.
+Each confirmation counts at most once. A catch or drop that arrives after its
+streak closed is added to that streak, even if the next one is already open. The
+last confirmed catch may have a fitted landing just past the final frame. The
+throws of all streaks can add up to less than the session total. Single tosses
+are in no streak, and a first throw is left out when a later fit places it just
+before the start. A throw near the end of a streak can be left out or counted in
+the neighboring one. A flight found only after its streak opened does not move
+the start, so its catch can stay outside too. A short pause can merge two
+attempts.
 
 ### Record a practice take
 
