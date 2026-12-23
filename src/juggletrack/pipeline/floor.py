@@ -84,12 +84,61 @@ class _Descent:
     settled: bool = False
     impact: float | None = None
     background: np.ndarray | None = None
+    incoming_error: float = 0.0
+    separate_arrivals: bool = False
+    other_center: np.ndarray | None = None
+
+    def _color_error(self, frame: np.ndarray, pos: np.ndarray) -> float:
+        x, y = np.rint(pos).astype(int)
+        m = self.radius // 2
+        patch = frame[max(0, y - m) : y + m + 1, max(0, x - m) : x + m + 1]
+        return float(np.abs(np.median(patch, axis=(0, 1)) - self.color).max())
+
+    def _hand_cores(self, frame: np.ndarray) -> np.ndarray:
+        new = _new_core(_distance(frame[self.hand], self.color), self.before)
+        return cv2.distanceTransform(new, cv2.DIST_L2, 5) >= self.radius * 0.6
+
+    def _split_at_hand(self, frame: np.ndarray, pos: np.ndarray) -> bool:
+        """Did a matching prop stay at the hand as this one fell past?"""
+        if self.separate_arrivals:
+            return False
+        rows, cols = np.nonzero(self._hand_cores(frame))
+        centers = np.column_stack((cols + self.hand[1].start, rows + self.hand[0].start))
+        diameter = 2 * self.radius
+        if self.steps == 0:
+            # A prop already separate in the first frame across the hand
+            # line can pass nearby without ever joining this flight.
+            self.separate_arrivals = bool(np.any(np.linalg.norm(centers - pos, axis=1) > diameter))
+            return False
+        if self.other_center is not None:
+            # A single frame of matching color could be clutter. Require
+            # the second core to remain visible as the fall continues.
+            above = centers[centers[:, 1] < pos[1] - diameter]
+            if np.any(np.linalg.norm(above - self.other_center, axis=1) <= diameter):
+                return True
+            self.other_center = None
+        # Restrict the search to the original hand crop, within one
+        # diameter of the crossing horizontally and clear of the fall.
+        height, width = frame.shape[:2]
+        x = self.arc.x_at(self.crossing) * width
+        y = self.arc.y_at(self.crossing) * height
+        cx, cy = centers.T
+        between = (cy >= y) & (cy < pos[1] - diameter)
+        hand = centers[between & (np.abs(cx - x) <= diameter)]
+        if len(hand):
+            # Ignore color differences already seen on the way into the
+            # hand. A clearly better match on the descending branch still
+            # supports the original loss.
+            other = np.median(frame[hand[:, 1], hand[:, 0]], axis=0)
+            hand_error = np.abs(other - self.color).max()
+            fall_error = self._color_error(frame, pos)
+            if hand_error <= max(self.incoming_error, 1.5 * fall_error):
+                self.other_center = hand.mean(axis=0)
+        return False
 
     def _at_rest(self, frame: np.ndarray, pos: np.ndarray, floor: float) -> bool:
-        # Another ball can emerge below a hand just as the thrown ball
-        # stops. Check for a matching prop still at the receiving hand.
-        new = _new_core(_distance(frame[self.hand], self.color), self.before)
-        if cv2.distanceTransform(new, cv2.DIST_L2, 5).max() >= self.radius * 0.6:
+        # A held ball can also reappear after a longer occlusion.
+        if self._hand_cores(frame).any():
             return False
         if not self.settled:
             self.position = pos
@@ -127,8 +176,12 @@ class _Descent:
         velocity = (pos - self.position) / dt
         if velocity[1] < 0.5 * self.velocity[1]:
             return False
-        if t >= self.crossing:
+        if t < self.crossing:
+            self.incoming_error = max(self.incoming_error, self._color_error(frame, pos))
+        else:
             if abs(pos[0] - self.arc.x_at(t) * frame.shape[1]) > 2 * self.radius:
+                return False
+            if self._split_at_hand(frame, pos):
                 return False
             self.steps += 1
         if abs(pos[1] - floor) <= 2 * self.radius:
