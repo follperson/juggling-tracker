@@ -595,7 +595,24 @@ rerun both test tiers.
 
 For seeded cascades, drops, held balls and empty controls with visible masks, persistent ball IDs, training boxes and replay video, see the [synthetic dataset instructions](docs/synthetic-data.md).
 
-Build each dataset in a new, empty directory. `assemble_dataset` splits by
+Use a new, empty directory for each crop and dataset. Recreate old auto-label
+crops from the original exports. Earlier crops lost the review list.
+`crop_coco_source` now clips boxes at the image boundary and adds newly
+clipped auto-labels to the crop’s review list.
+
+`assemble_dataset` stops before writing if any exported image still needs
+review. Check the corresponding `frame_NNNNNN.jpg` files for missed balls
+and incorrect boxes. Correct `annotations.json` and remove only the frame
+numbers you have checked from `review_frames` in that source’s
+`review_manifest.json`. Frames without exported images do not block a build.
+A missing or empty review list cannot guarantee accurate labels.
+
+To inspect an unverified dataset, use
+`assemble_dataset(sources, out, allow_pending_review=True)`. This keeps
+all images, warns for each affected source and returns pending frame numbers
+by source in `stats["review_frames"]`. Resolve them before training.
+
+`assemble_dataset` splits by
 recording and keeps all exports carrying the same recording ID together.
 Crops inherit their source’s ID. For older exports that lack this metadata,
 supply their common recording ID explicitly, for example
