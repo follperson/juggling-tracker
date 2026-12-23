@@ -75,7 +75,8 @@ arithmetic (estimate).
 an M4 Pro needs a median of 1 to 13 ms for one live analysis with 0.4 to 5 boxes a
 frame, and 20 to 41 ms with 5.5 to 10. A phone core is 2 to 3 times slower
 (estimate, before heat). An analysis is due every third frame, which is 100 ms at
-30 frames/s and 200 ms at 15.
+30 frames/s and 200 ms at 15. With every other frame the same recordings need a
+median of 11 to 18 ms, so 15 frames/s leaves room.
 
 **Live counting needs only NumPy and Pydantic.** Neither was tried on Android yet.
 The usual tool for Python in an app, Chaquopy, lacks a part that Pydantic needs.
