@@ -12,7 +12,9 @@ dependencies = [
     "networkx>=3.0",
     "scipy>=1.14",
     "pydantic>=2.7",
-    "opencv-python>=4.10",
+    # 5.1 applies a video's color tags, so tagged video, HDR most of all, decodes to
+    # other colors than the detector was trained on.
+    "opencv-python>=4.10,<5.1",
     "ultralytics>=8.3",
     "typer>=0.12",
     "pyyaml>=6.0",
