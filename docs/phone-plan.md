@@ -82,12 +82,21 @@ median of 11 to 18 ms, so 15 frames/s leaves room.
 The usual tool for Python in an app, Chaquopy, lacks a part that Pydantic needs.
 Whole-recording analysis also needs SciPy, and color recovery needs OpenCV.
 
-**The same recording can reach the detector in different colors.** FFmpeg's color
-converter follows a video's color tags from version 8.12 on. Older versions always
-use the BT.601 formula, as did the project's Mac setup up to OpenCV 5.0.
-OpenCV's packages bundle different converters: version 5.0 has the old one on a Mac
-and the new one on Linux. HDR recordings change most. A phone's decoder may give
-yet other colors. That is not checked.
+**The same recording can reach the detector in different colors.** It depends on the
+FFmpeg color converter inside the OpenCV package. Before converter version 8.12,
+OpenCV always uses the BT.601 formula. From then on it follows the video's color
+tags. HDR recordings change most.
+
+| OpenCV package | Mac, Apple chip | Linux, x86-64 |
+|---|---|---|
+| 4.10 to 4.12 | BT.601 | BT.601 |
+| 4.13 to 5.0 | BT.601 | Color tags |
+| 5.1 | Color tags | Color tags |
+
+The table follows from the converter in each package. Decoding was tested on a Mac
+with 4.10, 4.14, 5.0 and 5.1, and on Linux with 5.0. Windows and Intel Macs were not
+checked. [Pull request 182](https://github.com/follperson/juggling-tracker/pull/182)
+holds the fix. A phone's decoder may give yet other colors. That is not checked.
 
 ## Rules that keep the phone possible
 
