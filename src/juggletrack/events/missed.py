@@ -36,7 +36,7 @@ _MAX_DROPOUT_S = 0.11
 _MIN_FRAMES = 5
 _MIN_SPAN_S = 0.12
 # Downward speed at the first box of the fall, as a share of the flight's own. A
-# ball that is faster was not touched: the fit of the flight ended too early.
+# faster ball is taken as untouched: the fit of the flight ended too early.
 _TOUCHED_SPEED = 0.7
 # Downward speed kept over the whole fall, as a share of the speed before the touch.
 # A ball that stopped in the hand can sink with it as fast as it would fall.

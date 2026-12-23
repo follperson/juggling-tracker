@@ -379,6 +379,50 @@ phone clips gain one true catch and lose one false drop, offline and live.
 - Without boxes an upright recording gains almost nothing. Three balls thrown 0.34 m in 0.5 s
   still need a picture 1.4 m wide.
 
+## A missed ball that touches the hand
+
+Measured on 2026-12-23. A touch changes the speed of a ball and leaves its gravity alone. The fit
+of the flight ends at the hand, like the fit of a catch, and the flight used to count as one. The
+boxes after the flight now decide (`events/missed.py`). The flight is a drop if the ball
+loses speed at the hand, the boxes show a free fall past the hand, and no box shows that the ball
+stopped.
+
+On 96 saved detection files, 10 false catches disappear and 7 more drops are reported. Each of the
+10 marked flights is a miss that was checked in the video frames. They come from 7 files of 4
+recordings, so they are not 10 independent cases. The other 89 files do not change. Live, 94 of
+these files were replayed at full length. 7 files change: 11 false catches disappear and 5 more
+drops are reported. The other two hold raw motion boxes, which live analysis is too slow for.
+
+Five kinds of catches look almost the same, and each one has its own condition:
+
+- The ball stops in the hand, and the hand sinks out of the picture almost as fast as a ball falls.
+  The ball must keep part of its speed. Seen once in the saved files.
+- The hand lets the ball sink and brakes it later. A box within 0.14 s after the fall must not show
+  the ball held. In slow motion that takes longer, so the time grows with the median flight above
+  1 s. Seen in one slow-motion recording, live. The recordings with a missed ball have a
+  median flight of 0.8 s or less.
+- The flight is split at its top, and its descent ends in a low hand. The flight must end at the
+  hand. Seen once in the saved files.
+- The fit ends early while the ball flies on to the hand, for example because boxes are missing. The
+  ball must be slower at the first box of its fall. The misses have 19% to 49% of the flight's speed
+  there. Seen in one webcam recording, live, with 91%, and on simulated flights of 3.6 s.
+- The ball is passed down to a lower hand, as in a shower. A ball that crosses to the other side must
+  fall 0.05 past the height at which throws start there. The first box of a throw can come late, and
+  the hand then looks higher than it is.
+
+What it does not decide:
+
+- A ball that drops dead from the hand, with less than 15% of its speed, still counts as a catch.
+- A ball that comes to rest inside the picture stays undecided. The boxes cannot tell a floor from a
+  low hand. `--check-floor-y` checks that with the video.
+- A ball that leaves the picture after fewer than five frames still counts as a catch.
+- In simulations, a light touch on a very low flight, under about 0.06 of the picture height, is
+  often lost and counts as a catch.
+- In simulations, a low pass between hands less than 0.12 apart can look like a miss if the first
+  box of a throw comes late.
+- A hand that sinks at half of free fall or faster, with a ball that keeps 20% to 50% of its speed,
+  can still look like a miss.
+
 ## Historical parameter rationale
 
 Per-frame duplicate-box clustering radius (see detect/cluster.py's
