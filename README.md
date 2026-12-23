@@ -362,9 +362,18 @@ a counted catch on either side of the gap and evidence of a hold or rethrow
 at each new landing. If it succeeds, the extra check for multiple runs
 is skipped.
 
-The terminal says how many catches the extra pass added. Check them against
-the video, especially after a slip. Another ball near the hand can be
-misleading. Removing the flat flight can shorten the reported run.
+If the overlay follows short lifts in your hands and misses the throws
+between them, the same option can replace those lifts with one steady
+cascade. The terminal tells you when this happens. Every counted landing
+needs a visible turn back up through consecutive frames. A gap, a second
+ball at the hand or a reported drop can prevent recovery. This check can
+change the start, end and timing of the run.
+[Simulated examples](docs/research-plan.md#when-the-tracker-counts-hand-lifts)
+
+For the other checks, the terminal says how many catches the extra pass
+added. Check them against the video, especially after a slip. Another ball
+near the hand can be misleading. Removing the flat flight can shorten the
+reported run.
 [Results and limits](docs/practice-results.md#missed-catches-in-a-steady-run)
 
 ### Review a missed brightly colored ball

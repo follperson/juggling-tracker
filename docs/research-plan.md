@@ -262,3 +262,52 @@ Before reusing motion labels, check center precision and missed balls
 across independent cameras. Compare matched training runs with and
 without the historical motion sources before drawing conclusions about
 detection or catch counts.
+
+## When the tracker counts hand lifts
+
+In [#52](https://github.com/follperson/juggling-tracker/issues/52), a ball
+lifted in the hand traces a short curve. Enough of these curves can shift
+the estimated gravity so far that the tracker discards every throw across
+the body.
+
+The experimental `analyze --recover-noisy-flights` option checks the fits
+just before the first gravity check. It can use the gravity of throws that
+cross a common midline in both directions and account for most of the
+observed flight time. The replacement must give a single stable run with
+more catches. The check follows each credited ball from its incoming path
+into a lift at the hand. A gap before another ball arrives can otherwise
+turn a miss into a catch.
+
+We used the clamped cubic spline in
+[`_raised_carries`](../tests/test_crossing_recovery.py) with seeds 0 through
+5. These are six simulations of 30 throws at 30 fps played five times
+slower. The reconstruction and scoring differ from the original issue.
+We replayed the same detections with the option on in both versions.
+Each match needed a unique landing within 100 ms of the original catch
+and a matching incoming path. We sampled the fit at 20%, 40%, 60% and
+80% of the true flight. The root mean square distance had to be below
+0.04 in normalized coordinates. A lift can end on the beat of another
+catch.
+
+| Seed | Matched before | Matched after | Extra reports before | Extra reports after |
+|---|---:|---:|---:|---:|
+| 0 | 0 | 0 | 2 | 2 |
+| 1 | 0 | 21 | 4 | 0 |
+| 2 | 20 | 20 | 0 | 0 |
+| 3 | 0 | 20 | 16 | 0 |
+| 4 | 25 | 25 | 0 | 0 |
+| 5 | 22 | 22 | 0 | 0 |
+
+The 41 new matches were a median 31 ms late in original time. All 67
+previously matched throws kept their paths and times. Seed 0 still had
+two false catches and a false drop. In 24 additional simulated cascades,
+two improved and 22 were unchanged. Matches rose from 346 to 386 out of
+720. Extra reports fell from 19 to 12. The same 24 setups with visible or
+hidden losses kept their previous results, including missed drops.
+
+A duration vote alone added false catches during simulated shaking.
+Trusting a later visit to the hand also gave credit for a missed ball.
+Even consecutive observations can hide a switch at contact. The default
+gravity rule and live mode are unchanged. Before considering a default
+change, test independent practice recordings with raised carries, short
+vertical throws, slips and other props near the hands.

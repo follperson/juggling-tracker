@@ -360,7 +360,9 @@ def analyze_detections(
     )
     revisit = whole_recording and cfg.recover_noisy_flights and recover_merged_flights
     before_stitch: list[Arc] = []
-    initial = extract(before_stitch=before_stitch) if revisit else extract()
+    before_gravity: list[Arc] = []
+    initial = (extract(before_stitch=before_stitch, before_gravity=before_gravity)
+               if revisit else extract())
     arcs = dedup_parallel_arcs(
         initial, overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,
     )
@@ -400,6 +402,15 @@ def analyze_detections(
         if repaired is result and len(result.runs) > 1 and not result.drops:
             repaired = _recover_restarts(result, dets, t_last, cfg, partial(extract, smooth_velocity=True))
         result = repaired
+    if before_gravity:
+        from juggletrack.arcs.recover import crossing_flights, witnessed_cascade
+
+        flights = crossing_flights(before_gravity, result, cfg)
+        if flights:
+            candidate = _events_from_arcs(flights, t_last, cfg)
+            if witnessed_cascade(result, candidate, dets, cfg):
+                result = candidate
+                result.meta["crossing_flights_recovered"] = 1
     if whole_recording and cfg.estimate_contact_times and result.runs and result.catches is None:
         from juggletrack.events.contact_motion import timed_catches
 
