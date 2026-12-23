@@ -311,7 +311,8 @@ Even consecutive observations can hide a switch at contact. Live mode is
 unchanged.
 
 The table was measured while the default rule still trusted the median
-gravity. Offline counting now replaces a median without a majority
+gravity. Offline counting now replaces a median that lacks a majority if
+more fits agree on another value
 ([details](parameter-tuning.md#gravity-when-false-fits-outnumber-the-throws)).
 In 40 of these simulations it matches 839 of 1,200 throws without the option
 instead of 550, with one extra report instead of 105. No simulation matches

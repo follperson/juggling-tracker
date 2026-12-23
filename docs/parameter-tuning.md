@@ -414,9 +414,9 @@ the 377 catches at .05, and 342 at .25 either way. In 154 simulated recordings i
 instead of 1,981 of 2,753. Without a gain on real clips, live mode stays as it was.
 
 **Reference events.** `oracle_events` fits each ball of a labelled clip on its own with the same
-rule. On three of the 36 clips it now finds 15 more true flights and no false one, so new scores
-against it are not comparable with older ones. `label` uses the rule too. Its output was not
-compared.
+rule. On three of the 36 clips it now finds 15 more true flights and no false one. Of all 157
+clips 11 change, and one of them gains an unmatched catch. New scores against it are not
+comparable with older ones. `label` uses the rule too. Its output was not compared.
 
 ### Limits
 

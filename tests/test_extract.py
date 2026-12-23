@@ -977,7 +977,7 @@ def test_gravity_prune_kills_chimera_curvature():
     # As many slow fits agree with each other as throws, which is no reason to leave the median.
     ([0.060, 0.065, 0.070, 1.0, 1.02, 1.04, 3.0], [3, 4, 5]),
 ])
-def test_gravity_prune_needs_a_majority_to_trust_the_median(gravities, kept):
+def test_gravity_prune_leaves_a_minority_median_for_a_larger_group(gravities, kept):
     arcs = [Arc(id=i, t_start=float(i), t_end=i + 1.0, ay=ay, by=-1.1, cy=0.65,
                 bx=0.1, cx=0.4, n_points=20, rmse=0.005) for i, ay in enumerate(gravities)]
     assert [a.id for a in _gravity_prune(arcs)] == kept
