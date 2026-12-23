@@ -976,6 +976,10 @@ def test_gravity_prune_kills_chimera_curvature():
     ([0.2, 0.75, 0.8, 1.0, 1.0, 1.25, 1.35, 1.4, 1.5], [1, 2, 3, 4, 5]),
     # As many slow fits agree with each other as throws, which is no reason to leave the median.
     ([0.060, 0.065, 0.070, 1.0, 1.02, 1.04, 3.0], [3, 4, 5]),
+    # Five fits share a band, but only three lie near the middle of those five, and four near the median.
+    ([0.187, 0.191, 0.201, 0.263, 0.271, 0.362, 0.426, 0.669, 3.563], [1, 2, 3, 4]),
+    # Without juggling the largest group is a coincidence, here three of ten fits.
+    ([0.05, 0.11, 0.24, 0.5, 1.0, 1.1, 2.3, 5.0, 5.2, 5.4], [4, 5]),
 ])
 def test_gravity_prune_leaves_a_minority_median_for_a_larger_group(gravities, kept):
     arcs = [Arc(id=i, t_start=float(i), t_end=i + 1.0, ay=ay, by=-1.1, cy=0.65,

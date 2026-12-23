@@ -1299,17 +1299,24 @@ def _shared_gravity(ays: list[float], band: float = _GRAVITY_BAND) -> float:
     The median is a throw's only while the throws are the majority. False
     detections and hand lifts can outnumber them in a long recording, and two
     camera distances can split them. If fewer than half of the fits lie within
-    ``band`` of the median, a value that more fits agree on replaces it.
+    ``band`` of the median, a value that more fits agree on replaces it. At
+    least a third of all fits must agree on it, because fewer also do so by
+    chance, in a recording without juggling.
     """
     v = np.sort(ays)
+
+    def agreeing(gravity: float) -> int:
+        return np.count_nonzero(np.abs(v - gravity) <= band * gravity)
+
     median = float(np.median(v))
-    near = np.count_nonzero(np.abs(v - median) <= band * median)
+    if 2 * agreeing(median) >= len(v):
+        return median
     first = np.searchsorted(v, (1.0 - band) * v, side="left")
     last = np.searchsorted(v, (1.0 + band) * v, side="right")
     largest = np.argmax(last - first)
-    if 2 * near >= len(v) or near >= last[largest] - first[largest]:
-        return median
-    return float(np.median(v[first[largest]:last[largest]]))
+    shared = float(np.median(v[first[largest]:last[largest]]))
+    enough = agreeing(shared) > agreeing(median) and 3 * agreeing(shared) >= len(v)
+    return shared if enough else median
 
 
 def _gravity_prune(
