@@ -24,5 +24,6 @@ class BatchBallDetector(BallDetector, Protocol):
     def detect_batch(self, frames: list[tuple[int, float, np.ndarray]]) -> list[Detection]:
         """Return the detections of (index, time, BGR image) frames, in frame order.
 
-        They equal those of one ``detect`` call for each frame."""
+        One ``detect`` call for each frame gives the same boxes. On a GPU their
+        values can differ by a rounding error."""
         ...

@@ -276,13 +276,13 @@ def _decode_threads():
     return [t for t in threading.enumerate() if t.name.startswith("decode")]
 
 
-def _settled_reads(cap):
-    """The number of reads once the worker has stopped asking for more."""
-    before = -1
-    while cap.reads != before:
-        before = cap.reads
-        time.sleep(0.1)
-    return before
+def _reads_when_settled(cap, expected):
+    """The number of reads, after time for the expected ones and for any extra."""
+    deadline = time.monotonic() + 10
+    while cap.reads < expected and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.1)
+    return cap.reads
 
 
 def test_reads_ahead_of_the_caller_but_no_further_than_asked(video_path, monkeypatch):
@@ -291,9 +291,9 @@ def test_reads_ahead_of_the_caller_but_no_further_than_asked(video_path, monkeyp
         monkeypatch.setattr(reader, "_cap", cap)
         frames = reader.frames(ahead=5)
         next(frames)
-        assert _settled_reads(cap) == 1 + 5
+        assert _reads_when_settled(cap, 1 + 5) == 1 + 5
         next(frames)
-        assert _settled_reads(cap) == 2 + 5
+        assert _reads_when_settled(cap, 2 + 5) == 2 + 5
 
 
 def test_span_is_not_complete_until_the_caller_reaches_the_end(video_path):

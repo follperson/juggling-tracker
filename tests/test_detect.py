@@ -154,19 +154,23 @@ def test_yolodetector_explicit_device_wins_over_mps(monkeypatch):
     assert predicted_device(monkeypatch, device="cpu", mps=True) == "cpu"
 
 
-@pytest.mark.parametrize(("device", "available", "batched"), [
-    (None, {}, False),
-    (None, {"mps": True}, True),
-    (None, {"cuda": True}, True),
-    ("cpu", {"mps": True}, False),
-    ("mps", {"mps": True}, True),
-    ("0", {"cuda": True}, True),
+@pytest.mark.parametrize(("weights", "device", "available", "batched"), [
+    ("fake.pt", None, {}, False),
+    ("fake.pt", None, {"mps": True}, True),
+    ("fake.pt", None, {"cuda": True}, True),
+    ("fake.pt", "cpu", {"mps": True}, False),
+    ("fake.pt", "mps", {"mps": True}, True),
+    ("fake.pt", "0", {"cuda": True}, True),
+    ("fake.mlpackage", None, {"mps": True}, False),
+    ("fake.onnx", "0", {"cuda": True}, False),
 ])
-def test_yolodetector_batches_on_a_gpu_only(monkeypatch, device, available, batched):
+def test_yolodetector_batches_only_pytorch_weights_on_a_gpu(
+    monkeypatch, weights, device, available, batched,
+):
     from juggletrack.detect.yolo import YOLODetector
 
     install_fake_yolo_model(monkeypatch, {0: "ball"}, **available)
-    det = YOLODetector(model_path=__file__, device=device)
+    det = YOLODetector(model_path=weights, device=device)
     assert (det.batch_size > 1) == batched
 
 
@@ -190,7 +194,7 @@ def _detector_reading_pixels(monkeypatch, predict_seconds):
     install_fake_yolo_model(monkeypatch, {0: "ball"}, mps=True)
     now = [1000.0]
     monkeypatch.setattr(yolo.time, "time", lambda: now[0])
-    det = yolo.YOLODetector(model_path=__file__)
+    det = yolo.YOLODetector(model_path="fake.pt")
     calls = []
 
     def predict(images, **kwargs):
@@ -204,7 +208,11 @@ def _detector_reading_pixels(monkeypatch, predict_seconds):
     return det, calls
 
 
-@pytest.mark.parametrize(("predict_seconds", "expected_calls"), [(0.1, [3]), (5.0, [3, 1, 1, 1])])
+@pytest.mark.parametrize(("predict_seconds", "expected_calls"), [
+    (0.1, [3]),
+    (2.1, [3]),
+    (5.0, [3, 1, 1]),
+])
 def test_batch_keeps_each_frames_boxes_even_past_the_filter_time_limit(
     monkeypatch, predict_seconds, expected_calls,
 ):

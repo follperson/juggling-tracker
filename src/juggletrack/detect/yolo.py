@@ -15,7 +15,7 @@ SPORTS_BALL_CLASS = 32  # COCO 80-class index
 BALL_CLASS_NAMES = frozenset({"ball", "sports ball"})
 GPU_BATCH = 16
 # Ultralytics stops filtering boxes this long after it began, plus 0.05 s for
-# each frame, and returns the frames it did not reach without boxes.
+# each frame. The frames it did not reach, always the last ones, get no boxes.
 _FILTER_LIMIT_S = 2.0
 
 
@@ -79,7 +79,8 @@ class YOLODetector:
             on_gpu = not str(device).lower().startswith("cpu")
         self.device = device
         # Measured on the CPU, a batch is slower than its frames one by one.
-        self.batch_size = GPU_BATCH if on_gpu else 1
+        # Exported weights can be fixed to one image for each call.
+        self.batch_size = GPU_BATCH if on_gpu and model_path.endswith(".pt") else 1
 
     def detect(self, frame: np.ndarray, frame_idx: int, t: float) -> list[Detection]:
         return self.detect_batch([(frame_idx, t, frame)])
@@ -89,11 +90,14 @@ class YOLODetector:
         started = time.time()
         results = self._predict(images)
         if len(images) > 1 and time.time() - started > _FILTER_LIMIT_S:
-            results = [self._predict([image])[0] for image in images]
+            for i in reversed(range(len(images))):
+                if results[i].boxes:
+                    break
+                results[i] = self._predict([images[i]])[0]
         return [
             det
             for (idx, t, _), result in zip(frames, results, strict=True)
-            if result.boxes is not None and len(result.boxes)
+            if result.boxes
             for det in detections_from_xywhn(
                 result.boxes.xywhn.cpu().numpy(), result.boxes.conf.cpu().numpy(), idx, t
             )
