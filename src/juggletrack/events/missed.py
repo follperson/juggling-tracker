@@ -3,7 +3,8 @@
 A touch changes the ball's velocity and leaves its gravity alone. The fit of
 the flight therefore ends at the hand, like the fit of a catch, and the fall
 after it belongs to no flight. The next few frames tell the two apart: a
-caught ball slows down with the hand, a missed ball keeps falling freely.
+caught ball stops in the hand, a missed ball keeps part of its speed and
+falls on freely.
 
 A ball that comes to rest inside the picture stays undecided here. The boxes
 alone cannot tell a floor from a hand that reached down for a low save.
@@ -16,8 +17,11 @@ from statistics import median
 import numpy as np
 
 from juggletrack.events import FLOOR_MARGIN
+from juggletrack.events.catches import hand_line_crossings
 from juggletrack.types import Arc, Detection
 
+# The flight must have ended at the hand: at most this long before the hand line.
+_TOUCH_WINDOW_S = 0.25
 # Seconds after the flight in which the fall must start, and in which it is followed.
 _START_WINDOW_S = 0.18
 _FOLLOW_WINDOW_S = 0.6
@@ -28,6 +32,9 @@ _SEED_SPAN_S = (0.06, 0.24)
 _MAX_DROPOUT_S = 0.11
 _MIN_FRAMES = 5
 _MIN_SPAN_S = 0.12
+# Downward speed left after the touch, as a share of the speed before it. A ball
+# that stopped in the hand can sink with it as fast as it would fall.
+_SPEED_KEPT = 0.15
 # Fitted gravity of the fall as a share of the session's. A hand that sinks
 # with a caught ball reads low. The touch itself bends the first boxes of a
 # short fall, which then reads high.
@@ -46,6 +53,8 @@ class _Fall:
     # Polynomials in t - times[0], highest power first.
     x: np.ndarray
     y: np.ndarray
+    # Downward speed at its first box if it has the session's gravity.
+    start_vy: float
     # Distance between its first box and the flight's own continuation.
     offset: float
 
@@ -117,20 +126,29 @@ def _fall_after(arc: Arc, arcs: list[Arc], boxes: np.ndarray, gravity: float,
     if not len(best):
         return None
     t, x, y, confidence = after[best].T
+    dt = t - t[0]
     weight = np.maximum(confidence, 0.05)
     return _Fall(
         rows=tuple(source[best].tolist()), times=tuple(np.unique(t).tolist()),
-        x=np.polyfit(t - t[0], x, 1, w=weight), y=np.polyfit(t - t[0], y, 2, w=weight),
+        x=np.polyfit(dt, x, 1, w=weight), y=np.polyfit(dt, y, 2, w=weight),
+        start_vy=float(np.polyfit(dt, y - gravity * dt**2, 1, w=weight)[0]),
         offset=float(offset[start]),
     )
 
 
-def _passes_hand(fall: _Fall, boxes: np.ndarray, hand: float, gravity: float) -> bool:
-    """True if the ball fell freely past the hand and no later box shows it held."""
+def _ends_at_hand(arc: Arc, hand: float) -> bool:
+    crossings = hand_line_crossings(arc, hand)
+    return (crossings is not None and crossings[1] <= arc.t_end + _TOUCH_WINDOW_S
+            and arc.vy_at(arc.t_end) > 0 and arc.y_at(arc.t_end) <= hand + FLOOR_MARGIN)
+
+
+def _passes_hand(fall: _Fall, arc: Arc, boxes: np.ndarray, hand: float, gravity: float) -> bool:
+    """True if the ball fell freely past the hand and no box shows it held."""
     t_end = fall.times[-1]
     span = t_end - fall.times[0]
     x, y = fall.at(t_end)
     if (span < _MIN_SPAN_S or y <= hand + FLOOR_MARGIN / 2
+            or fall.start_vy < _SPEED_KEPT * arc.vy_at(fall.times[0])
             or not _GRAVITY_SHARE[0] <= fall.y[0] / gravity <= _GRAVITY_SHARE[1]
             or boxes[-1, 0] < t_end + _STOP_WINDOW_S):
         return False
@@ -157,9 +175,9 @@ def mark_missed_flights(dets: list[Detection], arcs: list[Arc], hand: float,
     boxes = np.array(sorted((d.t, d.x, d.y, d.confidence) for d in dets))
     found = []
     for arc in arcs:
-        if arc.vy_at(arc.t_end) > 0 and arc.y_at(arc.t_end) <= hand + FLOOR_MARGIN:
+        if _ends_at_hand(arc, hand):
             fall = _fall_after(arc, arcs, boxes, gravity, tol)
-            if fall is not None and _passes_hand(fall, boxes, hand, gravity):
+            if fall is not None and _passes_hand(fall, arc, boxes, hand, gravity):
                 found.append((arc, fall))
 
     missed: dict[int, float] = {}
