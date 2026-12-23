@@ -78,7 +78,7 @@ def detect_drops(
         candidates = []
         for a in run_arcs:
             rested = a.reached_floor(run.event_rules)
-            if rested or a.fell_past_hand():
+            if rested or a.fell_past_hand(run.event_rules):
                 crossings = hand_line_crossings(a, hand_line)
                 if crossings:
                     t = crossings[1]

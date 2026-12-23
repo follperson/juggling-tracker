@@ -1,13 +1,15 @@
 """A missed ball that touches the hand is a drop. A ball that stays with the hand is a catch."""
 from collections import defaultdict
 
+import numpy as np
 import pytest
 
 from juggletrack.analyze import analyze_detections
+from juggletrack.events.catches import derive_events
 from juggletrack.events.missed import mark_missed_flights
 from juggletrack.pipeline.realtime import RealtimeAnalyzer
 from juggletrack.sim import CascadeParams, simulate_cascade
-from juggletrack.types import Arc, Detection
+from juggletrack.types import Arc, Detection, SessionResult
 
 # The floor lies below the picture, as it does when the camera frames the arms.
 PARAMS = CascadeParams(floor_y=1.5)
@@ -109,3 +111,81 @@ def test_a_touch_below_the_estimated_hand_line_is_still_a_miss():
     for hand in (0.6, 0.7):
         marked = mark_missed_flights([*fall, later], whole, hand, 0.02)
         assert [a.id for a in marked if a.missed_fall_t is not None] == [missed.id]
+
+
+def _shower(tilt, seed):
+    """High throws from the left hand, caught by the right one and passed back low.
+
+    The left hand works ``tilt`` lower. No box shows a ball in a hand.
+    """
+    rng = np.random.default_rng(seed)
+    left, right = (0.41, 0.65 + tilt / 2), (0.59, 0.65 - tilt / 2)
+    dets = []
+    for throw in range(11):
+        start = 0.5 + 0.48 * throw
+        for t0, flight, a, b in ((start, 1.13, left, right), (start + 1.21, 0.15, right, left)):
+            for frame in range(int(t0 * 30) + 1, int((t0 + flight) * 30) + 1):
+                dt = frame / 30 - t0
+                x = a[0] + (b[0] - a[0]) * dt / flight
+                y = a[1] + ((b[1] - a[1]) / flight - flight) * dt + dt**2
+                x, y = (x, y) + rng.normal(0, 0.002, 2)
+                dets.append(Detection(frame_idx=frame, t=frame / 30, x=x, y=y))
+    return sorted(dets, key=lambda d: d.frame_idx)
+
+
+@pytest.mark.parametrize("seed", [0, 3])
+def test_a_ball_passed_down_to_a_lower_hand_is_not_a_miss(seed):
+    dets = _shower(0.1, seed)
+    assert analyze_detections(dets).drops == []
+    assert _live(dets)[1].drops_total == 0
+
+
+def test_a_missed_ball_keeps_the_recovered_catches_of_the_other_balls():
+    """Two balls in each hand, both hands throw at once, 0.12 apart. The recovery finds 11 of the
+    26 catches, and it skips a recording that already has a drop."""
+    rng = np.random.default_rng(0)
+    flight, missed, caught, dets = 0.92, 7, 0, []
+
+    def show(frame, x, y):
+        if y <= 1:
+            x, y = (x, y) + rng.normal(0, 0.002, 2)
+            dets.append(Detection(frame_idx=frame, t=frame / 30, x=x, y=min(1, y)))
+
+    for beat in range(15):
+        for side in (-1, 1):
+            if side == 1 and beat > missed and (beat - missed) % 2 == 0:
+                continue
+            start, landing = 0.5 + 0.56 * beat, 0.5 + 0.56 * beat + flight
+            thrown_x, caught_x = 0.5 + side * 0.03, 0.5 + side * 0.09
+            for frame in range(int(start * 30) + 1, int(landing * 30) + 1):
+                dt = frame / 30 - start
+                show(frame, thrown_x + (caught_x - thrown_x) * dt / flight,
+                     0.65 - flight * dt + dt**2)
+            lost = side == 1 and beat == missed
+            caught += not lost
+            for frame in range(int(landing * 30) + 1, int((landing + (1.5 if lost else 0.2)) * 30) + 1):
+                dt = frame / 30 - landing
+                if lost:
+                    show(frame, caught_x, 0.65 + 0.4 * flight * dt + dt**2)
+                else:
+                    show(frame, caught_x + (thrown_x - caught_x) * dt / 0.2,
+                         0.65 + 0.06 * np.sin(np.pi * dt / 0.2))
+    result = analyze_detections(sorted(dets, key=lambda d: d.frame_idx))
+    assert [d.t for d in result.drops] == [pytest.approx(0.5 + 0.56 * missed + flight, abs=0.1)]
+    assert sum(run.catches for run in result.runs) == caught
+
+
+def test_a_low_save_seen_in_the_video_outranks_the_boxes():
+    flight = Arc(id=0, t_start=0.0, t_end=0.9, ay=2.0, by=-1.8, cy=0.6, bx=0.0, cx=0.4,
+                 n_points=28, rmse=0.001, missed_fall_t=1.2)
+    saved = flight.model_copy(update={"returned_to_hand_t": 1.4})
+    assert derive_events([flight], 0.6, rules=3)[1] == []
+    assert len(derive_events([saved], 0.6, rules=3)[1]) == 1
+
+
+def test_a_missed_flight_survives_saving_on_any_clock():
+    clip, dets = _after_contact(speed=0.4, sideways=0.0)
+    early = [d.model_copy(update={"t": d.t - 100.0}) for d in dets]
+    result = analyze_detections(early)
+    assert len(result.drops) == 1
+    assert SessionResult.model_validate_json(result.model_dump_json()) == result

@@ -373,7 +373,6 @@ def analyze_detections(
         dets, arcs, hand_line, cfg.resid_tol, link_max_dt=cfg.link_max_dt,
         g_range=cfg.g_range, min_points=cfg.min_points, min_duration=cfg.min_duration,
     )
-    arcs = mark_missed_flights(dets, arcs, hand_line, cfg.resid_tol)
     result = _events_from_arcs(arcs, t_last, cfg, hand_line_override=hand_line)
     if whole_recording and cfg.recover_regular_cascades and len(result.runs) >= 2:
         from juggletrack.arcs.cascade import recover_cascade
@@ -413,6 +412,12 @@ def analyze_detections(
             if witnessed_cascade(result, candidate, dets, cfg):
                 result = candidate
                 result.meta["crossing_flights_recovered"] = 1
+    # Last, on the final flights. The passes above skip a recording that has a drop.
+    marked = mark_missed_flights(dets, result.arcs, result.hand_line_y, cfg.resid_tol)
+    if any(a.missed_fall_t is not None for a in marked):
+        meta = result.meta
+        result = _events_from_arcs(marked, t_last, cfg, hand_line_override=result.hand_line_y)
+        result.meta.update(meta)
     if whole_recording and cfg.estimate_contact_times and result.runs and result.catches is None:
         from juggletrack.events.contact_motion import timed_catches
 

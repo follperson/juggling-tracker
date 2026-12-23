@@ -7,7 +7,8 @@ caught ball stops in the hand, a missed ball keeps part of its speed and
 falls on freely.
 
 A ball that comes to rest inside the picture stays undecided here. The boxes
-alone cannot tell a floor from a hand that reached down for a low save.
+alone cannot tell a floor from a hand that reached down for a low save. A
+ball passed down to a lower hand falls freely as well, and stays a catch.
 """
 from __future__ import annotations
 
@@ -20,7 +21,8 @@ from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import hand_line_crossings
 from juggletrack.types import Arc, Detection
 
-# The flight must have ended at the hand: at most this long before the hand line.
+# The flight must have ended at the hand: at most this long before the hand line. A
+# flight that was split at its top ends earlier.
 _TOUCH_WINDOW_S = 0.25
 # Seconds after the flight in which the fall must start, and in which it is followed.
 _START_WINDOW_S = 0.18
@@ -45,6 +47,8 @@ _GRAVITY_SHARE = (0.7, 2.0)
 # A caught ball is seen after the fall, behind where a free ball would be.
 _STOP_WINDOW_S = 0.14
 _STOP_SHARE = 0.6
+# Distance in x that tells the two hands apart.
+_HAND_REACH = 0.1
 
 
 @dataclass(frozen=True)
@@ -148,7 +152,7 @@ def _ends_at_hand(arc: Arc, hand: float) -> bool:
 
 def _passes_hand(fall: _Fall, arc: Arc, boxes: np.ndarray, hand: float, gravity: float,
                  tol: float) -> bool:
-    """True if the ball was touched, fell freely past the hand, and no box shows it held."""
+    """True if a touched ball fell freely past the hand and no box shows that it stopped."""
     t_end = fall.times[-1]
     span = t_end - fall.times[0]
     x, y = fall.at(t_end)
@@ -167,6 +171,19 @@ def _passes_hand(fall: _Fall, arc: Arc, boxes: np.ndarray, hand: float, gravity:
     return not held.any()
 
 
+def _hand_below(fall: _Fall, arc: Arc, arcs: list[Arc], hand: float) -> float:
+    """Height the ball must fall past: the hand line, or the other hand if that is lower.
+
+    A ball passed down to a lower hand crosses the hand line in free fall.
+    """
+    x = fall.at(fall.times[-1])[0]
+    if abs(x - arc.x_at(arc.t_end)) <= _HAND_REACH:
+        return hand
+    throws = [a.y_at(a.t_start) for a in arcs
+              if a.by < 0 and abs(a.x_at(a.t_start) - x) <= _HAND_REACH]
+    return max(hand, median(throws)) if throws else hand
+
+
 def mark_missed_flights(dets: list[Detection], arcs: list[Arc], hand: float,
                         tol: float) -> list[Arc]:
     """Mark each flight that ended at the hand while its ball fell on.
@@ -183,7 +200,8 @@ def mark_missed_flights(dets: list[Detection], arcs: list[Arc], hand: float,
     for arc in arcs:
         if _ends_at_hand(arc, hand):
             fall = _fall_after(arc, arcs, boxes, gravity, tol)
-            if fall is not None and _passes_hand(fall, arc, boxes, hand, gravity, tol):
+            if fall is not None and _passes_hand(
+                    fall, arc, boxes, _hand_below(fall, arc, arcs, hand), gravity, tol):
                 found.append((arc, fall))
 
     missed: dict[int, float] = {}

@@ -54,7 +54,7 @@ class Arc(BaseModel):
 
     # Last time the boxes showed the ball falling freely past the hand after
     # this flight ended there. Such a flight is a miss, not a catch.
-    missed_fall_t: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    missed_fall_t: float | None = Field(default=None, allow_inf_nan=False)
 
     @model_serializer(mode="wrap")
     def _serialize_arc(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -74,8 +74,9 @@ class Arc(BaseModel):
     def reached_floor(self, rules: int) -> bool:
         return rules == 4 and self.floor_rest_t is not None and self.floor_rest_t > self.t_end
 
-    def fell_past_hand(self) -> bool:
-        return self.missed_fall_t is not None and self.missed_fall_t > self.t_end
+    def fell_past_hand(self, rules: int) -> bool:
+        """The video evidence of a low save outranks the boxes."""
+        return self.missed_fall_t is not None and not self.has_controlled_return(rules)
 
     def peer_hand_heights(self) -> tuple[float, float]:
         """Heights at which this arc's first and last observations place a hand."""
