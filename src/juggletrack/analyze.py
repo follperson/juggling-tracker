@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from juggletrack.arcs.extract import (
     ARC_DEDUP_OVERLAP_FRAC,
     ARC_DEDUP_TRAJ_TOL,
+    ball_box,
     dedup_parallel_arcs,
     extract_arcs,
     picture_shape,
@@ -363,11 +364,13 @@ def analyze_detections(
     before_gravity: list[Arc] = []
     initial = (extract(before_stitch=before_stitch, before_gravity=before_gravity)
                if revisit else extract())
-    arcs = dedup_parallel_arcs(
-        initial, overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,
-    )
+    dedup = partial(dedup_parallel_arcs, overlap_frac=cfg.arc_dedup_overlap_frac,
+                    traj_tol=cfg.arc_dedup_traj_tol)
+    arcs = dedup(initial, ball=ball_box(dets))
     t_last = max(d.t for d in dets)
-    hand_line = estimate_hand_line(arcs)
+    # One flight of two that are close together shows the hands. The second can be
+    # cut in the air by the edge of a live window, and its end would move the line.
+    hand_line = estimate_hand_line(dedup(arcs))
     arcs = trim_hand_carry(
         dets, arcs, hand_line, cfg.resid_tol, link_max_dt=cfg.link_max_dt,
         g_range=cfg.g_range, min_points=cfg.min_points, min_duration=cfg.min_duration,

@@ -9,11 +9,20 @@ from juggletrack.events.periodicity import periodicity_score
 from juggletrack.types import Arc, CatchEvent, Run, ThrowEvent
 
 
+# Throws no further apart than this, in seconds, are one moment: both hands throw
+# together. Even fast patterns leave about 0.2 s between throws that alternate.
+_TOGETHER = 0.1
+
+
+def _throw_gaps(times: list[float]) -> np.ndarray:
+    """Times between throws, where balls thrown together count as one throw."""
+    gaps = np.diff(sorted(times))
+    return gaps[gaps > _TOGETHER]
+
+
 def estimate_period(throws: list[ThrowEvent], default: float = 0.5) -> float:
-    if len(throws) < 3:
-        return default
-    ts = sorted(e.t for e in throws)
-    return float(np.median(np.diff(ts)))
+    gaps = _throw_gaps([e.t for e in throws])
+    return float(np.median(gaps)) if len(gaps) >= 2 else default
 
 
 def arc_landing_t(arc: Arc, hand_line: float) -> float:
@@ -67,7 +76,8 @@ def segment_runs(
         start_t = run_throws[0]
         end_t = flight_span_end(group, hand_line)
         assert end_t is not None  # groups are nonempty
-        p = float(np.median(np.diff(run_throws))) if len(run_throws) >= 3 else None
+        gaps = _throw_gaps(run_throws)
+        p = float(np.median(gaps)) if len(run_throws) >= 3 and len(gaps) else None
         # Score periodicity over the arcs' OWN span (min t_start .. max
         # arc-end), not [start_t, end_t]: detect_drops later moves end_t to
         # the run's first drop, which can land mid-group -- throws the
