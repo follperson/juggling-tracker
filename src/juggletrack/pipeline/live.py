@@ -64,8 +64,8 @@ def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list
     if run_history:
         label = "primary history: " if hasattr(state, "supplemental_catches_total") else "history: "
         lines.append(label + ", ".join(str(c) for c in run_history[-5:]))
-    # Confirmations can arrive after a run closes. Keep the streak the
-    # juggler saw, and account for the difference only between runs.
+    # A confirmation outside every streak counts in the total only. Account
+    # for the difference between runs, when the total is on screen.
     if not state.run_active and len(run_history) == state.runs_completed:
         total = getattr(state, "primary_catches_total", state.catches_total)
         other = total - sum(run_history)
@@ -311,7 +311,6 @@ def run_live(
     frame_ts: list[float] = []
     fps_ema = 0.0
     run_history: list[int] = []
-    best_run = 0
     stream_ended = False
     stop_reason = "source_end"
     last_frame_idx: int | None = None
@@ -485,13 +484,12 @@ def run_live(
                     source_pts_s=drop_pts,
                 )
 
-            if state.runs_completed > len(run_history):
+            if state.runs_completed:
+                # Read every record again: a closed streak can still gain a catch.
                 records = analyzer.run_records
                 if practice is not None:
                     practice.primary_runs = records
-                for run in records[len(run_history):]:
-                    run_history.append(run.catches)
-                    best_run = max(best_run, run.catches)
+                run_history = [run.catches for run in records]
 
             draw_hand_line(frame, state.hand_line_y)
             if dets:
@@ -519,7 +517,7 @@ def run_live(
                 label = "Pending primary catches" if color is not None else "Pending catches"
                 hud.insert(1, f"{label}: {len(analyzer.pending_catch_times)}")
             if run_history and not state.run_active:
-                hud.append(f"Best primary run: {best_run} catches")
+                hud.append(f"Best primary run: {max(run_history)} catches")
             if display and practice is not None:
                 if hint := practice.hint(state):
                     hud.insert(1, hint)

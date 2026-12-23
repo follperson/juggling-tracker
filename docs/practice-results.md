@@ -404,7 +404,8 @@ The window now shows one other catch during the break. The displayed
 breakdown accounted for the automatic total on all 60 affected idle
 frames, up from zero on the previous version. This was one replay with
 a simulated window. The tracker still reports the same nine events.
-The late confirmation alone cannot establish which streak it belongs to.
+The section below on complete streak records gives such a catch to its
+streak, so history now shows four and five.
 
 ## Keeping the last and best run when practice stops
 
@@ -417,8 +418,7 @@ On the familiar long cascade, the recorded-clock live replay kept nine
 primary streaks. The last had 21 catches and the best had 49. All 208
 automatic confirmations kept their fitted paths and issue times. A
 half-rate phone replay had 12 confirmations, but only six belonged to
-streaks at close. Late confirmations stay in the total without rewriting
-a completed streak. These checks measure what the tracker retains. They
+streaks at close. These checks measure what the tracker retains. They
 do not establish the true streak lengths.
 
 ## Correcting a streak after a slip

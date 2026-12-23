@@ -218,6 +218,7 @@ def test_catches_confirmed_after_the_close_reach_the_streak():
     assert [r.catches for r in later] == [6]
     assert (later[0].start_t, later[0].end_t) == (at_close.start_t, at_close.end_t)
     assert later[0].throws > at_close.throws
+    assert at_close.last_catch_t < later[0].last_catch_t < 5.0 < later[0].end_t
     assert analyzer.finalize().catches_total == 6
     assert [r.catches for r in analyzer.run_records] == [6]
 
@@ -259,6 +260,7 @@ def test_streak_starts_when_its_first_ball_is_seen_not_at_a_fitted_launch_before
 
     record, = analyzer.run_records
     assert record.start_t == pytest.approx(0.9)
+    assert record.last_catch_t == pytest.approx(4.3)
     assert (record.catches, record.throws) == (7, 7)
 
 
