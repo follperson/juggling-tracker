@@ -32,6 +32,9 @@ _SEED_SPAN_S = (0.06, 0.24)
 _MAX_DROPOUT_S = 0.11
 _MIN_FRAMES = 5
 _MIN_SPAN_S = 0.12
+# Fit tolerances between the end of the fall and the flight's own continuation. A
+# fall that stays on it was not touched: the fit of the flight ended too early.
+_BEND = 2.0
 # Downward speed left after the touch, as a share of the speed before it. A ball
 # that stopped in the hand can sink with it as fast as it would fall.
 _SPEED_KEPT = 0.15
@@ -108,9 +111,10 @@ def _fall_after(arc: Arc, arcs: list[Arc], boxes: np.ndarray, gravity: float,
         # Boxes on a flight that was already under way show another ball.
         if other.id != arc.id and other.t_start <= arc.t_end - 0.1 and other.t_end >= arc.t_end:
             dt = after[:, 0] - other.t_start
+            y = other.ay * dt**2 + other.by * dt + other.cy
             free &= ~((after[:, 0] <= other.t_end + 0.1)
                       & (np.abs(other.bx * dt + other.cx - after[:, 1]) < 2 * tol)
-                      & (np.abs(other.ay * dt**2 + other.by * dt + other.cy - after[:, 2]) < 2 * tol))
+                      & (np.abs(y - after[:, 2]) < 2 * tol))
     source = lo + np.flatnonzero(free)
     after = after[free]
     dt = after[:, 0] - arc.t_end
@@ -139,15 +143,17 @@ def _fall_after(arc: Arc, arcs: list[Arc], boxes: np.ndarray, gravity: float,
 def _ends_at_hand(arc: Arc, hand: float) -> bool:
     crossings = hand_line_crossings(arc, hand)
     return (crossings is not None and crossings[1] <= arc.t_end + _TOUCH_WINDOW_S
-            and arc.vy_at(arc.t_end) > 0 and arc.y_at(arc.t_end) <= hand + FLOOR_MARGIN)
+            and arc.vy_at(arc.t_end) > 0)
 
 
-def _passes_hand(fall: _Fall, arc: Arc, boxes: np.ndarray, hand: float, gravity: float) -> bool:
-    """True if the ball fell freely past the hand and no box shows it held."""
+def _passes_hand(fall: _Fall, arc: Arc, boxes: np.ndarray, hand: float, gravity: float,
+                 tol: float) -> bool:
+    """True if the ball was touched, fell freely past the hand, and no box shows it held."""
     t_end = fall.times[-1]
     span = t_end - fall.times[0]
     x, y = fall.at(t_end)
     if (span < _MIN_SPAN_S or y <= hand + FLOOR_MARGIN / 2
+            or np.hypot(arc.x_at(t_end) - x, arc.y_at(t_end) - y) < _BEND * tol
             or fall.start_vy < _SPEED_KEPT * arc.vy_at(fall.times[0])
             or not _GRAVITY_SHARE[0] <= fall.y[0] / gravity <= _GRAVITY_SHARE[1]
             or boxes[-1, 0] < t_end + _STOP_WINDOW_S):
@@ -177,7 +183,7 @@ def mark_missed_flights(dets: list[Detection], arcs: list[Arc], hand: float,
     for arc in arcs:
         if _ends_at_hand(arc, hand):
             fall = _fall_after(arc, arcs, boxes, gravity, tol)
-            if fall is not None and _passes_hand(fall, arc, boxes, hand, gravity):
+            if fall is not None and _passes_hand(fall, arc, boxes, hand, gravity, tol):
                 found.append((arc, fall))
 
     missed: dict[int, float] = {}

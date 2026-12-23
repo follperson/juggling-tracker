@@ -95,3 +95,17 @@ def test_a_flight_split_at_its_top_is_not_a_touch():
     later = Detection(frame_idx=150, t=5.0, x=0.1, y=0.1)
     marked = mark_missed_flights([*descent, later], [*whole[:3], split], 0.6, 0.02)
     assert [a.missed_fall_t for a in marked] == [None] * 4
+
+
+def test_a_touch_below_the_estimated_hand_line_is_still_a_miss():
+    """The live hand line moves from one analysis to the next, the missed ball does not."""
+    whole = [Arc(id=i, t_start=i, t_end=i + 0.96, ay=2.0, by=-1.8, cy=0.6, bx=0.0, cx=0.2 * i,
+                 n_points=29, rmse=0.001) for i in range(4)]
+    missed = whole[3]
+    fall = [Detection(frame_idx=119 + i, t=missed.t_end + i / 30, x=0.6,
+                      y=missed.y_at(missed.t_end) + 0.8 * i / 30 + 2.0 * (i / 30) ** 2)
+            for i in range(1, 8)]
+    later = Detection(frame_idx=150, t=5.0, x=0.1, y=0.1)
+    for hand in (0.6, 0.7):
+        marked = mark_missed_flights([*fall, later], whole, hand, 0.02)
+        assert [a.id for a in marked if a.missed_fall_t is not None] == [missed.id]
