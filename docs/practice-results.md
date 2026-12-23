@@ -404,8 +404,28 @@ The window now shows one other catch during the break. The displayed
 breakdown accounted for the automatic total on all 60 affected idle
 frames, up from zero on the previous version. This was one replay with
 a simulated window. The tracker still reports the same nine events.
-The section below on complete streak records gives such a catch to its
-streak, so history now shows four and five.
+
+## Giving a late catch to its own streak
+
+A catch can be confirmed after its streak closed. The saved streak then
+missed it, although the session total was right. A start could also lie
+seconds too early. A fit that saw only the fall places the throw before the
+ball was in view, and the window can still hold throws of the last streak.
+
+We replayed 60 saved recordings with the default counter on the recorded
+clock and gave each confirmed event to a streak by its own time. Before, 74
+of 99 streaks held exactly their own catches, and 18 of 2,808 catches were
+in no streak. Eighteen streaks started before the first detection and 15
+inside the streak before them. Now all 99 streaks hold their own catches
+and drops, and no start has either fault. Session totals, event times and
+confirmation times did not change.
+
+A number in `history` can now rise during a break. On nine labelled phone
+recordings the first saved streak of a run still starts about 0.6 s from the
+true first throw at the median, because the tracker misses early flights. A
+start can also be a few tenths of a second later than before when the first
+ball was seen late in its flight. The tracker finds no more catches than it
+did.
 
 ## Keeping the last and best run when practice stops
 

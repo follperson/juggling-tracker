@@ -239,9 +239,9 @@ def _flight(i, launch, landing, seen_from=None):
     )
 
 
-def _replay_flights(monkeypatch, visible, until):
+def _replay_flights(monkeypatch, visible, until, analyzer=None):
     """Analyze scripted flights. ``visible`` gives those a window at the current time finds."""
-    analyzer = RealtimeAnalyzer()
+    analyzer = analyzer or RealtimeAnalyzer()
     monkeypatch.setattr(realtime, "analyze_detections", lambda *_a, **_k: SessionResult(
         arcs=[a for a in visible(analyzer._now) if a.t_end <= analyzer._now], hand_line_y=HAND,
         meta={"t_last": analyzer._now},
@@ -277,3 +277,22 @@ def test_new_streak_does_not_start_with_the_flights_of_the_last_one(monkeypatch)
     assert following.start_t == pytest.approx(6.5)
     assert (closed.catches, following.catches) == (5, 4)
     assert (closed.throws, following.throws) == (5, 4)
+
+
+def test_late_catch_goes_to_its_own_streak_while_the_next_one_is_open(monkeypatch):
+    """The last landing of the first streak is found only after the second one opened."""
+    first = [_flight(i, 1 + 0.5 * i, 2 + 0.5 * i) for i in range(5)]
+    second = [_flight(10 + i, 6.1 + i, 7.1 + i) for i in range(4)]
+    shown = []
+
+    def visible(now):
+        shown.append((analyzer.current_streak, [r.catches for r in analyzer.run_records]))
+        return (first if now > 9.5 else first[:-1]) + second
+
+    analyzer = RealtimeAnalyzer()
+    _replay_flights(monkeypatch, visible, until=15.0, analyzer=analyzer)
+
+    late = next(i for i, (_, saved) in enumerate(shown) if saved == [5])
+    assert shown[late - 1] == (1, [4])
+    assert shown[late] == (1, [5])
+    assert [(r.catches, r.throws) for r in analyzer.run_records] == [(5, 5), (4, 4)]
