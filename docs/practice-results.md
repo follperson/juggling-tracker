@@ -199,6 +199,22 @@ of 36 missing airborne positions on noisy compressed controls. These
 results describe review on development material. Count accuracy and
 performance on new cameras remain unverified.
 
+A thin finger can move with a ball while most of the background stays
+still. The overlay now skips an estimate when it sees a connected strip
+of pixels traveling with the ball from its center into the surrounding
+background. An earlier estimate in the same gap can still appear. If the
+ball moves by a radius or less between frames, the overlapping images
+leave too little evidence for this check.
+
+In 264 simulated clips with three missing detections each, rings on held
+balls fell from 88 to 74 across 512 held positions. The overlay kept the
+same 74 of 280 airborne positions. All 14 removals came from uncompressed
+portrait clips. In a separate simulation with 360 paired throws and
+holds, held rings fell from 189 to 127 across 1,080 held positions.
+All 279 marked airborne positions out of 1,080 kept their centers.
+These tests cover the optional display only. They show no improvement
+in catch counts or evidence of transfer to new jugglers.
+
 ## Ending before a ball is parked
 
 Holding a ball still after practice can remove earlier detections from
