@@ -104,6 +104,8 @@ def test_shaking_before_a_run_does_not_remove_it(metres, balls):
         ([(3, 0.5)] * 4, 5, 5),  # a caller's limit never rises
         ([(6, 0.5)] * 3 + [(14, 0.5)], 16, 8),  # one false curve does not move it
         ([(3, 0.5)] * 4 + [(12, 0.2)] * 9, 16, 8),  # shakes are too short to count
+        ([(3, 0.35)] * 4 + [(12, 0.2)] * 9, 16, 8),  # quick throws are longer than shakes
+        ([(3, 0.5)] * 4 + [(12, 0.35)] * 9, 16, 8),  # longer throws outweigh slower shakes
         ([(3, 0.5)] * 3 + [(12, 0.2)] * 9, 16, 15.6),  # three throws do not outweigh them
         ([(3, 0.2)] * 4, 16, 8),  # short flights count where nothing else does
     ],

@@ -27,10 +27,12 @@ _GRAVITY_BAND = 0.3
 # heights per second squared is 9.81 over the height in metres that the frame
 # shows at the juggler, so this one is a view 1.23 m high.
 _USUAL_G_MAX = 8.0
-# A ball that is held and shaken also tops out like a flight. A thrown ball that
-# is up for this many seconds rises 20 cm, whatever the camera distance, and a
-# shaken one seldom moves that far.
-_THROW_S = 0.4
+# A ball that is held and shaken also tops out like a flight, but a shake is
+# short. In a view of up to 2.5 m, one that is seen for 0.4 s has more gravity
+# than a throw only if the ball moves about 11 cm or more each way, and one that
+# is seen for 0.3 s only from about 6 cm. So flights this long count first (see
+# fit_gravity_range).
+_THROW_S = (0.4, 0.3)
 
 # A bin's detections only chain into one "occupancy run" while consecutive
 # timestamps are within this many seconds of each other (see
@@ -296,13 +298,16 @@ def fit_gravity_range(
 
     The default limit is high enough for a close camera. In a wider view it also
     admits a curve that joins two balls, and a ball that is shaken fast. Shakes
-    can outnumber the throws, so where four flights last `_THROW_S`, only those
-    count. Four flights are enough evidence of the view, as in `_gravity_prune`.
-    The limit never rises.
+    can outnumber the throws, so the long flights decide: those of the first
+    length in `_THROW_S` if there are four, else those of the second if there
+    are four, else all flights. Four flights are enough evidence of the view, as
+    in `_gravity_prune`. The limit never rises.
     """
-    thrown = [ay for ay, s in zip(ays, seconds) if s >= _THROW_S]
-    if len(thrown) >= 4:
-        ays = thrown
+    for shortest in _THROW_S:
+        thrown = [ay for ay, s in zip(ays, seconds) if s >= shortest]
+        if len(thrown) >= 4:
+            ays = thrown
+            break
     if len(ays) < 4:
         return g_range
     measured = (1 + _GRAVITY_BAND) * 2 * float(np.median(ays))
