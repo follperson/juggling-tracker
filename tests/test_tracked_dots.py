@@ -82,6 +82,26 @@ def test_suppresses_marks_without_visible_free_flight(visibility):
     assert marked_frames(result) == []
 
 
+@pytest.mark.parametrize(
+    ("indices", "clearance", "expected"),
+    [
+        (range(7), 0, []),  # a thin finger follows the ball through the gap
+        (range(3, 7), 0, [2]),  # contact halfway through the gap
+        (range(3, 4), 0, [2, 3, 4]),  # a finger passes once
+        (range(7), 4, [2, 3, 4]),  # nearby motion stays separate
+    ],
+)
+def test_narrow_grip_during_missing_detections(indices, clearance, expected):
+    frames, detections, arc, centers = scene()
+    for i in indices:
+        x, y = centers[i]
+        start = (x, y + RADIUS + clearance)
+        cv2.line(frames[i][2], start, (x, y + 4 * RADIUS), (112, 132, 145), 2)
+
+    result = tracked(frames, detections, [0] * 4, {0: arc}, 0.95)
+    assert marked_frames(result) == expected
+
+
 def test_occupied_location_suppresses_only_its_mark():
     frames, detections, arc, centers = scene()
     x, y = centers[3]
