@@ -244,7 +244,7 @@ def analyze(
     recover_stable_apexes: bool = typer.Option(True,
         help="Recover additional witnessed flights in a stable cohort"),
     recover_noisy_flights: bool = typer.Option(False, "--recover-noisy-flights",
-        help="Experimental second pass for missed catches in a steady run with jittery detections."),
+        help="Experimental recovery for noisy flights or separate throws mistaken for one flight."),
     detections: Path | None = typer.Option(
         None, exists=True, dir_okay=False,
         help="Replay saved detections.jsonl instead of running the detector",
@@ -1558,7 +1558,7 @@ def live(
     device: str | None = typer.Option(None),
     display: bool = typer.Option(True, "--display/--no-display"),
     check_framing: bool = typer.Option(
-        False, "--check-framing", help="Experimental webcam warm-up before counting. Space starts practice.",
+        False, "--check-framing", help="Experimental webcam warm-up. P replays up to two seconds. Space starts practice.",
     ),
     max_frames: int | None = typer.Option(None, min=1),
     out: Path | None = typer.Option(None, help="Directory to write live_session.json into"),

@@ -212,6 +212,16 @@ stationary synthetic controls. These are development checks with repeated
 backgrounds. They do not measure setup time or real camera motion. Keep
 the manual reset for small moves, large jumps and low-texture scenes.
 
+A proposed automatic top-edge hint also fired in 19 of 32 new negative
+controls involving camera motion or shadows. We dropped that change.
+Instead, press `p` after catching the ball to review the last toss with
+both image edges clear. In a scripted 30 fps webcam loop on one familiar
+single-ball drill, the juggler could bring back 8 of 8 marked apex frames
+with one keypress, up from 0 of 8. One apex was cut off at the top. Replay
+showed the clipping. It could not recover missing pixels. The same check
+passed on 11 digital crops of those throws. These are repeated views of
+one recording. We have yet to measure whether people need fewer retries.
+
 Next, counterbalance setup with and without hints on portrait and landscape
 cameras. Time from preview to the first fully visible run, count retries,
 and review missed clipping and unnecessary prompts against original video.

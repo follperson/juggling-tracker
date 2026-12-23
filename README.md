@@ -49,9 +49,17 @@ near an edge, the preview may suggest tilting up or stepping back. When
 the background shifts across both sides of the preview, the check can
 clear the old hint and start fresh. If the hint sticks after you move
 the camera, press `r` to reset it. **Inconclusive** means you
-should check that your hands and the highest point are visible yourself.
-Poor contrast can look like clipping. Press Space to start counting from
-the next frame or `q` to cancel. Warm-up throws stay out of the session
+check your framing yourself. Poor contrast can look like clipping.
+
+After a catch, press `p` to see the last two seconds of warm-up at half
+speed. Check for space above the ball and around your hands. Replay uses
+up to 121 preview frames held in memory. It cannot show anything outside
+the camera view. Press `p` again or let the replay finish to return to
+the live camera. Returning to live or pressing `r` clears the replay
+and the old hint.
+
+Press Space even during replay to start counting from the next fresh
+camera frame, or `q` to cancel. Warm-up throws stay out of the session
 and the frame limit. This requires a display and a webcam index.
 
 If a slip earned an extra catch, focus the live window during the break.
@@ -288,13 +296,18 @@ directory. Keep the original result so you can compare the overlays.
 uv run juggletrack analyze practice.mp4 --recover-noisy-flights --out review-steady
 ```
 
-This experimental option looks for extra flights inside one steady run with
-at least 12 counted catches and no reported drop. It uses a longer stretch of
-motion to follow each ball through a crossing and checks for a hold or rethrow
-near the receiving hand. The terminal says how many catches it added. Check
-them against the video, especially after a slip. Another ball near the hand
-can be misleading. The extra pass takes time and runs only during offline
-analysis. [Results and limits](docs/practice-results.md#missed-catches-in-a-steady-run)
+This experimental option checks for two kinds of undercount during offline
+analysis. In a single steady run with at least 12 counted catches and no
+reported drop, it follows each ball through crossings using a longer stretch
+of motion. It also checks for separate throws that the tracker joined into
+one implausibly flat flight. That check can help in shorter runs, including
+a run after a restart. It needs a counted catch on either side of the gap
+and evidence of a hold or rethrow at each new landing.
+
+The terminal says how many catches the extra pass added. Check them against
+the video, especially after a slip. Another ball near the hand can be
+misleading. Removing the flat flight can shorten the reported run.
+[Results and limits](docs/practice-results.md#missed-catches-in-a-steady-run)
 
 ### Review a missed brightly colored ball
 
