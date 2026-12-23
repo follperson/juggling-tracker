@@ -49,18 +49,25 @@ class Arc(BaseModel):
     # Retain the fitted depth and the source time through which we checked.
     returned_to_hand_t: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
+    # Time the video confirmed a continuous descent and rest on the floor.
+    floor_rest_t: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
     @model_serializer(mode="wrap")
     def _serialize_arc(self, handler: SerializerFunctionWrapHandler) -> dict:
         """Leave optional carry evidence out of an ordinary flight, so every value
         a saved arc holds is a number."""
         data = handler(self)
-        for name in ("carry_fit_start_y", "carry_fit_end_y", "returned_to_hand_t"):
+        for name in ("carry_fit_start_y", "carry_fit_end_y", "returned_to_hand_t", "floor_rest_t"):
             if data.get(name, 0.0) is None:
                 del data[name]
         return data
 
     def has_controlled_return(self, rules: int) -> bool:
-        return rules == 3 and self.returned_to_hand_t is not None and self.returned_to_hand_t > self.t_end
+        returned = self.returned_to_hand_t
+        return rules in (3, 4) and returned is not None and returned > self.t_end
+
+    def reached_floor(self, rules: int) -> bool:
+        return rules == 4 and self.floor_rest_t is not None and self.floor_rest_t > self.t_end
 
     def peer_hand_heights(self) -> tuple[float, float]:
         """Heights at which this arc's first and last observations place a hand."""
@@ -145,7 +152,8 @@ class Run(BaseModel):
     #    and a drop is judged at the hand height of the run's other flights.
     # 3: a witnessed return in the source video can establish a low catch
     #    beyond the usual floor margin. Only revised runs need this rule.
-    event_rules: Literal[1, 2, 3] = 1
+    # 4: also reject a credited flight tracked to rest on the floor.
+    event_rules: Literal[1, 2, 3, 4] = 1
 
 
 class ColorRecoveredRun(Run):

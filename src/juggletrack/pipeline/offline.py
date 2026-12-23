@@ -127,6 +127,7 @@ def run_offline(
     recovery_profiles: list[BallProfile] | None = None,
     profile_motion_recovery: bool = False,
     recover_low_catches: bool = False,
+    check_floor_y: float | None = None,
     validate_source_frames: bool = False,
     from_s: float = 0.,
 ) -> OfflineRun:
@@ -156,6 +157,8 @@ def run_offline(
 
     if not math.isfinite(from_s) or from_s < 0:
         raise AnalysisStartError("analysis start must be finite and nonnegative")
+    if check_floor_y is not None and not 0 < check_floor_y < 1:
+        raise ValueError("floor level must be between 0 and 1, exclusive")
     if type(profile_motion_recovery) is not bool:
         raise ValueError("profile motion recovery must be a boolean")
     if recovery_profiles is not None:
@@ -214,6 +217,10 @@ def run_offline(
         session = supplement_registered_runs(video_path, info, session, recovery_profiles,
                                             config or AnalyzeConfig(),
                                             profile_motion_recovery=profile_motion_recovery)
+    if check_floor_y is not None:
+        from juggletrack.pipeline.floor import check_floor
+
+        session = check_floor(video_path, dets, session, check_floor_y, config or AnalyzeConfig())
     if isinstance(source, list) and validate_source_frames:
         if ("decoded_end_exclusive_t" not in session.meta
                 and any(d.frame_idx >= info.frame_count for d in source)):

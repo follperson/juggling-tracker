@@ -87,7 +87,8 @@ def derive_events(
         throws.append(ThrowEvent(t=t_throw, x=arc.x_at(t_throw), arc_id=arc.id))
         margin = CATCH_EXTRAPOLATION_MARGIN if rules == 1 else catch_witness_margin(t_catch - t_throw)
         witnessed = t_catch <= arc.t_end + margin
-        if witnessed and (arc.has_controlled_return(rules) or arc.y_at(arc.t_end) <= hand_line + floor_margin):
+        near_hand = arc.has_controlled_return(rules) or arc.y_at(arc.t_end) <= hand_line + floor_margin
+        if witnessed and near_hand and not arc.reached_floor(rules):
             catches.append(CatchEvent(t=t_catch, x=arc.x_at(t_catch), arc_id=arc.id))
 
     throws.sort(key=lambda e: e.t)
