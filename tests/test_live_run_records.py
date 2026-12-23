@@ -3,7 +3,7 @@ import pytest
 from juggletrack.pipeline import realtime
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig
 from juggletrack.sim import simulate_cascade
-from juggletrack.types import DropEvent, Run, SessionResult
+from juggletrack.types import Arc, DropEvent, Run, SessionResult
 from tests.test_realtime import _two_run_stream, frames_of, shift, stream_dets
 
 
@@ -194,3 +194,84 @@ def test_drop_first_seen_as_the_next_streak_closes_goes_to_the_earlier_one(monke
     close = next(i for i, s in enumerate(states) if s.runs_completed == 2)
     assert (states[close - 1].drops_total, states[close].drops_total) == (0, 1)
     assert [r.drops for r in analyzer.run_records] == [1, 0]
+
+
+def _noisy_short_streak():
+    """Eight throws whose last four landings a window first finds after the streak closed."""
+    return simulate_cascade(n_throws=8, noise=0.008, dropout=0.25, seed=8)
+
+
+def test_catches_confirmed_after_the_close_reach_the_streak():
+    analyzer = RealtimeAnalyzer()
+    by_frame = dict(enumerate(dets for _, dets in frames_of(_noisy_short_streak().detections)))
+    history = []
+    for i in range(330):
+        state = analyzer.feed(by_frame.get(i, []), i / 30)
+        records = analyzer.run_records
+        saved = sum(r.catches for r in records)
+        assert saved + analyzer.current_streak == state.catches_total
+        if records and records[0] not in history:
+            history.append(records[0])
+
+    at_close, *later = history
+    assert at_close.catches == 2
+    assert [r.catches for r in later] == [6]
+    assert (later[0].start_t, later[0].end_t) == (at_close.start_t, at_close.end_t)
+    assert later[0].throws > at_close.throws
+    assert analyzer.finalize().catches_total == 6
+    assert [r.catches for r in analyzer.run_records] == [6]
+
+
+HAND = 0.65
+
+
+def _flight(i, launch, landing, seen_from=None):
+    """A fitted flight between the hands, detected from ``seen_from`` until it lands."""
+    start = launch if seen_from is None else seen_from
+    apex, half = (launch + landing) / 2, (landing - launch) / 2
+    ay = 0.3 / half**2
+    return Arc(
+        id=i, t_start=start, t_end=landing, ay=ay, by=2 * ay * (start - apex),
+        cy=HAND - 0.3 + ay * (start - apex) ** 2,
+        bx=(0.2 if i % 2 else -0.2) / (landing - launch), cx=0.4 if i % 2 else 0.6,
+        n_points=12, rmse=0.002,
+    )
+
+
+def _replay_flights(monkeypatch, visible, until):
+    """Analyze scripted flights. ``visible`` gives those a window at the current time finds."""
+    analyzer = RealtimeAnalyzer()
+    monkeypatch.setattr(realtime, "analyze_detections", lambda *_a, **_k: SessionResult(
+        arcs=[a for a in visible(analyzer._now) if a.t_end <= analyzer._now], hand_line_y=HAND,
+        meta={"t_last": analyzer._now},
+    ))
+    for i in range(int(until * 30) + 1):
+        analyzer.feed([], i / 30)
+    return analyzer
+
+
+def test_streak_starts_when_its_first_ball_is_seen_not_at_a_fitted_launch_before_it(monkeypatch):
+    """The first flight was seen only as it fell, and its fit rises from before the recording."""
+    flights = [_flight(0, -2.5, 1.5, seen_from=0.9)] + [
+        _flight(i, 0.6 + 0.45 * i, 1.6 + 0.45 * i) for i in range(1, 7)
+    ]
+    analyzer = _replay_flights(monkeypatch, lambda now: flights, until=8.0)
+
+    record, = analyzer.run_records
+    assert record.start_t == pytest.approx(0.9)
+    assert (record.catches, record.throws) == (7, 7)
+
+
+def test_new_streak_does_not_start_with_the_flights_of_the_last_one(monkeypatch):
+    """A window joins the last flights of the closed streak to the first ones of the next."""
+    first = [_flight(i, 1 + 0.5 * i, 2 + 0.5 * i) for i in range(5)]
+    second = [_flight(10 + i, 6.5 + 1.2 * i, 7.5 + 1.2 * i) for i in range(4)]
+    analyzer = _replay_flights(
+        monkeypatch, lambda now: first if now < 7.5 else first[-2:] + second, until=15.0,
+    )
+
+    closed, following = analyzer.run_records
+    assert closed.start_t == pytest.approx(1.0)
+    assert following.start_t == pytest.approx(6.5)
+    assert (closed.catches, following.catches) == (5, 4)
+    assert (closed.throws, following.throws) == (5, 4)

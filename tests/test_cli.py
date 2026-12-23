@@ -692,6 +692,25 @@ def test_live_command_saves_the_drop_that_ended_a_streak(tmp_path):
     assert record["drops"] == saved["drops_total"] == 1
 
 
+def test_live_command_saves_catches_confirmed_after_the_streak_closed(tmp_path):
+    from juggletrack.cli import app
+
+    sim = simulate_cascade(n_throws=8, noise=0.008, dropout=0.25, seed=8)
+    video, dets, out = tmp_path / "late.mp4", tmp_path / "dets.jsonl", tmp_path / "live_out"
+    write_test_video(video, n_frames=330, fps=30.0)
+    save_detections_jsonl(sim.detections, dets)
+    result = runner.invoke(app, [
+        "live", str(video), "--detections", str(dets), "--no-display", "--out", str(out),
+    ])
+    assert result.exit_code == 0, result.output
+    assert "Primary runs: last 6 catches, best 6 catches" in result.output
+    assert "Other primary catches" not in result.output
+    saved = json.loads((out / "live_session.json").read_text())
+    record, = saved["primary_runs"]["records"]
+    assert record["end_reason"] == "close"
+    assert record["catches"] == saved["catches_total"] == 6
+
+
 def test_live_command_detections_with_webcam_index_rejected(workspace):
     """S7: --detections replays a saved detections.jsonl keyed by frame_idx
     against FILE-source frame timestamps (see FakeDetector); a webcam
