@@ -83,7 +83,7 @@ Whole-recording analysis also needs SciPy, and color recovery needs OpenCV.
 
 **The same recording can reach the detector in different colors.** FFmpeg's color
 converter follows a video's color tags from version 8.12 on. Older versions always
-use the BT.601 formula, which made most of the detector's training pictures.
+use the BT.601 formula, as did the project's Mac setup up to OpenCV 5.0.
 OpenCV's packages bundle different converters: version 5.0 has the old one on a Mac
 and the new one on Linux. HDR recordings change most. A phone's decoder may give
 yet other colors. That is not checked.
