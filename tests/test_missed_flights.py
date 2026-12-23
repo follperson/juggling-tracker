@@ -4,9 +4,10 @@ from collections import defaultdict
 import pytest
 
 from juggletrack.analyze import analyze_detections
+from juggletrack.events.missed import mark_missed_flights
 from juggletrack.pipeline.realtime import RealtimeAnalyzer
 from juggletrack.sim import CascadeParams, simulate_cascade
-from juggletrack.types import Detection
+from juggletrack.types import Arc, Detection
 
 # The floor lies below the picture, as it does when the camera frames the arms.
 PARAMS = CascadeParams(floor_y=1.5)
@@ -45,7 +46,7 @@ def _live(dets, fps=30.0):
 
 
 @pytest.mark.parametrize("fps", [30.0, 60.0])
-@pytest.mark.parametrize("speed, sideways", [(0.0, 0.0), (0.3, -0.4), (0.6, 0.4)])
+@pytest.mark.parametrize("speed, sideways", [(0.3, -0.4), (0.4, 0.0), (0.6, 0.4)])
 def test_a_ball_that_falls_on_after_touching_the_hand_is_a_drop(speed, sideways, fps):
     clip, dets = _after_contact(speed=speed, sideways=sideways, fps=fps)
     result = analyze_detections(dets)
@@ -54,7 +55,7 @@ def test_a_ball_that_falls_on_after_touching_the_hand_is_a_drop(speed, sideways,
     assert [run.end_reason for run in result.runs] == ["drop"]
 
 
-@pytest.mark.parametrize("speed, sideways", [(0.0, 0.0), (0.3, -0.4), (0.6, 0.4)])
+@pytest.mark.parametrize("speed, sideways", [(0.3, -0.4), (0.4, 0.0), (0.6, 0.4)])
 def test_live_counting_reports_the_same_drop(speed, sideways):
     clip, dets = _after_contact(speed=speed, sideways=sideways)
     analyzer, final = _live(dets)
@@ -72,12 +73,25 @@ def test_the_fall_is_one_drop_and_no_throw_when_the_other_balls_go_on():
 
 @pytest.mark.parametrize("motion", [
     pytest.param(dict(gravity=0.5), id="hand-sinks-out-of-the-picture"),
+    pytest.param(dict(gravity=1.0), id="hand-sinks-as-fast-as-a-ball-falls"),
     pytest.param(dict(stops_at=0.9), id="ball-stops-low"),
     pytest.param(dict(gravity=0.0), id="hand-holds-still"),
 ])
-def test_a_ball_that_does_not_fall_freely_stays_a_catch(motion):
+def test_a_ball_that_stops_in_the_hand_stays_a_catch(motion):
     clip, dets = _after_contact(speed=0.0, sideways=0.0, **motion)
     result = analyze_detections(dets)
     assert result.drops == []
     assert sum(run.catches for run in result.runs) == len(clip.catch_times) + 1
     assert _live(dets)[1].drops_total == 0
+
+
+def test_a_flight_split_at_its_top_is_not_a_touch():
+    """Its descent reaches a low hand. The depth of that fit decides, as for any other flight."""
+    whole = [Arc(id=i, t_start=i, t_end=i + 0.9, ay=2.0, by=-1.8, cy=0.6, bx=0.0, cx=0.2 * i,
+                 n_points=28, rmse=0.001) for i in range(4)]
+    split = whole[3].model_copy(update={"t_end": 3.5})
+    descent = [Detection(frame_idx=frame, t=frame / 30, x=0.6, y=whole[3].y_at(frame / 30))
+               for frame in range(106, 121) if whole[3].y_at(frame / 30) <= 0.8]
+    later = Detection(frame_idx=150, t=5.0, x=0.1, y=0.1)
+    marked = mark_missed_flights([*descent, later], [*whole[:3], split], 0.6, 0.02)
+    assert [a.missed_fall_t for a in marked] == [None] * 4
