@@ -92,3 +92,75 @@ def test_replay_announces_experimental_recovery(tmp_path):
     assert "Experimental recovery added 5 catches" in result.stderr
     session = SessionResult.model_validate_json((out / "analysis.json").read_bytes())
     assert session.runs[0].catches == 60
+
+
+def _separate_throws(*, hold_confidence=0.85, miss=None, terminal=False):
+    """Two short throws in the same direction, with longer flights around them."""
+    points = []
+    hand = 0.622
+
+    def point(t, x, y, confidence=0.85):
+        points.append(Detection(t=t, frame_idx=round(120 * t), x=x, y=y,
+                                w=0.015, h=0.02, confidence=confidence))
+
+    def toss(start, duration, x, velocity, top, ay):
+        for i in range(13):
+            dt = duration * i / 12
+            point(start + dt, x + velocity * dt, top + ay * (dt - duration / 2) ** 2)
+
+    surrounding = [(0., .18, .30), (.67, .84, -.29), (2.05, .81, -.28),
+                   (2.98, .17, .30), (3.64, .83, -.30), (4.30, .17, .30)]
+    for start, x, vx in (surrounding[:3] if terminal else surrounding):
+        toss(start, .64, x, vx, hand - .8 * .32 ** 2, .8)
+
+    # Extrapolated positions nearly coincide in the gap. Each flight has
+    # its own measured top. Their combined fit has ay below the gravity floor.
+    for i, start in enumerate((1.36, 2.037)):
+        x = .39 + .14 * (start - 1.36)
+        toss(start, .48, x, .14, .546, .62)
+        apex = start + .24
+        landing = apex + ((hand - .546) / .62) ** .5
+        if hold_confidence is not None:
+            for delay in (.195, .23):
+                point(landing + delay, x + .14 * (landing - start) + .025,
+                      hand + .017, hold_confidence)
+        if miss == i:
+            # A different prop near the hand cannot cancel a visible fall.
+            for delay in (.16, .20, .24):
+                t = landing + delay
+                point(t, x + .14 * (t - start), .546 + .62 * (t - apex) ** 2)
+    return sorted(points, key=lambda d: d.t)
+
+
+@pytest.mark.parametrize("motion", [True, False])
+def test_recover_two_throws_mistaken_for_a_single_flat_flight(motion):
+    dets = _separate_throws()
+    cfg = AnalyzeConfig(estimate_contact_times=motion)
+    base = analyze_detections(dets, cfg)
+    result = analyze_detections(dets, cfg.model_copy(update={"recover_noisy_flights": True}))
+    assert base.runs[0].catches == 6
+    assert any(2 * a.ay < cfg.g_range[0] for a in base.arcs)
+    assert result.hand_line_y == base.hand_line_y
+    assert len(result.runs) == 1 and not result.drops
+    assert result.runs[0].catches == 8
+    assert result.meta["noisy_flights_recovered"] == 2
+    before, after = reported_catches(base), reported_catches(result)
+    assert all(c in after for c in before)
+    old_ids = {c.arc_id for c in before}
+    assert [a for a in result.arcs if a.id in old_ids] == [a for a in base.arcs if a.id in old_ids]
+    assert [a.apex_t() for a in result.arcs if a.id not in old_ids] == pytest.approx([1.60, 2.277])
+
+
+@pytest.mark.parametrize("options", [
+    {"hold_confidence": None}, {"hold_confidence": 0.0},
+    {"miss": 0}, {"miss": 1}, {"miss": 1, "terminal": True},
+])
+def test_flat_flight_requires_evidence_at_both_receptions(options):
+    dets = _separate_throws(**options)
+    assert analyze_detections(dets, RECOVERY) == analyze_detections(dets)
+
+
+@pytest.mark.parametrize("options", [{"whole_recording": False}, {"recover_merged_flights": False}])
+def test_no_stitch_review_for_streaming_or_calibration(options):
+    dets = _separate_throws()
+    assert analyze_detections(dets, RECOVERY, **options) == analyze_detections(dets, **options)

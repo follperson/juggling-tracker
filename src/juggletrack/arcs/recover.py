@@ -1,9 +1,4 @@
-"""Conservative supplementary recovery from witnessed apexes in stable cohorts.
-
-Unlike replacing extraction seeds, this stage preserves all existing fitted
-arcs and the existing hand line. Proposals may be noisy; acceptance is separate.
-No reference labels or recording identities enter either stage.
-"""
+"""Recover witnessed apexes without replacing credited flights or moving the hand line."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -14,12 +9,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from juggletrack.arcs.extract import (
-    _Moments, _exact_margin, _link_fragments, _same_flight, assign_detections, filter_static_detections,
+    _Moments, _exact_margin, _flights_distorted_by_two_apex_merge, _link_fragments, _same_flight,
+    assign_detections, filter_static_detections,
 )
 from juggletrack.arcs.fit import fit_arc, points_array
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN
-from juggletrack.events.catches import derive_events, hand_line_crossings
-from juggletrack.types import Arc, Detection, Run
+from juggletrack.events.catches import derive_events, hand_line_crossings, landing_catches
+from juggletrack.types import Arc, Detection, Run, SessionResult
 
 if TYPE_CHECKING:
     from juggletrack.analyze import AnalyzeConfig
@@ -260,3 +256,59 @@ def recover_relinked_flights(
         for i in support:
             del free[i]
     return accepted
+
+
+def recover_flat_stitch(
+    result: SessionResult, before_stitch: list[Arc], dets: list[Detection], cfg: AnalyzeConfig,
+) -> list[Arc] | None:
+    """Revisit a missed reception when joining two flights flattened both tops."""
+    # A fit can pass the stitch residual check yet fail the gravity floor
+    # that both of its constituents had to clear before stitching.
+    flat = [a for a in result.arcs if 2 * a.ay < cfg.g_range[0]]
+    if len(flat) != 1:
+        return None
+    union = flat[0]
+    run = next((r for r in result.runs if union.id in r.arc_ids), None)
+    if not run or not run.period_s or run.end_reason == "drop":
+        return None
+    landings = [c.t for c in landing_catches(result) if c.arc_id in run.arc_ids]
+    if len(landings) < 2:
+        return None
+
+    # A long stitch can also suppress another prop during parallel-arc
+    # deduplication. Start with all of the original fits inside its span.
+    parts = [a for a in before_stitch if union.t_start <= a.t_start and a.t_end <= union.t_end]
+    if len(parts) < 2:
+        return None
+    first, last = parts[0], max(parts, key=lambda a: a.t_end)
+    if (first.t_start != union.t_start or last.t_end != union.t_end
+            or len(_flights_distorted_by_two_apex_merge(union, first, last, cfg.resid_tol)) != 2):
+        return None
+    kept = [a for a in result.arcs if a.id != union.id]
+    added = []
+    next_id = max(a.id for a in result.arcs) + 1
+    for part in parts:
+        if not cfg.g_range[0] <= 2 * part.ay <= cfg.g_range[1]:
+            return None
+        if any(_same_flight(part, a, cfg.arc_dedup_overlap_frac, cfg.arc_dedup_traj_tol, 5)
+               for a in kept + added):
+            return None
+        added.append(part.model_copy(update={"id": next_id + len(added)}))
+
+    dets = filter_static_detections(
+        [d for d in dets if d.confidence > 0], cell=cfg.static_cell, max_span_s=cfg.static_max_span_s,
+    )
+    arcs = sorted(kept + added, key=lambda a: a.t_start)
+    hand = result.hand_line_y
+    owners = assign_detections(dets, arcs, resid_tol=cfg.resid_tol)
+    by_id = {a.id: a for a in arcs}
+    for arc in added:
+        times = sorted({d.t for d, owner in zip(dets, owners) if owner == arc.id})
+        if (len(times) < max(2, cfg.min_points) or not times[0] < arc.apex_t() < times[-1]
+                or any(b - a > cfg.link_max_dt for a, b in pairwise(times))):
+            return None
+        roots = hand_line_crossings(arc, hand)
+        if (not roots or not landings[0] < roots[1] < landings[-1]
+                or not _seen_at_hand(arc, hand, roots[1], run.period_s, dets, owners, by_id, cfg)):
+            return None
+    return arcs
