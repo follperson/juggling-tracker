@@ -226,3 +226,20 @@ Next, counterbalance setup with and without hints on portrait and landscape
 cameras. Time from preview to the first fully visible run, count retries,
 and review missed clipping and unnecessary prompts against original video.
 Include a single high save, poor contrast, hand occlusion and camera moves.
+
+## Check training labels at the crop boundary
+
+A square crop used to discard a whole box if part fell outside. On a
+rendered example with four visible balls, clipping kept all four boxes,
+up from three. A fifth ball entirely outside the crop stayed excluded.
+
+For [#37](https://github.com/follperson/juggling-tracker/issues/37), a
+scripted frame with an airborne ball and an unverified held ball used to
+enter training with one box. Assembly now stops for review. Correcting
+that frame restored all 15 boxes across the sequence. A background
+distractor also triggered review and needed no extra box. When the
+detector missed the held ball entirely, both builds kept only 14 of 15.
+
+Review whole frames for both missing balls and false labels. Measure recall
+and false detections on independent recordings after matched retraining.
+These controls exercise data preparation only.

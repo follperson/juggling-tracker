@@ -17,7 +17,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from juggletrack.data.dataset import source_recording_id
+from juggletrack.data.dataset import (
+    autolabel_frame_index,
+    pending_review_frames,
+    source_recording_id,
+)
 
 MIN_EXPANSION_PX = 64.0
 JITTER_FRACTION = 0.15
@@ -69,7 +73,7 @@ def _axis_position(
     union (boxes spread across more of the frame than `side` allows — real
     on portrait footage with a wide vertical throw range) can't fit even
     without jitter, fall back to the offset that keeps the most boxes inside;
-    genuine outliers get dropped downstream, not silently mispositioned.
+    downstream clipping keeps any visible portion of the other boxes.
     """
     lo = max(0.0, union_hi - side)
     hi = min(float(img_dim - side), union_lo)
@@ -128,14 +132,19 @@ def crop_coco_source(
     margin: float = 0.35,
     seed: int = 0,
 ) -> dict:
+    """Crop into an empty directory and carry auto-label review flags forward."""
     src = Path(src_dir)
     out = Path(out_dir)
-    (out / "images").mkdir(parents=True, exist_ok=True)
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise ValueError(f"use an empty output directory: {out} already contains data")
 
     manifest_path = src / "manifest.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
     recording_id = source_recording_id(src, manifest=manifest)
     coco = json.loads((src / "annotations.json").read_text())
+    auto_labeled = (src / "review_manifest.json").exists()
+    pending = set(pending_review_frames(src, coco["images"]))
+    (out / "images").mkdir(parents=True, exist_ok=True)
     anns_by_image: dict[int, list[dict]] = {}
     for ann in coco["annotations"]:
         anns_by_image.setdefault(ann["image_id"], []).append(ann)
@@ -170,7 +179,9 @@ def crop_coco_source(
         assert cropped.shape[0] == side and cropped.shape[1] == side, (
             "crop fell outside image bounds"
         )
-        cv2.imwrite(str(out / "images" / im["file_name"]), cropped)
+        destination = out / "images" / im["file_name"]
+        if not cv2.imwrite(str(destination), cropped):
+            raise ValueError(f"cannot write image {destination}")
 
         out_images.append({
             "id": im["id"], "file_name": im["file_name"],
@@ -180,44 +191,56 @@ def crop_coco_source(
 
         for a in anns:
             bx, by, bw, bh = a["bbox"]
-            nx, ny = bx - x, by - y
-            # Normally guaranteed by the union logic above. The one exception
-            # is a box union spread across more of the frame than the square
-            # can cover (real on portrait footage with clustered-but-not-all
-            # boxes) — _axis_position's max-coverage fallback keeps most
-            # boxes, but true outliers land outside and are dropped here.
-            if nx < -1e-6 or ny < -1e-6 or nx + bw > side + 1e-6 or ny + bh > side + 1e-6:
+            # The square can cut through a ball when the whole action
+            # cannot fit, or when a fractional crop origin rounds to pixels.
+            left, top = max(bx, x), max(by, y)
+            right, bottom = min(bx + bw, x + side), min(by + bh, y + side)
+            if right <= left or bottom <= top:
                 n_boxes_dropped_oob += 1
                 continue
+            clipped_x = left > bx or right < bx + bw
+            clipped_y = top > by or bottom < by + bh
+            if auto_labeled and (clipped_x or clipped_y):
+                # Even a previously unflagged prediction can be background.
+                pending.add(autolabel_frame_index(im["file_name"]))
+            width = right - left if clipped_x else bw
+            height = bottom - top if clipped_y else bh
             out_annotations.append({
                 "id": next_ann_id,
                 "image_id": im["id"],
                 "category_id": a["category_id"],
-                "bbox": [nx, ny, bw, bh],
-                "area": bw * bh,
+                "bbox": [left - x, top - y, width, height],
+                "area": width * height,
                 "iscrowd": a.get("iscrowd", 0),
             })
             next_ann_id += 1
             ball_px_before.append(bw)
-            ball_px_after.append(bw)
+            ball_px_after.append(width)
             # "before" = relative to the full frame as YOLO actually sees it
             # pre-crop: letterboxing scales the LONGER side down to imgsz, so
             # the long side (not the width) is the right divisor for
             # portrait frames. "after" = relative to the (square) crop side.
             ball_rel_before.append(bw / max(img_w, img_h))
-            ball_rel_after.append(bw / side)
+            ball_rel_after.append(width / side)
 
-    (out / "annotations.json").write_text(json.dumps({
-        "images": out_images,
-        "annotations": out_annotations,
-        "categories": coco["categories"],
-    }))
+    # Write the review queue before making the crop available for assembly.
+    # Recrops need the frame numbers, not the private source video path.
+    if auto_labeled:
+        (out / "review_manifest.json").write_text(json.dumps({
+            "review_frames": sorted(pending),
+        }, indent=2))
 
     (out / "manifest.json").write_text(json.dumps({
         **{key: manifest[key] for key in ("citation", "source_video", "source_csv")
            if key in manifest},
         "recording_id": recording_id,
     }, indent=2))
+
+    (out / "annotations.json").write_text(json.dumps({
+        "images": out_images,
+        "annotations": out_annotations,
+        "categories": coco["categories"],
+    }))
 
     def median(xs: list[float]) -> float:
         return float(np.median(xs)) if xs else 0.0

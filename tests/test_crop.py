@@ -231,3 +231,52 @@ def test_crop_retains_recording_provenance_across_renames_and_recropping(tmp_pat
                              tmp_path / "ds")
     assert len(stats["train_sources"]) == 3
     assert stats["val_sources"] == []
+
+
+def test_clip_partial_box_and_review_new_auto_label_fragment(tmp_path):
+    from juggletrack.data.dataset import assemble_dataset
+
+    # The three leftmost balls anchor a 100px square. The fourth is cut in
+    # half and the last only touches the right edge.
+    boxes = [(0, 10, 10, 10), (0, 30, 10, 10), (0, 50, 10, 10),
+             (95, 30, 10, 10), (100, 70, 10, 10)]
+    src = make_source(tmp_path, "labels", [(200, 100, boxes)])
+    (src / "review_manifest.json").write_text(json.dumps({"review_frames": []}))
+    crop = tmp_path / "crop"
+    stats = crop_coco_source(src, crop)
+    assert stats["n_boxes"] == 4
+    assert stats["n_boxes_dropped_oob"] == 1
+    last = load_out(crop)["annotations"][-1]
+    assert last["bbox"] == [95, 30, 5, 10]
+    assert last["area"] == 50
+    with pytest.raises(ValueError, match="frame_000000.jpg"):
+        assemble_dataset([crop], tmp_path / "ds")
+    with pytest.warns(UserWarning, match="pending review"):
+        assemble_dataset([crop], tmp_path / "inspection", allow_pending_review=True)
+    label = next((tmp_path / "inspection/labels/train").glob("*.txt"))
+    assert list(map(float, label.read_text().splitlines()[-1].split())) == [0, .975, .35, .05, .1]
+
+
+def test_narrow_fragment_keeps_positive_yolo_height(tmp_path):
+    from juggletrack.data.dataset import assemble_dataset
+
+    boxes = [(10, 0, 10, 10), (30, 0, 10, 10), (50, 99.999999, 10, 10)]
+    src = make_source(tmp_path, "verified", [(100, 200, boxes)])
+    crop = tmp_path / "crop"
+    crop_coco_source(src, crop)
+    stats = assemble_dataset([crop], tmp_path / "ds")
+    assert stats["n_train_boxes"] == 3
+    label = next((tmp_path / "ds/labels/train").glob("*.txt"))
+    assert float(label.read_text().splitlines()[-1].split()[-1]) == pytest.approx(1e-8)
+
+
+def test_recropping_into_old_review_queue_fails_before_writing(tmp_path):
+    src = make_source(tmp_path, "manual", [(100, 200, [])])
+    out = tmp_path / "old"
+    out.mkdir()
+    review = out / "review_manifest.json"
+    review.write_text('{"review_frames": [4]}')
+    with pytest.raises(ValueError, match="empty output directory"):
+        crop_coco_source(src, out)
+    assert json.loads(review.read_text()) == {"review_frames": [4]}
+    assert not (out / "images").exists()
