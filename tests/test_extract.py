@@ -981,6 +981,12 @@ def test_gravity_prune_needs_a_majority_to_trust_the_median(gravities, kept):
     assert [a.id for a in _gravity_prune(arcs)] == kept
 
 
+@pytest.mark.parametrize("mode", ["streaming", "off"])
+def test_a_live_window_always_trusts_the_median(monkeypatch, mode):
+    monkeypatch.setattr(extract, "_shared_gravity", lambda *_: pytest.fail("not the median"))
+    assert extract_arcs(simulate_cascade(n_throws=8).detections, recovery_mode=mode)
+
+
 @pytest.mark.parametrize("seed", range(3))
 def test_false_tracks_that_outnumber_the_throws_do_not_erase_them(seed):
     """A detector set to a low confidence also follows faces, shadows and lamps.
