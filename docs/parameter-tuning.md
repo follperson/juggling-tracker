@@ -347,9 +347,10 @@ lose no run:
 | Offline | 19,027 to 21,691 | 393 to 409 |
 | Live | 20,749 to 23,737 | 796 to 754 |
 
-The 4,400 scenes, all 16:9, do not change offline. No score changes on the 36 labelled clips.
-Of 87 saved detection files, 80 are identical. The phone clips gain one true catch and lose
-one false drop, offline and live.
+The 4,400 scenes, all 16:9, do not change offline. With a portrait picture of the same height,
+250 of them find 4,084 of 4,408 catches offline, not 999, with 2,354 false catches, not 2,518.
+No score changes on the 36 labelled clips. Of 87 saved detection files, 80 are identical. The
+phone clips gain one true catch and lose one false drop, offline and live.
 
 **What it costs.**
 
