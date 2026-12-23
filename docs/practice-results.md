@@ -106,6 +106,26 @@ three hidden drops as catches. The added checks for hand motion and a
 continuing fall prevented those errors. A hidden miss can still look like
 a successful catch. Default and live counting remain unchanged.
 
+### Leaving the camera on between attempts
+
+In a simulated 60-throw cascade, the offline option recovered five missed
+catches. Recording a second copy of the same run after a pause used to
+disable that recovery for both attempts. The count now goes from **55 to
+60 in each run**. The pause, previous fits and reported catch times stay
+the same.
+
+Across 24 simulated recordings with a pause, the option matched **2,810
+of 2,880** receptions, up from **2,708**. Eighteen recordings improved and
+six tied. No new extra or displaced catches appeared. Each match required
+a unique flight and a report within 140 ms of its landing. The recordings
+reuse eight noisy sequences, each paired with a clean run in both orders
+and with itself.
+
+The check skips recordings with a reported drop and requires a distinct
+rethrow for each added catch. A hidden slip followed by a throw from the
+same spot can still fool it. These simulations do not establish a gain on
+new performers. Default and live counting stay unchanged.
+
 ### Two throws mistaken for one
 
 The same offline option can now separate two throws that the tracker

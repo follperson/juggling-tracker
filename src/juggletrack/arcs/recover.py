@@ -180,47 +180,72 @@ def accept_stable_flights(
     return accepted
 
 
-def _seen_at_hand(
+def _hand_witnesses(
     trial: Arc, hand: float, landing: float, period: float, dets: list[Detection],
     owners: list[int], by_id: dict[int, Arc], cfg: AnalyzeConfig,
-) -> bool:
-    """Look for a hold or rethrow. A visible continuation below the hand vetoes it."""
+    *, restart: Run | None = None, observations: list[Detection] | None = None,
+) -> set[int]:
+    """Return IDs showing a hold (-1) or a rethrow after this landing."""
     x = trial.x_at(landing)
     falling = set()
-    near: dict[int, list[Detection]] = defaultdict(list)
-    for d, owner in zip(dets, owners):
-        if not landing < d.t < landing + period:
+    # Check contradictory evidence before trusting a launch. For restarts
+    # keep stationary props and allow a fall to reappear past the next beat.
+    for d in dets if observations is None else observations:
+        if restart is not None and landing - CATCH_EXTRAPOLATION_MARGIN <= d.t <= landing:
+            if (hypot(d.x - x, d.y - hand) <= cfg.link_max_dist
+                    and max(abs(d.x - trial.x_at(d.t)), abs(d.y - trial.y_at(d.t))) > 2 * cfg.resid_tol):
+                return set()
+        if d.t <= landing or (restart is None and d.t >= landing + period):
             continue
         if (d.y > hand + 2 * cfg.resid_tol
                 and abs(d.y - trial.y_at(d.t)) < cfg.resid_tol
                 and abs(d.x - trial.x_at(d.t)) < cfg.resid_tol):
             falling.add(d.t)
+    if any(b - a <= cfg.link_max_dt for a, b in pairwise(sorted(falling))):
+        return set()
+
+    near: dict[int, list[Detection]] = defaultdict(list)
+    for d, owner in zip(dets, owners):
+        if not landing < d.t < landing + period:
+            continue
         if d.t <= trial.t_end or hypot(d.x - x, d.y - hand) > cfg.link_max_dist:
+            continue
+        if restart is not None and (owner not in restart.arc_ids or d.t >= restart.end_t):
             continue
         if owner != -1:
             other = by_id[owner]
             if other.t_start < landing or d.t >= other.apex_t():
                 continue
+            if restart is not None:
+                roots = hand_line_crossings(other, hand)
+                if (not roots or not landing < roots[0] <= d.t
+                        or abs(other.x_at(roots[0]) - x) > cfg.resid_tol):
+                    continue
         if trial.y_at(d.t) - d.y > 2 * cfg.resid_tol:
             near[owner].append(d)
-    if any(b - a <= cfg.link_max_dt for a, b in pairwise(sorted(falling))):
-        return False
-    return any(
-        0 < b.t - a.t <= cfg.link_max_dt and hypot(a.x - b.x, a.y - b.y) <= cfg.link_max_dist
-        for points in near.values() for a in points for b in points
-    )
+    return {
+        owner for owner, points in near.items() if any(
+            0 < b.t - a.t <= cfg.link_max_dt and hypot(a.x - b.x, a.y - b.y) <= cfg.link_max_dist
+            and (restart is None or b.y < a.y) for a in points for b in points
+        )
+    }
 
 
 def recover_relinked_flights(
     arcs: list[Arc], proposals: list[Arc], dets: list[Detection], hand: float,
     run: Run, cfg: AnalyzeConfig, cohort: tuple[float, float, float, float],
+    *, require_rethrow: bool = False,
 ) -> list[Arc]:
     """Keep relinked flights supported by unused points and a break in the fall."""
     if not run.period_s or not proposals:
         return arcs
-    dets = filter_static_detections(
-        [d for d in dets if d.confidence > 0], cell=cfg.static_cell, max_span_s=cfg.static_max_span_s,
-    )
+    observed = [d for d in dets if d.confidence > 0]
+    dets = filter_static_detections(observed, cell=cfg.static_cell, max_span_s=cfg.static_max_span_s)
+    if require_rethrow:
+        _, existing = derive_events([a for a in arcs if a.id in run.arc_ids], hand)
+        # Assign only this attempt's points, still checking all competing arcs.
+        dets = [d for d in dets if run.start_t <= d.t <= run.end_t]
+    used_rethrows: set[int] = set()
     owners = assign_detections(dets, arcs, resid_tol=cfg.resid_tol)
     by_id = {a.id: a for a in arcs}
     free = {i: d for i, d in enumerate(dets) if owners[i] == -1}
@@ -250,8 +275,23 @@ def recover_relinked_flights(
                 or any(b - a > cfg.link_max_dt for a, b in pairwise(times))):
             continue
 
-        if not _seen_at_hand(trial, hand, roots[1], run.period_s, dets, owners, by_id, cfg):
+        witnesses = _hand_witnesses(
+            trial, hand, roots[1], run.period_s, dets, owners, by_id, cfg,
+            restart=run if require_rethrow else None, observations=observed if require_rethrow else None,
+        )
+        if not witnesses:
             continue
+        if require_rethrow:
+            # Don't choose between competing landings on the strength of
+            # one launch. Leave this attempt alone if attribution is unclear.
+            if len(witnesses) != 1 or witnesses & used_rethrows:
+                return arcs
+            witness = by_id[next(iter(witnesses))]
+            launch, _ = hand_line_crossings(witness, hand)
+            if any(0 < launch - c.t < run.period_s
+                   and abs(c.x - witness.x_at(launch)) <= cfg.resid_tol for c in existing):
+                continue
+            used_rethrows.update(witnesses)
         accepted = augmented
         for i in support:
             del free[i]
@@ -309,6 +349,6 @@ def recover_flat_stitch(
             return None
         roots = hand_line_crossings(arc, hand)
         if (not roots or not landings[0] < roots[1] < landings[-1]
-                or not _seen_at_hand(arc, hand, roots[1], run.period_s, dets, owners, by_id, cfg)):
+                or not _hand_witnesses(arc, hand, roots[1], run.period_s, dets, owners, by_id, cfg)):
             return None
     return arcs

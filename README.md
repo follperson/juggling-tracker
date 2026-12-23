@@ -344,13 +344,22 @@ directory. Keep the original result so you can compare the overlays.
 uv run juggletrack analyze practice.mp4 --recover-noisy-flights --out review-steady
 ```
 
-This experimental option checks for two kinds of undercount during offline
-analysis. In a single steady run with at least 12 counted catches and no
-reported drop, it follows each ball through crossings using a longer stretch
-of motion. It also checks for separate throws that the tracker joined into
-one implausibly flat flight. That check can help in shorter runs, including
-a run after a restart. It needs a counted catch on either side of the gap
-and evidence of a hold or rethrow at each new landing.
+Use this experimental option if your camera picks up the balls but the
+count falls short. In a steady run with at least 12 counted catches and
+no reported drop, it follows each ball through crossings using a longer
+stretch of motion.
+
+You can leave the camera running between attempts. If the recording has
+multiple runs and no reported drops, this check looks for missed catches
+inside each steady run. It needs counted catches on both sides and a
+distinct rethrow from the same spot. It leaves the pause between runs
+alone.
+
+The option also checks for separate throws that the tracker joined into
+one implausibly flat flight. That check can help in shorter runs. It needs
+a counted catch on either side of the gap and evidence of a hold or rethrow
+at each new landing. If it succeeds, the extra check for multiple runs
+is skipped.
 
 The terminal says how many catches the extra pass added. Check them against
 the video, especially after a slip. Another ball near the hand can be

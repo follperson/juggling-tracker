@@ -237,8 +237,6 @@ def _undo_flat_stitch(
 ) -> SessionResult:
     """Replace an uncredited stitch only if its entire run can be checked again."""
     from juggletrack.arcs.recover import recover_flat_stitch
-    from juggletrack.events.catches import landing_catches
-    from juggletrack.events.contact_motion import timed_catches
 
     arcs = recover_flat_stitch(result, before_stitch, dets, cfg)
     if arcs is None:
@@ -262,6 +260,16 @@ def _undo_flat_stitch(
                 or new.start_t < old.start_t or new.end_t > old.end_t):
             return result
 
+    return _preserve_reports(result, candidate, added, dets, cfg)
+
+
+def _preserve_reports(
+    result: SessionResult, candidate: SessionResult, added: set[int],
+    dets: list[Detection], cfg: AnalyzeConfig,
+) -> SessionResult:
+    from juggletrack.events.catches import landing_catches
+    from juggletrack.events.contact_motion import timed_catches
+
     # Assigning boxes to a restored flight can change even a neighboring
     # flight's motion-based timestamp. Preserve every old report exactly.
     if cfg.estimate_contact_times:
@@ -276,6 +284,53 @@ def _undo_flat_stitch(
     candidate.meta.update(result.meta)
     candidate.meta["noisy_flights_recovered"] = result.meta.get("noisy_flights_recovered", 0) + len(added)
     return candidate
+
+
+def _recover_restarts(
+    result: SessionResult, dets: list[Detection], t_last: float, cfg: AnalyzeConfig,
+    relink: Callable[[], list[Arc]],
+) -> SessionResult:
+    """Recover inside a steady run even when practice continued after a pause."""
+    from juggletrack.arcs.recover import recover_relinked_flights, stable_cohort
+    from juggletrack.events.catches import landing_catches
+
+    hand = result.hand_line_y
+    catches = landing_catches(result)
+    proposals: list[Arc] | None = None
+    arcs = result.arcs
+    additions: list[set[int]] = []
+    for run in result.runs:
+        ids = set(run.arc_ids)
+        cohort = stable_cohort([a for a in result.arcs if a.id in ids], hand, cfg.resid_tol)
+        times = [c.t for c in catches if c.arc_id in ids]
+        if cohort is None or len(times) < 2:
+            additions.append(set())
+            continue
+        if proposals is None:
+            proposals = relink()
+        # Require counted landings on both sides. Never fill the pause.
+        inside = [
+            a for a in proposals if run.start_t <= a.apex_t() <= run.end_t
+            and (roots := hand_line_crossings(a, hand)) and times[0] < roots[1] < times[-1]
+        ]
+        augmented = recover_relinked_flights(
+            arcs, inside, dets, hand, run, cfg, cohort, require_rethrow=True,
+        )
+        additions.append({a.id for a in augmented[len(arcs):]})
+        arcs = augmented
+
+    if len(arcs) == len(result.arcs):
+        return result
+    candidate = _events_from_arcs(arcs, t_last, cfg, hand_line_override=hand)
+    if candidate.drops or len(candidate.runs) != len(result.runs):
+        return result
+    for old, new, added in zip(result.runs, candidate.runs, additions, strict=True):
+        if not added and old != new:
+            return result
+        if (set(new.arc_ids) != set(old.arc_ids) | added or new.catches != old.catches + len(added)
+                or (new.start_t, new.end_t, new.end_reason) != (old.start_t, old.end_t, old.end_reason)):
+            return result
+    return _preserve_reports(result, candidate, set().union(*additions), dets, cfg)
 
 
 def analyze_detections(
@@ -340,7 +395,10 @@ def analyze_detections(
                 result, dets, t_last, cfg, relink=partial(extract, smooth_velocity=True),
             )
     if revisit and result.runs:
-        result = _undo_flat_stitch(result, before_stitch, dets, t_last, cfg)
+        repaired = _undo_flat_stitch(result, before_stitch, dets, t_last, cfg)
+        if repaired is result and len(result.runs) > 1 and not result.drops:
+            repaired = _recover_restarts(result, dets, t_last, cfg, partial(extract, smooth_velocity=True))
+        result = repaired
     if whole_recording and cfg.estimate_contact_times and result.runs and result.catches is None:
         from juggletrack.events.contact_motion import timed_catches
 
