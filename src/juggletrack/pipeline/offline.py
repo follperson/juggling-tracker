@@ -126,6 +126,7 @@ def run_offline(
     recover_color_runs: bool | None = None,
     recovery_profiles: list[BallProfile] | None = None,
     profile_motion_recovery: bool = False,
+    recover_low_catches: bool = False,
     validate_source_frames: bool = False,
     from_s: float = 0.,
 ) -> OfflineRun:
@@ -197,6 +198,10 @@ def run_offline(
         session.meta["analysis_from_s"] = from_s
     if decoded_span is not None:
         session.meta.update(decoded_span.metadata())
+    if recover_low_catches and session.drops:
+        from juggletrack.pipeline.low_catches import recover_low_catches as check_return
+
+        session = check_return(video_path, dets, session, config or AnalyzeConfig())
     if recover_color_runs is None:
         recover_color_runs = stride == 1 and not isinstance(source, list)
     if recover_color_runs:

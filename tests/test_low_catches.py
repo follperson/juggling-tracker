@@ -1,0 +1,103 @@
+from math import sqrt
+
+import cv2
+import numpy as np
+import pytest
+from pydantic import ValidationError
+from typer.testing import CliRunner
+
+from juggletrack.analyze import analyze_detections
+from juggletrack.events.catches import derive_events, reported_catches
+from juggletrack.events.drops import detect_drops
+from juggletrack.pipeline.offline import run_offline, save_detections_jsonl
+from juggletrack.sim import CascadeParams, scheduled_flight
+from juggletrack.types import Arc, Detection, SessionResult
+
+
+def _finish(video, *, slip=False, hide=False):
+    """Toss 12 lands low. The detector misses five frames at the bottom of the turn."""
+    params = CascadeParams(g=2.2)
+    flights = [scheduled_flight(params, i, .5 + i * params.period_s, caught=True) for i in range(13)]
+    target = flights[11]
+    speed = sqrt(params.v0**2 + 2 * params.g * .125)
+    contact = target.t0 + (params.v0 + speed) / params.g
+    x0, y0 = target.pos(contact, params)
+    vx = (target.x1 - target.x0) / target.dur
+    dets = []
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 30, (640, 480))
+    assert writer.isOpened()
+    try:
+        for idx in range(252):
+            t = idx / 30
+            frame = np.full((480, 640, 3), 170, np.uint8)
+            for flight in flights:
+                if t < flight.t0 or (flight is not target and t > flight.t0 + flight.dur):
+                    continue
+                dt = t - contact
+                x, y = flight.pos(t, params)
+                if flight is target and dt > 0:
+                    # Brake, lift back to hand height and hold there.
+                    elapsed = min(dt, .14)
+                    travel = elapsed * (1 - elapsed / .28)
+                    u = min(1, (dt - elapsed) / .39)
+                    lift = u**2 * (3 - 2*u)
+                    x = x0 + vx * travel + .059 * lift
+                    y = (y0 + speed * travel) * (1 - lift) + params.hand_y * lift
+                    if slip:
+                        y += .5 * params.g * max(0, dt - 1.08)**2
+                    if y > .95:
+                        continue
+                gap = flight is target and .049 < dt < .198
+                if not (gap and hide):
+                    cv2.circle(frame, (round(x * 640), round(y * 480)), 7, (40, 30, 30), -1)
+                if not gap:
+                    dets.append(Detection(frame_idx=idx, t=t, x=x, y=y, w=14/640, h=14/480))
+            writer.write(frame)
+    finally:
+        writer.release()
+    return dets, contact
+
+
+def test_recover_low_catch_on_video_without_moving_other_reports(tmp_path):
+    from juggletrack.cli import app
+
+    video, source, out = tmp_path/"finish.mp4", tmp_path/"boxes.jsonl", tmp_path/"out"
+    dets, contact = _finish(video)
+    main = analyze_detections(dets)
+    assert main.runs[0].catches == 12 and len(main.drops) == 1
+    save_detections_jsonl(dets, source)
+    result = CliRunner().invoke(app, [
+        "analyze", str(video), "--detections", str(source), "--recover-low-catches",
+        "--no-overlay", "--out", str(out),
+    ])
+    assert result.exit_code == 0, result.output
+    assert "changed one drop to a catch" in result.stderr
+    saved = SessionResult.model_validate_json((out/"analysis.json").read_bytes())
+    run = saved.runs[0]
+    assert not saved.drops and run.end_reason == "stop"
+    assert run.event_rules == 3 and run.catches == 13
+    after = reported_catches(saved)
+    assert all(c in after for c in reported_catches(main))
+    target = next(a for a in saved.arcs if a.id == main.drops[0].arc_id)
+    event = next(c for c in after if c.arc_id == target.id)
+    assert event.t == pytest.approx(contact, abs=.14)
+    assert target.returned_to_hand_t == pytest.approx(251/30)
+    assert not derive_events([target], saved.hand_line_y, rules=2)[1]
+    assert not detect_drops(saved.arcs, saved.runs, saved.hand_line_y)[0]
+    for invalid in [-1, float("inf")]:
+        with pytest.raises(ValidationError):
+            Arc.model_validate({**target.model_dump(), "returned_to_hand_t": invalid})
+
+
+@pytest.mark.parametrize("case", ["late-slip", "hidden", "clock", "default"])
+def test_keep_loss_without_a_visible_save_through_the_end(tmp_path, case):
+    video = tmp_path/"test.mp4"
+    dets, _ = _finish(video, slip=case == "late-slip", hide=case == "hidden")
+    if case == "clock":
+        for d in dets:
+            d.t += .01
+    base = analyze_detections(dets)
+    assert len(base.drops) == 1
+    result = run_offline(video, dets, recover_low_catches=case != "default").session
+    assert result.drops == base.drops and result.runs == base.runs
+    assert reported_catches(result) == reported_catches(base)
