@@ -1292,6 +1292,24 @@ def _prune(
     ]
 
 
+def _shared_gravity(ays: list[float], band: float = _GRAVITY_BAND) -> float:
+    """The gravity (as ``ay``) of the throws, among fits that may be mostly false.
+
+    The median is one of the throws only while they are the majority. False
+    detections and hand lifts can outnumber them in a long recording, and two
+    camera distances can split them. If fewer than half of the fits lie within
+    ``band`` of the median, the value that most fits agree on replaces it.
+    """
+    v = np.sort(ays)
+    median = float(np.median(v))
+    if 2 * np.count_nonzero(np.abs(v - median) <= band * median) >= len(v):
+        return median
+    first = np.searchsorted(v, (1.0 - band) * v, side="left")
+    last = np.searchsorted(v, (1.0 + band) * v, side="right")
+    densest = np.argmax(last - first)
+    return float(np.median(v[first[densest]:last[densest]]))
+
+
 def _gravity_prune(
     arcs: list[Arc], band: float = _GRAVITY_BAND, *,
     merged_flights: list[tuple[Arc, Arc]] | None = None,
@@ -1302,10 +1320,10 @@ def _gravity_prune(
 ) -> list[Arc]:
     """Self-consistency: all real arcs share one gravity, so curvature outliers
     (cross-ball chimeras fit ay far above the cohort) are spurious. Needs a
-    quorum of >=4 arcs so the median is trustworthy. A streaming caller may
+    quorum of >=4 arcs to say what it is. A streaming caller may
     supply a prior cohort's band for linked two-apex replacements only; that
     fallback never filters unrelated small-cohort arcs. Expose the actual
-    current band so extraction can retain it without recomputing the median.
+    current band so extraction can retain it without recomputing it.
     """
     if len(arcs) < 4:
         kept = list(arcs)
@@ -1321,8 +1339,8 @@ def _gravity_prune(
                     if restored_flights is not None:
                         restored_flights.append(flight)
         return kept
-    med = float(np.median([a.ay for a in arcs]))
-    lo, hi = (1.0 - band) * med, (1.0 + band) * med
+    gravity = _shared_gravity([a.ay for a in arcs], band)
+    lo, hi = (1.0 - band) * gravity, (1.0 + band) * gravity
     if observed_band is not None:
         observed_band.append((lo, hi))
     kept = [a for a in arcs if lo <= a.ay <= hi]

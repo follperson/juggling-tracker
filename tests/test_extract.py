@@ -984,22 +984,25 @@ def test_gravity_prune_needs_a_majority_to_trust_the_median(gravities, kept):
 @pytest.mark.parametrize("seed", range(3))
 def test_false_tracks_that_outnumber_the_throws_do_not_erase_them(seed):
     """A detector set to a low confidence also follows faces, shadows and lamps.
-    Over a whole recording their fits can outnumber the throws."""
-    sim = simulate_cascade(n_throws=30, fps=30.0, noise=0.002, seed=seed)
+    Over a whole recording their fits can outnumber the throws. On saved phone
+    clips they spread over the whole range of gravity that extraction allows,
+    most of them below the throws."""
+    params = CascadeParams(period_s=0.4, dwell_s=0.5, g=3.5, hand_y=0.7)
+    sim = simulate_cascade(n_throws=30, fps=30.0, params=params, noise=0.002, seed=seed)
     rng = np.random.default_rng(seed)
     n_frames = max(d.frame_idx for d in sim.detections) + 1
     false = []
-    for _ in range(90):
+    for _ in range(130):
         start, length = int(rng.integers(0, n_frames - 20)), int(rng.integers(10, 20))
-        gravity, x, y = rng.uniform(0.15, 1.5), rng.uniform(0.05, 0.95), rng.uniform(0.1, 0.9)
+        gravity = np.exp(rng.uniform(np.log(0.2), np.log(8)))
+        x, y = rng.uniform(0.05, 0.95), rng.uniform(0.1, 0.9)
         for k in range(length):
             dt = (k - length / 2) / 30
             false.append(Detection(frame_idx=start + k, t=(start + k) / 30,
                                    x=x + 0.05 * dt, y=y + gravity / 2 * dt**2))
-    clean = analyze_detections(sim.detections)
-    noisy = analyze_detections(sorted([*sim.detections, *false], key=lambda d: d.frame_idx))
-    assert sum(r.catches for r in clean.runs) == 30
-    assert sum(r.catches for r in noisy.runs) >= 27
+    session = analyze_detections(sorted([*sim.detections, *false], key=lambda d: d.frame_idx))
+    landings = np.array([c.t for c in landing_catches(session)])
+    assert sum(np.abs(landings - t).min() < 0.05 for t in sim.catch_times) >= 25
 
 
 def test_catch_accuracy_seed_sweep():
