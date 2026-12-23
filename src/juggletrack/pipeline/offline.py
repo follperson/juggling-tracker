@@ -130,11 +130,13 @@ def run_offline(
     check_floor_y: float | None = None,
     validate_source_frames: bool = False,
     from_s: float = 0.,
+    to_s: float | None = None,
 ) -> OfflineRun:
     """Detect (or take saved detections), analyse, and write artifacts.
 
-    from_s starts analysis at a source timestamp, leaving the original
-    frame numbers, clock and saved detector stream intact.
+    Select observations in [from_s, to_s) on the source clock. By default
+    include the entire recording. Preserve frame numbers and the complete
+    sampled detector stream even when analyzing a shorter interval.
 
     Full-frame detector runs use color recovery by default. Saved detections
     normally need only a header. A positive start also verifies that the
@@ -157,6 +159,8 @@ def run_offline(
 
     if not math.isfinite(from_s) or from_s < 0:
         raise AnalysisStartError("analysis start must be finite and nonnegative")
+    if to_s is not None and (not math.isfinite(to_s) or to_s <= from_s):
+        raise ValueError("analysis end must be finite and later than the start")
     if check_floor_y is not None and not 0 < check_floor_y < 1:
         raise ValueError("floor level must be between 0 and 1, exclusive")
     if type(profile_motion_recovery) is not bool:
@@ -192,13 +196,15 @@ def run_offline(
     # Apply the selection before clustering and static filtering, keeping
     # reusable detector evidence separate from the observations analyzed.
     raw_dets = dets
-    if from_s:
-        dets = [d for d in dets if d.t >= from_s]
-        if decoded_span is not None and from_s >= decoded_span.end_exclusive_t:
-            raise AnalysisStartError("analysis start is after the last video frame")
+    if from_s and decoded_span is not None and from_s >= decoded_span.end_exclusive_t:
+        raise AnalysisStartError("analysis start is after the last video frame")
+    if from_s or to_s is not None:
+        dets = [d for d in dets if d.t >= from_s and (to_s is None or d.t < to_s)]
     session = analyze_detections(dets, config)
     if from_s:
         session.meta["analysis_from_s"] = from_s
+    if to_s is not None:
+        session.meta["analysis_to_s"] = to_s
     if decoded_span is not None:
         session.meta.update(decoded_span.metadata())
     if recover_low_catches and session.drops:

@@ -5,7 +5,7 @@ from juggletrack.analyze import AnalyzeConfig, analyze_detections
 from juggletrack.arcs.recover import recover_relinked_flights
 from juggletrack.events.catches import reported_catches
 from juggletrack.pipeline.offline import save_detections_jsonl
-from juggletrack.sim import simulate_cascade
+from juggletrack.sim import scheduled_flight, simulate_cascade
 from juggletrack.types import Arc, Detection, Run, SessionResult
 from tests.helpers import write_test_video
 
@@ -24,6 +24,100 @@ def test_relinking_adds_unique_catches_without_replacing_ordinary_fits_or_times(
     events = reported_catches(recovered)
     assert all(c in events for c in reported_catches(baseline))
     assert sorted(c.t for c in events) == pytest.approx(sim.catch_times, abs=.14)
+
+
+def test_noisy_recovery_keeps_both_attempts_when_recording_continues_through_a_pause():
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=2)
+    dets = sim.detections + [
+        d.model_copy(update={"t": d.t + 30, "frame_idx": d.frame_idx + 900})
+        for d in sim.detections
+    ]
+    ordinary = analyze_detections(dets)
+    recovered = analyze_detections(dets, RECOVERY)
+    assert [r.catches for r in ordinary.runs] == [55, 55]
+    assert [r.catches for r in recovered.runs] == [60, 60]
+    assert recovered.meta["noisy_flights_recovered"] == 10
+    assert recovered.drops == ordinary.drops == []
+    assert recovered.arcs[:len(ordinary.arcs)] == ordinary.arcs
+    for before, after in zip(ordinary.runs, recovered.runs, strict=True):
+        assert set(before.arc_ids) <= set(after.arc_ids)
+        assert (before.start_t, before.end_t, before.end_reason) == (after.start_t, after.end_t, after.end_reason)
+    events = reported_catches(recovered)
+    assert all(c in events for c in reported_catches(ordinary))
+    assert sorted(c.t for c in events) == pytest.approx(sim.catch_times + [t + 30 for t in sim.catch_times], abs=.14)
+    for options in ({"whole_recording": False}, {"recover_merged_flights": False}):
+        assert analyze_detections(dets, RECOVERY, **options) == analyze_detections(dets, **options)
+
+
+@pytest.mark.parametrize("substitute", ["hold", "offset_throw", "visible_drop"])
+def test_recovery_in_a_split_run_rejects_nearby_motion_at_a_missed_catch(substitute):
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=0)
+    target = 2
+    t = sim.catch_times[target]
+    assert any(abs(c.t - t) < .14 for c in reported_catches(analyze_detections(sim.detections, RECOVERY)))
+
+    # Remove this ball's next throw. A stationary pair near the catch or a
+    # different ball rising beside it must not stand in for the lost prop.
+    flight = scheduled_flight(sim.params, target, sim.throw_times[target], caught=False)
+    start = sim.throw_times[target + sim.params.n_balls]
+    dets = []
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if ball == flight.ball_id and start <= d.t <= start + flight.dur:
+            if substitute != "offset_throw":
+                continue
+            d = d.model_copy(update={"x": d.x + .06})
+        dets.append(d)
+    if substitute == "hold":
+        for dt in (5 / 30, 6 / 30):
+            dets.append(Detection(t=t + dt, frame_idx=round((t + dt) * 30),
+                                  x=flight.x1 + .021, y=sim.params.hand_y - .018))
+    if substitute == "visible_drop":
+        for i in range(1, 6):
+            time = t + i / 30
+            x, y = flight.pos(time, sim.params)
+            dets.append(Detection(t=time, frame_idx=round(time * 30), x=x, y=y))
+    dets.sort(key=lambda d: d.t)
+    result = analyze_detections(dets, RECOVERY)
+    assert len(result.runs) == 2
+    assert all(abs(c.t - t) > .14 for c in reported_catches(result))
+    if substitute == "visible_drop":
+        assert result.drops
+        assert result == analyze_detections(dets)
+
+
+def test_restart_needs_one_unambiguous_rethrow_per_landing():
+    def flight(ident, start, x):
+        return Arc(id=ident, t_start=start, t_end=start + .46, ay=2, by=-.96, cy=.62,
+                   bx=0, cx=x, n_points=16, rmse=.001)
+
+    def point(arc, t):
+        return Detection(frame_idx=round(100 * t), t=t, x=arc.x_at(t), y=arc.y_at(t))
+
+    left, right = flight(1, 11., .485), flight(2, 11.17, .515)
+    rethrow = flight(0, 11.7, .5)
+    dets = [point(a, a.t_start + .03 * i) for a in (left, right) for i in range(16)]
+    dets.extend(point(rethrow, t) for t in (11.71, 11.74, 11.77, 11.79))
+
+    def recover(proposals, extra=(), existing=()):
+        arcs = [rethrow, *existing]
+        run = Run(start_t=10, end_t=14, catches=13, throws=13, period_s=.3,
+                  arc_ids=[a.id for a in arcs])
+        return recover_relinked_flights(
+            arcs, proposals, sorted([*dets, *extra], key=lambda d: d.t), .62, run, RECOVERY,
+            (2., .5048, 0., .48), require_rethrow=True,
+        )[len(arcs):]
+
+    assert recover([left])
+    assert recover([right])
+    assert not recover([left, right])
+    assert not recover([right], existing=[left])
+
+    # A spare can be present long enough for static filtering to remove it.
+    held = [Detection(frame_idx=i, t=i / 100, x=.515, y=.65) for i in range(980, 1149, 3)]
+    assert not recover([left], extra=held)
+    # Evidence of a continuing fall can straddle the next beat at 11.78.
+    fall = [point(left, t) for t in (11.77, 11.80)]
+    assert not recover([left], extra=fall)
 
 
 @pytest.mark.parametrize("options", [{"whole_recording": False}, {"recover_merged_flights": False}])

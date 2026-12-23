@@ -4,6 +4,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections import defaultdict
 from contextlib import contextmanager, suppress
+from itertools import chain, groupby
 import math
 import os
 from pathlib import Path
@@ -144,6 +145,11 @@ def render_overlay(
     if dots not in ("verified", "tracked", "all", "none"):
         raise ValueError(f"dots must be 'verified', 'tracked', 'all', or 'none' (got {dots!r})")
 
+    start = session.meta.get("analysis_from_s", 0.)
+    stop = session.meta.get("analysis_to_s", math.inf)
+    # A replay can supply the original, untrimmed detector stream.
+    if detections and (start or stop < math.inf):
+        detections = [d for d in detections if start <= d.t < stop]
     dets = list(detections or [])
     if dots == "none":
         dets = []
@@ -170,17 +176,22 @@ def render_overlay(
     with VideoReader(video_path) as reader, _timestamp_writer(
         out_path, reader.info.fps, video_path,
     ) as write:
-        start = session.meta.get("analysis_from_s", 0.)
         frames = reader.frames()
         if dots == "tracked" and detections:
             from .bridge import tracked
 
             lines = {i: run_hand_line(run, session.hand_line_y)
                      for run in session.runs for i in run.arc_ids}
-            frames = tracked(frames, detections, assigned, arcs_by_id, session.hand_line_y,
-                             hand_by_arc=lines)
+            # The bridge reads ahead and draws directly on its inputs. Keep
+            # excluded images out even when saved and decoded clocks differ.
+            groups = groupby(frames, lambda row: start <= row[1] < stop)
+            frames = chain.from_iterable(
+                tracked(group, detections, assigned, arcs_by_id, session.hand_line_y, hand_by_arc=lines)
+                if selected else group
+                for selected, group in groups
+            )
         for idx, t, frame in frames:
-            if t < start:
+            if not start <= t < stop:
                 write(frame, t)
                 continue
             active = next(

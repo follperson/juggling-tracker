@@ -821,3 +821,35 @@ def test_export_hard_negatives_skips_frames_labelled_in_this_run(tmp_path):
     exported = {int(im["file_name"][6:12]) for im in coco["images"]}
     assert exported == plain_frames - labelled
     assert stats["n_skipped_active"] == plain["n_skipped_active"] + len(labelled)
+
+
+def test_mixed_verified_and_unassigned_frame_needs_review_before_training(tmp_path):
+    from juggletrack.data.crop import crop_coco_source
+    from juggletrack.data.dataset import assemble_dataset
+
+    arc = Arc(id=1, t_start=0, t_end=1, ay=1, by=-1, cy=0.6,
+              bx=0, cx=0.3, n_points=30, rmse=0)
+    verified = [Detection(frame_idx=i, t=i / 30, x=0.3, y=arc.y_at(i / 30))
+                for i in (3, 7)]
+    # Frame 1 has no verified ball. COCO image ID 1 belongs to frame 3.
+    unassigned = [Detection(frame_idx=i, t=i / 30, x=0.8, y=0.6, confidence=0.99)
+                  for i in (1, 7)]
+    labels, review = select_autolabels(verified + unassigned, [arc])
+    assert review == [1, 7]
+    video = tmp_path / "practice.mp4"
+    write_test_video(video, n_frames=8)
+    raw, crop, again = (tmp_path / name for name in ("raw", "crop", "again"))
+    export_video_labels(video, labels, raw, review_frames=review)
+    crop_coco_source(raw, crop)
+    crop_coco_source(crop, again)
+    assert json.loads((again / "review_manifest.json").read_text()) == {"review_frames": [7]}
+
+    for src in (raw, crop, again):
+        out = tmp_path / f"ds-{src.name}"
+        with pytest.raises(ValueError, match="frame_000007.jpg"):
+            assemble_dataset([src], out)
+        assert not out.exists()
+        with pytest.warns(UserWarning, match="frame_000007.jpg"):
+            stats = assemble_dataset([src], out, allow_pending_review=True)
+        assert stats["review_frames"] == {src.name: [7]}
+        assert stats["n_train_images"] == stats["n_train_boxes"] == 2

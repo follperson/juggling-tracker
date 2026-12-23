@@ -195,3 +195,20 @@ def test_one_ground_contact_cannot_resolve_two_fits(tmp_path):
         }
     )
     assert check_floor(video, dets, ambiguous, FLOOR_Y, AnalyzeConfig()) == ambiguous
+
+
+def test_manual_end_before_floor_rest_cannot_reclassify_the_landing(tmp_path):
+    video = tmp_path / "manual-floor.mp4"
+    dets, contact = _finish(video, "soft-drop")
+    full = run_offline(video, dets, check_floor_y=FLOOR_Y,
+                       recover_color_runs=False).session
+    assert full.meta["floor_misses"] == 1
+    assert len(full.drops) == 1
+
+    # The visible ground rest occurs after this exclusive manual end. The raw
+    # trailing frames must not supply the proof that changes this catch to a drop.
+    selected = run_offline(video, dets, check_floor_y=FLOOR_Y,
+                           recover_color_runs=False, to_s=contact + 0.30).session
+    assert "floor_misses" not in selected.meta
+    assert not selected.drops
+    assert _target_catch(selected, contact)

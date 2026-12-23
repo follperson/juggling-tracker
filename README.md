@@ -255,22 +255,27 @@ including those near the hands. Blur, camera movement and low contrast can
 leave a gap empty. Rendering takes extra work. The estimates affect only
 the saved video. Detections, catches, drops and live tracking stay unchanged.
 
-If you held a ball still while setting up the camera, the tracker can
-mistake later flights through that spot for background. Choose a time in
-the pause before your first throw. For example, to ignore the first four
-seconds of a saved replay, run
+If you hold a ball still while setting up or after finishing, the tracker
+can mistake flights through that spot for background. Pick a pause before
+the first throw or after the last catch. To analyze from four seconds up to
+but excluding 33 seconds, run
 
 ```bash
-uv run juggletrack analyze practice.mp4 --from-s 4 --detections detections.jsonl --out after-setup
+uv run juggletrack analyze practice.mp4 --from-s 4 --to-s 33 --detections detections.jsonl --out practice-only
 ```
 
-Omit `--detections` to run the detector. The selected time is inclusive.
-Only observations at or after that time enter the analysis. Choose a pause
-because a flight already in progress can still count and its inferred throw
-can precede the selected time. Use a separate output directory on replay.
-The overlay keeps the original clock and leaves setup unmarked.
-`--save-intermediates` keeps detections from the entire recording so you can
-try another start without detecting again. Supply `--from-s` again on replay.
+Either limit works on its own. Omit `--detections` to run the detector.
+The limits select observations on the original video clock. A flight in
+progress at a boundary can still count, and its estimated throw or catch
+can fall outside the interval. The tracker fits flights together, so
+cutting through a run can also change earlier catches. Leave time to see
+a save or a drop. The experimental low-catch check needs a visible hold
+through the actual end of the recording, so it cannot confirm a save
+if you exclude the tail.
+
+The overlay leaves excluded frames unmarked. `--save-intermediates` keeps
+the full sampled detection stream so you can try different limits. Choose
+a separate output directory and supply the limits again when replaying it.
 
 Keep `--stride 1` for counting. Skipping frames can turn a real run into zero
 catches. At 30 fps, sampling every fifth frame can let stationary clutter
@@ -340,13 +345,22 @@ directory. Keep the original result so you can compare the overlays.
 uv run juggletrack analyze practice.mp4 --recover-noisy-flights --out review-steady
 ```
 
-This experimental option checks for two kinds of undercount during offline
-analysis. In a single steady run with at least 12 counted catches and no
-reported drop, it follows each ball through crossings using a longer stretch
-of motion. It also checks for separate throws that the tracker joined into
-one implausibly flat flight. That check can help in shorter runs, including
-a run after a restart. It needs a counted catch on either side of the gap
-and evidence of a hold or rethrow at each new landing.
+Use this experimental option if your camera picks up the balls but the
+count falls short. In a steady run with at least 12 counted catches and
+no reported drop, it follows each ball through crossings using a longer
+stretch of motion.
+
+You can leave the camera running between attempts. If the recording has
+multiple runs and no reported drops, this check looks for missed catches
+inside each steady run. It needs counted catches on both sides and a
+distinct rethrow from the same spot. It leaves the pause between runs
+alone.
+
+The option also checks for separate throws that the tracker joined into
+one implausibly flat flight. That check can help in shorter runs. It needs
+a counted catch on either side of the gap and evidence of a hold or rethrow
+at each new landing. If it succeeds, the extra check for multiple runs
+is skipped.
 
 The terminal says how many catches the extra pass added. Check them against
 the video, especially after a slip. Another ball near the hand can be
@@ -596,7 +610,24 @@ rerun both test tiers.
 
 For seeded cascades, drops, held balls and empty controls with visible masks, persistent ball IDs, training boxes and replay video, see the [synthetic dataset instructions](docs/synthetic-data.md).
 
-Build each dataset in a new, empty directory. `assemble_dataset` splits by
+Use a new, empty directory for each crop and dataset. Recreate old auto-label
+crops from the original exports. Earlier crops lost the review list.
+`crop_coco_source` now clips boxes at the image boundary and adds newly
+clipped auto-labels to the crop’s review list.
+
+`assemble_dataset` stops before writing if any exported image still needs
+review. Check the corresponding `frame_NNNNNN.jpg` files for missed balls
+and incorrect boxes. Correct `annotations.json` and remove only the frame
+numbers you have checked from `review_frames` in that source’s
+`review_manifest.json`. Frames without exported images do not block a build.
+A missing or empty review list cannot guarantee accurate labels.
+
+To inspect an unverified dataset, use
+`assemble_dataset(sources, out, allow_pending_review=True)`. This keeps
+all images, warns for each affected source and returns pending frame numbers
+by source in `stats["review_frames"]`. Resolve them before training.
+
+`assemble_dataset` splits by
 recording and keeps all exports carrying the same recording ID together.
 Crops inherit their source’s ID. For older exports that lack this metadata,
 supply their common recording ID explicitly, for example

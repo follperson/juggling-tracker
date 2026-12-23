@@ -8,7 +8,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
+import warnings
 from pathlib import Path
 
 import cv2
@@ -108,6 +110,29 @@ def _check_split_images(sources: list[Path], coco_by_source: dict[str, dict],
             seen.setdefault(key, (is_val, path))
 
 
+def autolabel_frame_index(file_name: str) -> int:
+    match = re.fullmatch(r"frame_([0-9]+)\.jpg", file_name)
+    if not match:
+        raise ValueError(f"cannot match {file_name} to review_manifest.json")
+    return int(match[1])
+
+
+def pending_review_frames(src: Path, images: list[dict]) -> list[int]:
+    """Match the auto-label review queue to exported files, not sequential COCO IDs."""
+    path = src / "review_manifest.json"
+    if not path.exists():
+        return []
+    manifest = json.loads(path.read_text())
+    frames = manifest.get("review_frames") if isinstance(manifest, dict) else None
+    if not isinstance(frames, list) or any(type(f) is not int or f < 0 for f in frames):
+        raise ValueError(f"invalid review_frames in {path}")
+    if not frames:
+        return []
+
+    exported = {autolabel_frame_index(im["file_name"]) for im in images}
+    return sorted(exported.intersection(frames))
+
+
 def assemble_dataset(
     source_dirs: list[Path],
     out_dir: Path,
@@ -115,6 +140,7 @@ def assemble_dataset(
     val_fraction: float = 0.2,
     seed: int = 0,
     recordings: dict[str, str] | None = None,
+    allow_pending_review: bool = False,
 ) -> dict:
     """Write a dataset into an empty directory, splitting by recording.
 
@@ -128,6 +154,11 @@ def assemble_dataset(
     `n_val` recordings that rank first by a hash of the seed and the
     recording id, so reordering sources moves nothing and adding one can
     displace at most the recording at the edge of the validation set.
+
+    Stop before writing if any exported images await review. For inspecting
+    unverified data, `allow_pending_review=True` warns and includes all images,
+    returning pending frame numbers by source in `review_frames`. A missing
+    review list makes no guarantee about label completeness.
 
     Reusing a populated output can leave old images in the opposite split.
     Refuse that operation before writing; use a new versioned directory.
@@ -159,6 +190,19 @@ def assemble_dataset(
 
     # Validate before creating any outputs, including the data.yaml success marker.
     coco_by_source = {s.name: json.loads((s / "annotations.json").read_text()) for s in sources}
+    pending = {}
+    for src in sources:
+        frames = pending_review_frames(src, coco_by_source[src.name]["images"])
+        if frames:
+            pending[src.name] = frames
+            message = (
+                f"{src.name} has {len(frames)} pending review "
+                f"(first: frame_{frames[0]:06d}.jpg). Check the ball labels "
+                "and resolve those frames in review_manifest.json."
+            )
+            if not allow_pending_review:
+                raise ValueError(f"{message} Use allow_pending_review=True for inspection.")
+            warnings.warn(message, stacklevel=2)
     if val_recs:
         _check_split_images(sources, coco_by_source, recording_of, val_recs)
 
@@ -166,7 +210,7 @@ def assemble_dataset(
         (out / "images" / split).mkdir(parents=True, exist_ok=True)
         (out / "labels" / split).mkdir(parents=True, exist_ok=True)
 
-    stats = {"train_sources": [], "val_sources": [],
+    stats = {"train_sources": [], "val_sources": [], "review_frames": pending,
              "n_train_images": 0, "n_val_images": 0,
              "n_train_boxes": 0, "n_val_boxes": 0}
 
@@ -185,9 +229,15 @@ def assemble_dataset(
             for ann in anns_by_image.get(im["id"], []):
                 x, y, w, h = ann["bbox"]
                 cx, cy = (x + w / 2) / im["width"], (y + h / 2) / im["height"]
-                lines.append(
-                    f"0 {cx:.6f} {cy:.6f} {w / im['width']:.6f} {h / im['height']:.6f}"
-                )
+                width, height = w / im["width"], h / im["height"]
+                # Rounding center and size separately can move an edge
+                # outside the image or erase a very thin fragment.
+                margin = min(cx - width / 2, 1 - cx - width / 2,
+                             cy - height / 2, 1 - cy - height / 2)
+                if min(width, height, margin) < 1e-6:
+                    lines.append(f"0 {cx} {cy} {width} {height}")
+                else:
+                    lines.append(f"0 {cx:.6f} {cy:.6f} {width:.6f} {height:.6f}")
             (out / "labels" / split / f"{stem}.txt").write_text("\n".join(lines) + "\n")
             stats[f"n_{split}_images"] += 1
             stats[f"n_{split}_boxes"] += len(lines)

@@ -351,3 +351,41 @@ def test_legacy_crop_mapping_still_identifies_its_parent(tmp_path, broader_group
     stats = assemble_dataset([raw, crop], tmp_path / "out", recordings=mapping)
     assert stats["train_sources"] == [raw.name, crop.name]
     assert stats["val_sources"] == []
+
+
+def test_review_queue_ignores_unexported_frames_after_correction(tmp_path):
+    src = make_coco_source(tmp_path, "labels", 2)
+    path = src / "review_manifest.json"
+    path.write_text(json.dumps({"review_frames": [0, 0, 2]}))
+    out = tmp_path / "ds"
+    with pytest.raises(ValueError, match="pending review"):
+        assemble_dataset([src], out)
+    assert not out.exists()
+    # Reviewer confirmed the second detection on frame 0 was background.
+    path.write_text(json.dumps({"review_frames": [2]}))
+    stats = assemble_dataset([src], out)
+    assert stats["review_frames"] == {}
+    assert stats["n_train_images"] == stats["n_train_boxes"] == 2
+
+
+@pytest.mark.parametrize("bad", [None, {}, {"review_frames": "0"}, {"review_frames": [False]},
+                                  {"review_frames": [-1]}, {"review_frames": [0.5]}])
+def test_malformed_review_manifest_cannot_bypass_check(tmp_path, bad):
+    src = make_coco_source(tmp_path, "labels", 1)
+    (src / "review_manifest.json").write_text(json.dumps(bad))
+    out = tmp_path / "ds"
+    with pytest.raises(ValueError, match="review_manifest.json"):
+        assemble_dataset([src], out, allow_pending_review=True)
+    assert not out.exists()
+
+
+def test_yolo_rounding_keeps_edge_box_inside_image(tmp_path):
+    src = make_coco_source(tmp_path, "edge", 1)
+    path = src / "annotations.json"
+    coco = json.loads(path.read_text())
+    coco["annotations"][0]["bbox"] = [0, 10, 64 * 0.1000008, 4]
+    path.write_text(json.dumps(coco))
+    assemble_dataset([src], tmp_path / "ds")
+    label = next((tmp_path / "ds/labels/train").glob("*.txt"))
+    _, cx, _, width, _ = map(float, label.read_text().split())
+    assert cx - width / 2 == pytest.approx(0, abs=1e-12)
