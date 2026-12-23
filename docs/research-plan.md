@@ -313,10 +313,11 @@ unchanged.
 The table was measured while the default rule still trusted the median
 gravity. Offline counting now replaces a median without a majority
 ([details](parameter-tuning.md#gravity-when-false-fits-outnumber-the-throws)).
-In 12 of these simulations it matches 260 of 360 throws without the option
-instead of 185, with no extra reports instead of 22. Independent practice
-recordings with raised carries, short vertical throws, slips and other
-props near the hands are still untested.
+In 40 of these simulations it matches 839 of 1,200 throws without the option
+instead of 550, with one extra report instead of 105. No simulation matches
+fewer, and the option changes none of them. Independent practice recordings
+with raised carries, short vertical throws, slips and other props near the
+hands are still untested.
 
 ## Count a fall once when practice resumes
 

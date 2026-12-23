@@ -388,17 +388,22 @@ clip has 144 fits at the first check. Their median is 2.3, the throws have about
 35 fits lie within 30% of the median. The check dropped most of the throws, and 14 of 59
 catches were found.
 
-If fewer than half of the fits lie within 30% of the median, a whole recording now uses the
-gravity that most fits agree on instead (`_shared_gravity`). That clip now gives 48. Hand lifts
-([#52](https://github.com/follperson/juggling-tracker/issues/52)) have the same cause.
+If fewer than half of the fits lie within 30% of the median, a whole recording now uses a
+gravity that more fits agree on, if there is one (`_shared_gravity`). That clip now gives 48.
+Throws lost to hand lifts ([#52](https://github.com/follperson/juggling-tracker/issues/52))
+have the same cause.
 
 | Recordings, offline | True catches | Found | False catches |
 |---|---:|---:|---:|
 | Five phone clips, boxes from .05 | 377 | 313 to 347 | 15 to 18 |
 | The same clips, 11 detectors, .05 and .25 | 8,294 | 3,758 to 4,185 | 94 to 133 |
 | 36 labelled clips, three detectors, .05 | 6,639 | 3,917 to 4,168 | 118 to 115 |
-| 1,854 simulated recordings | 32,700 | 21,675 to 22,304 | 425 to 430 |
-| 4,400 simulated scenes, most with shaking | 73,567 | 63,570 to 64,016 | 39,089 to 38,965 |
+| 1,854 simulated recordings | 32,700 | 21,675 to 22,300 | 425 to 430 |
+| 4,400 simulated scenes, most with shaking | 73,567 | 63,570 to 64,015 | 39,089 to 38,968 |
+
+Of 113 saved sessions, nine change. Frames of three webcam recordings show that all 12 catches
+they gain are real. A 13-minute five-ball tutorial goes from 76 catches to 373, and the median
+error of its fits falls from 0.013 to 0.004.
 
 **Why the median still decides first.** Always taking the largest group finds two fewer catches
 on 14 labelled clips that were not used for tuning, and this rule one fewer. The rule changes
@@ -409,17 +414,21 @@ the 377 catches at .05, and 342 at .25 either way. In 309 simulated recordings i
 instead of 4,044 of 5,532. Without a gain on real clips, live mode stays as it was.
 
 **Reference events.** `oracle_events` fits each ball of a labelled clip on its own with the same
-rule. On three of the 36 clips it now finds 15 more true flights and no false one, so scores
-against it are not comparable with older ones there.
+rule. On three of the 36 clips it now finds 15 more true flights and no false one, so new scores
+against it are not comparable with older ones. `label` uses the rule too. Its output was not
+compared.
 
 ### Limits
 
 - False fits that agree with each other and outnumber the throws still win, such as a ball
   shaken steadily in one hand. In 9 of the 4,400 scenes this loses a run that the median finds,
-  and 39 gain one.
+  and 39 gain one. A session of boxes from motion alone goes from 11 catches to 6.
+- A recording without juggling can get more false catches. In 20 simulated takes with 150 random
+  false tracks each, 46 become 134, and with 60 tracks 21 become 45.
 - A cascade that was missed can now be counted with its mistakes. In 18 simulated takes with
   hand lifts and one missed ball, found catches rise from 106 to 194 of 258, and the missed ball
-  counts as a catch in 14 takes instead of 7.
+  counts as a catch in 14 takes instead of 7. In the 1,854 simulated recordings, false drops
+  rise from 330 to 356.
 - The five phone clips were used to choose the rule, so expect less on a new recording.
 
 ## Historical parameter rationale
