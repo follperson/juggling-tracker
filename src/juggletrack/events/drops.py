@@ -70,7 +70,8 @@ def detect_drops(
     for run_index, run in enumerate(runs):
         period = run.period_s or 0.5
         run_arcs = [by_id[i] for i in run.arc_ids if i in by_id]
-        candidates = [a for a in run_arcs if is_floor_bound(a, hand_line, floor_margin=floor_margin)]
+        candidates = [a for a in run_arcs if is_floor_bound(a, hand_line, floor_margin=floor_margin)
+                      and not a.has_controlled_return(run.event_rules)]
         if not candidates:
             continue
         # Bounce candidates only need to be considered within this run's own

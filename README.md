@@ -283,6 +283,26 @@ Use `--no-recover-color-runs` to skip the additional video passes. For a
 saved detection stream or a strided detector run, use `--recover-color-runs`
 to request this source-pixel pass. [Indoor phone results](docs/practice-results.md)
 
+### Check a low catch at the end of a take
+
+If you reached down to save the last throw but the counter reported a
+drop, replay the original video in a new output directory.
+
+```bash
+uv run juggletrack analyze practice.mp4 --recover-low-catches --out review-ending
+```
+
+This experimental option looks for the ball slowing down, rising with
+your hand and staying near hand height through the last frame. Keep
+the saved ball in view when you stop. The check needs a clear view of
+the turn and can miss a save in clutter or when you immediately rethrow.
+It only checks a single drop near the end of the last run.
+
+If the terminal says it changed a drop to a catch, check the overlay for
+a slip or a second ball. Use this version or newer to read the revised
+analysis. Default and live counting stay the same.
+[Results and limits](docs/practice-results.md#low-saves-at-the-end-of-a-take)
+
 ### Check an undercount in a steady run
 
 If the dots jitter or swap balls at crossings, try a second analysis in a new

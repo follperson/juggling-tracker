@@ -243,6 +243,8 @@ def analyze(
         help="Recover a continuous alternating cascade across fragmented runs"),
     recover_stable_apexes: bool = typer.Option(True,
         help="Recover additional witnessed flights in a stable cohort"),
+    recover_low_catches: bool = typer.Option(False, "--recover-low-catches",
+        help="Experimentally check the video for a low save mistaken for a drop."),
     recover_noisy_flights: bool = typer.Option(False, "--recover-noisy-flights",
         help="Experimental recovery for noisy flights or separate throws mistaken for one flight."),
     detections: Path | None = typer.Option(
@@ -354,7 +356,7 @@ def analyze(
         session, analysed, info = run_offline(
             video, source,
             out_dir=out_dir, save_intermediates=save_intermediates, stride=stride,
-            config=config, recover_color_runs=recover_color_runs,
+            config=config, recover_color_runs=recover_color_runs, recover_low_catches=recover_low_catches,
             recovery_profiles=profiles, profile_motion_recovery=profile_motion_recovery,
             validate_source_frames=detections is not None, from_s=from_s,
         )
@@ -366,6 +368,8 @@ def analyze(
         raise
     if from_s:
         typer.echo(f"Analyzing from {from_s:g}s on the original video clock.")
+    if "low_catch_recovered" in session.meta:
+        typer.echo("Experimental recovery changed one drop to a catch. Check the video for a slip.", err=True)
     if added := session.meta.get("noisy_flights_recovered"):
         typer.echo(
             f"Experimental recovery added {added} {'catch' if added == 1 else 'catches'}. "
