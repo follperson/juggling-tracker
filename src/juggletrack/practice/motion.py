@@ -60,6 +60,9 @@ class _Path:
     count: int = 1
     advancing: bool = False
     witnessed: bool = False
+    fast: bool = False
+    approaching: bool = False
+    crossing: bool = False
 
 
 def _return(
@@ -111,19 +114,40 @@ def _return(
             # Require two steps in the return direction through the middle.
             # Otherwise stationary fragments can look like a traveling ball.
             advancing = position(p) < position(path.last)
-            # Look early in the ascent, before the throwing hand can
-            # scoop the next ball back across in a one-handed pattern.
-            witnessed = path.witnessed or (
+            # Look early in the ascent, before the throwing hand can scoop
+            # the next ball back across in a one-handed pattern.
+            flanked = (
                 advancing
                 and path.advancing
-                and 1 / 3 <= position(p) <= 2 / 3
                 and t >= flight.launch_t
-                and new.y_at(t) >= hand - height / 2
                 and _separate(row, p, old, new, cfg.resid_tol)
             )
-            current.append(_Path(path.first, p, path.count + 1, advancing, witnessed))
+            early = new.y_at(t) >= hand - height / 2
+            central = 1 / 3 <= position(p) <= 2 / 3
+            witnessed = path.witnessed or (flanked and early and central)
+
+            # A fast return can enter the middle just after the rising
+            # ball leaves the lower half. Follow it from one step outside
+            # the middle, requiring both flanks through entry. A skipped
+            # frame or a stall before it reaches the far edge breaks it.
+            # Compare horizontal speeds so jitter cannot prolong the approach.
+            fast = (
+                advancing
+                and p.frame_idx == path.last.frame_idx + 1
+                and abs(p.x - path.last.x) > abs(new.bx) * (t - path.last.t)
+            )
+            approaching = (
+                flanked and fast and path.fast
+                and 0 < (position(p) - 2 / 3) * abs(span) <= step
+                and (early or path.approaching)
+            )
+            crossing = fast and (path.crossing or (path.approaching and flanked and central))
+            current.append(_Path(
+                path.first, p, path.count + 1, advancing=advancing, witnessed=witnessed,
+                fast=fast, approaching=approaching, crossing=crossing,
+            ))
             if (
-                witnessed
+                (witnessed or crossing)
                 and path.count + 1 >= cfg.min_points
                 and t - path.first.t >= cfg.min_duration
                 and position(path.first) >= 2 / 3
