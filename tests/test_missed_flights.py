@@ -138,6 +138,22 @@ def test_a_touch_below_the_estimated_hand_line_is_still_a_miss():
         assert [a.id for a in marked if a.missed_fall_t is not None] == [missed.id]
 
 
+def test_an_untouched_fall_into_a_hand_at_the_picture_edge_is_not_a_miss():
+    """Boxes are missing after the top, so the fit stops early and runs ahead of the ball.
+
+    The hand catches the ball below the estimated hand line, where no box shows it.
+    """
+    whole = [Arc(id=i, t_start=i, t_end=i + 0.92, ay=2.4, by=-2.2, cy=0.68, bx=0.0, cx=0.2 * i,
+                 n_points=28, rmse=0.001) for i in range(3)]
+    cut = Arc(id=3, t_start=19.0, t_end=19.6, ay=2.69, by=-2.0, cy=0.51, bx=0.17, cx=0.52,
+              n_points=19, rmse=0.0047)
+    fall = [Detection(frame_idx=593 + i, t=19.77 + i / 30, x=0.65 + 0.005 * i, y=y)
+            for i, y in enumerate((0.49, 0.55, 0.63, 0.71, 0.80))]
+    later = Detection(frame_idx=611, t=20.37, x=0.63, y=0.97)
+    marked = mark_missed_flights([*fall, later], [*whole, cut], 0.68, 0.02)
+    assert [a.missed_fall_t for a in marked] == [None] * 4
+
+
 def _shower(tilt, seed, late):
     """High throws from the left hand, caught by the right one and passed back low.
 

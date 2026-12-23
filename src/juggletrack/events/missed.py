@@ -35,11 +35,11 @@ _SEED_SPAN_S = (0.06, 0.24)
 _MAX_DROPOUT_S = 0.11
 _MIN_FRAMES = 5
 _MIN_SPAN_S = 0.12
-# Fit tolerances between the end of the fall and the flight's own continuation. A
-# fall that stays on it was not touched: the fit of the flight ended too early.
-_BEND = 2.0
-# Downward speed left after the touch, as a share of the speed before it. A ball
-# that stopped in the hand can sink with it as fast as it would fall.
+# Downward speed at the first box of the fall, as a share of the flight's own. A
+# ball that is faster was not touched: the fit of the flight ended too early.
+_TOUCHED_SPEED = 0.7
+# Downward speed kept over the whole fall, as a share of the speed before the touch.
+# A ball that stopped in the hand can sink with it as fast as it would fall.
 _SPEED_KEPT = 0.15
 # Fitted gravity of the fall as a share of the session's. A hand that sinks
 # with a caught ball reads low. The touch itself bends the first boxes of a
@@ -152,14 +152,14 @@ def _ends_at_hand(arc: Arc, hand: float) -> bool:
             and arc.vy_at(arc.t_end) > 0)
 
 
-def _passes_hand(fall: _Fall, arc: Arc, hand: float, gravity: float, tol: float) -> bool:
+def _passes_hand(fall: _Fall, arc: Arc, hand: float, gravity: float) -> bool:
     """True if a touched ball fell freely past the hand."""
     t_end = fall.times[-1]
-    x, y = fall.at(t_end)
-    bend = np.hypot(arc.x_at(t_end) - x, arc.y_at(t_end) - y)
-    return (t_end - fall.times[0] >= _MIN_SPAN_S and y > hand + FLOOR_MARGIN / 2
-            and bend >= _BEND * tol
-            and fall.start_vy >= _SPEED_KEPT * arc.vy_at(fall.times[0])
+    before = arc.vy_at(fall.times[0])
+    return (t_end - fall.times[0] >= _MIN_SPAN_S
+            and fall.at(t_end)[1] > hand + FLOOR_MARGIN / 2
+            and fall.y[1] <= _TOUCHED_SPEED * before
+            and fall.start_vy >= _SPEED_KEPT * before
             and _GRAVITY_SHARE[0] <= fall.y[0] / gravity <= _GRAVITY_SHARE[1])
 
 
@@ -211,7 +211,7 @@ def mark_missed_flights(dets: list[Detection], arcs: list[Arc], hand: float,
         if _ends_at_hand(arc, hand):
             fall = _fall_after(arc, arcs, boxes, gravity, tol)
             if (fall is not None
-                    and _passes_hand(fall, arc, _hand_below(fall, arc, arcs, hand), gravity, tol)
+                    and _passes_hand(fall, arc, _hand_below(fall, arc, arcs, hand), gravity)
                     and not _may_have_stopped(fall, boxes, gravity, stop_window)):
                 found.append((arc, fall))
 
