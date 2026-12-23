@@ -254,22 +254,27 @@ including those near the hands. Blur, camera movement and low contrast can
 leave a gap empty. Rendering takes extra work. The estimates affect only
 the saved video. Detections, catches, drops and live tracking stay unchanged.
 
-If you held a ball still while setting up the camera, the tracker can
-mistake later flights through that spot for background. Choose a time in
-the pause before your first throw. For example, to ignore the first four
-seconds of a saved replay, run
+If you hold a ball still while setting up or after finishing, the tracker
+can mistake flights through that spot for background. Pick a pause before
+the first throw or after the last catch. To analyze from four seconds up to
+but excluding 33 seconds, run
 
 ```bash
-uv run juggletrack analyze practice.mp4 --from-s 4 --detections detections.jsonl --out after-setup
+uv run juggletrack analyze practice.mp4 --from-s 4 --to-s 33 --detections detections.jsonl --out practice-only
 ```
 
-Omit `--detections` to run the detector. The selected time is inclusive.
-Only observations at or after that time enter the analysis. Choose a pause
-because a flight already in progress can still count and its inferred throw
-can precede the selected time. Use a separate output directory on replay.
-The overlay keeps the original clock and leaves setup unmarked.
-`--save-intermediates` keeps detections from the entire recording so you can
-try another start without detecting again. Supply `--from-s` again on replay.
+Either limit works on its own. Omit `--detections` to run the detector.
+The limits select observations on the original video clock. A flight in
+progress at a boundary can still count, and its estimated throw or catch
+can fall outside the interval. The tracker fits flights together, so
+cutting through a run can also change earlier catches. Leave time to see
+a save or a drop. The experimental low-catch check needs a visible hold
+through the actual end of the recording, so it cannot confirm a save
+if you exclude the tail.
+
+The overlay leaves excluded frames unmarked. `--save-intermediates` keeps
+the full sampled detection stream so you can try different limits. Choose
+a separate output directory and supply the limits again when replaying it.
 
 Keep `--stride 1` for counting. Skipping frames can turn a real run into zero
 catches. At 30 fps, sampling every fifth frame can let stationary clutter

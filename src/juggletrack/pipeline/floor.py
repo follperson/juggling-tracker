@@ -202,7 +202,10 @@ def _trace(
         # The prop can occupy overlapping pixels in consecutive frames.
         # Compare to two frames back when available, without retaining a video.
         recent = deque(maxlen=2)
+        stop = result.meta.get("analysis_to_s")
         for k, t, frame in reader.frames():
+            if stop is not None and t >= stop:
+                break
             if any(abs(d.t - t) > 1e-6 for d in by_frame.get(k, ())):
                 return {}
             tracks = []

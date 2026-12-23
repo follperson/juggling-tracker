@@ -101,3 +101,15 @@ def test_keep_loss_without_a_visible_save_through_the_end(tmp_path, case):
     result = run_offline(video, dets, recover_low_catches=case != "default").session
     assert result.drops == base.drops and result.runs == base.runs
     assert reported_catches(result) == reported_catches(base)
+
+
+def test_cut_during_a_hold_cannot_prove_a_final_save(tmp_path):
+    video = tmp_path / "low-save.mp4"
+    dets, contact = _finish(video)
+    full = run_offline(video, dets, recover_low_catches=True).session
+    assert "low_catch_recovered" in full.meta
+    # Even an apparently settled hold can end in a slip after the cutoff.
+    baseline = run_offline(video, dets, to_s=contact + 1.).session
+    selected = run_offline(video, dets, recover_low_catches=True, to_s=contact + 1.).session
+    assert baseline.drops
+    assert selected == baseline

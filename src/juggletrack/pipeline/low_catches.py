@@ -92,6 +92,7 @@ def _verify(
     arc: Arc,
     hand: float,
     cfg: AnalyzeConfig,
+    to_s: float | None,
 ) -> float | None:
     """Follow the same color past the low point through the end of the take."""
     roots = hand_line_crossings(arc, hand)
@@ -121,6 +122,10 @@ def _verify(
         if radius < 3 or radius > min(size) / 10:
             return None
         for k, t, frame in reader.frames():
+            if to_s is not None and t >= to_s:
+                # A cut during a hold could hide a later slip. Only the
+                # original end of the recording can establish a terminal save.
+                return None
             if k < first.frame_idx:
                 continue
             if any(abs(d.t - t) > 1e-6 for d in by_frame[k]):
@@ -180,7 +185,8 @@ def recover_low_catches(
         return result
     arc = next(a for a in group if a.id == drop.arc_id)
     dets = cluster_detections(detections, merge_dist=cfg.cluster_merge_dist)
-    confirmed = _verify(video, [d for d in dets if d.confidence > 0], arc, result.hand_line_y, cfg)
+    confirmed = _verify(video, [d for d in dets if d.confidence > 0], arc, result.hand_line_y,
+                        cfg, result.meta.get("analysis_to_s"))
     if confirmed is None or confirmed < end:
         return result
 

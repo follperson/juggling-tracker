@@ -157,6 +157,29 @@ of 36 missing airborne positions on noisy compressed controls. These
 results describe review on development material. Count accuracy and
 performance on new cameras remain unverified.
 
+## Ending before a ball is parked
+
+Holding a ball still after practice can remove earlier detections from
+the same part of the image. Choose a pause after the last catch with
+`analyze --to-s 33` to exclude observations from 33 seconds onward. The
+original clock and full sampled detection stream remain available.
+
+In the [simulated replay](../tests/test_analysis_start.py), the ball
+stayed at the apex for three seconds after a 60-throw cascade at 30 fps.
+With every third frame sampled, the whole recording yielded zero catches.
+Selecting the end restored all 60 with the same fits and times as the
+clean take. At stride one both versions counted 60. At stride four even
+the clean take yielded only seven.
+
+Across 56 short simulations with the ball parked after the run, selecting
+the pause raised one-to-one matches within 140 ms from 199 to 350 of 350.
+Extra reports fell from 15 to zero. The tracker identified 14 of 14
+scripted drops, up from nine. No existing match was lost, though 23
+estimates moved farther from the scheduled time by up to 9 ms. The trials
+reuse the setups below with the stationary observations moved to the end.
+These results depend on a manually chosen cutoff. Automatic separation of
+held and flying balls remains open.
+
 ## Starting after camera setup
 
 A ball held still while positioning the camera can cause the background
