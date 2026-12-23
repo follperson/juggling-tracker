@@ -2,6 +2,7 @@
 import subprocess
 import sys
 
+import cv2
 import numpy as np
 import pytest
 
@@ -10,6 +11,8 @@ from juggletrack.video.reader import VideoReader
 # ITU-T H.273 code points: primaries, transfer, matrix.
 HDR_PHONE = (9, 18, 9)
 BT709 = (1, 1, 1)
+
+OPENCV = tuple(int(part) for part in cv2.__version__.split(".")[:2])
 
 # Runs in its own process, because PyAV and OpenCV each load their own FFmpeg.
 WRITE_CLIP = """
@@ -37,6 +40,12 @@ with av.open(path) as container:
 """
 
 
+@pytest.mark.xfail(
+    sys.platform == "linux" and OPENCV >= (4, 13),
+    reason="these OpenCV builds convert by the video's color tags (issue 183)",
+    raises=AssertionError,
+    strict=True,
+)
 @pytest.mark.parametrize("tags", [HDR_PHONE, BT709], ids=["hdr", "bt709"])
 def test_color_tags_leave_the_decoded_colors_alone(tmp_path, tags):
     path = tmp_path / "flat.mp4"

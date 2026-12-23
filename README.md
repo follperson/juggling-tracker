@@ -17,6 +17,10 @@ corrupt counts.
 uv sync --locked
 ```
 
+On Linux, HDR phone recordings reach the detector in other colors than on an Apple
+chip Mac, so counts can differ
+([issue 183](https://github.com/follperson/juggling-tracker/issues/183)).
+
 Inference commands use `--model`, then `JUGGLETRACK_MODEL`, then
 `models/juggletrack-v3/best.pt` relative to the working directory. This is the
 fine-tuned yolo11n v3 detector used in the recorded benchmarks.
