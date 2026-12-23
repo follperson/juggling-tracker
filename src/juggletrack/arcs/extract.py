@@ -34,6 +34,12 @@ _USUAL_G_MAX = 8.0
 # is seen for 0.3 s only from about 6 cm. So only flights this long are measured,
 # the longer length first (see fit_gravity_range).
 _THROW_S = (0.4, 0.3)
+# A flight that moves sideways faster than both of these is not a throw (see
+# crosses_too_fast): picture widths per second, and metres per second.
+_MAX_WIDTHS_PER_S = 0.6
+_MAX_SIDEWAYS_M_S = 1.6
+# Width over height of the picture where no detection has a box to read it from.
+_USUAL_SHAPE = 16 / 9
 
 # A bin's detections only chain into one "occupancy run" while consecutive
 # timestamps are within this many seconds of each other (see
@@ -151,7 +157,6 @@ def extract_arcs(
     # boundary recovery is bounded by _EM_TIME_MARGIN per iteration; 5
     # empirically closes crossing-swap deficits
     em_iters: int = 5,
-    max_abs_bx: float = 0.6,
     static_cell: float = 0.03,
     static_max_span_s: float = 1.5,
     recovery_mode: MergeRecoveryMode = "whole-recording",
@@ -175,6 +180,7 @@ def extract_arcs(
     arr = points_array(dets)
     if len(arr) < min_points:
         return []
+    shape = picture_shape(dets)
     # points_array only sorts by t; break ties deterministically on content
     # (x, y, confidence) so results never depend on input ordering/identity.
     # This only guarantees order-independence for rows that differ in
@@ -241,11 +247,11 @@ def extract_arcs(
             lineage=stationary_lineage, stationary_candidates=stationary_candidates,
             recovery_mode=recovery_mode,
         )
-        arcs = _prune(arcs, g_range, resid_tol, min_points, min_duration, max_abs_bx)
+        arcs = _prune(arcs, g_range, resid_tol, min_points, min_duration, shape)
         if merged_flights:
             merged_flights = [
                 (union, flight) for union, flight in merged_flights
-                if _prune([flight], g_range, resid_tol, min_points, min_duration, max_abs_bx)
+                if _prune([flight], g_range, resid_tol, min_points, min_duration, shape)
             ]
         restored: list[Arc] = []
         observed_band: list[tuple[float, float]] = []
@@ -278,7 +284,7 @@ def extract_arcs(
     if recovery_mode != "off":
         arcs = _restore_enclosed_flights(
             linked_points, arcs, cuts, g_range=g_range, resid_tol=resid_tol,
-            min_points=min_points, min_duration=min_duration, max_abs_bx=max_abs_bx,
+            min_points=min_points, min_duration=min_duration, shape=shape,
         )
 
     arcs = _follow_falls(linked_points, arcs, resid_tol)
@@ -318,6 +324,30 @@ def fit_gravity_range(
             upper = max(upper, (1 + _GRAVITY_BAND) * 2 * float(np.median(thrown)))
             break
     return g_range[0], min(g_range[1], upper)
+
+
+def picture_shape(dets: list[Detection]) -> float:
+    """Width over height of the picture, read from the boxes.
+
+    A ball is round, so a box that is as wide as it is high in pixels gives the
+    shape in picture widths and heights. Every caller has the boxes, and a saved
+    detection file does not say what the picture measured.
+    """
+    shapes = [d.h / d.w for d in dets if d.w > 0 and d.h > 0]
+    return float(np.median(shapes)) if shapes else _USUAL_SHAPE
+
+
+def crosses_too_fast(arc: Arc, shape: float) -> bool:
+    """Whether ``arc`` moves sideways faster than a throw does.
+
+    A ball in a hand that swings to the side can top out like a flight, and so
+    can false detections that chain into a curve. x counts in picture widths, so
+    the same throw is faster in a narrower picture. The picture is 9.81 over the
+    arc's own gravity high in metres, and ``shape`` (`picture_shape`) times that
+    wide.
+    """
+    pictures_per_m = 2 * arc.ay / 9.81 / shape
+    return abs(arc.bx) > max(_MAX_WIDTHS_PER_S, _MAX_SIDEWAYS_M_S * pictures_per_m)
 
 
 def _link_fragments(
@@ -597,7 +627,7 @@ def _seed_pieces(
 def _restore_enclosed_flights(
     arr: np.ndarray, arcs: list[Arc], cuts: list[_Cut], *,
     g_range: tuple[float, float], resid_tol: float,
-    min_points: int, min_duration: float, max_abs_bx: float,
+    min_points: int, min_duration: float, shape: float,
 ) -> list[Arc]:
     """Recover unused apex seeds whose enclosing fit lost the cohort's gravity.
 
@@ -646,7 +676,7 @@ def _restore_enclosed_flights(
             continue
         if abs(trial.ay - gravity) > _GRAVITY_BAND * gravity:
             continue
-        if not _prune([trial], g_range, resid_tol, min_points, min_duration, max_abs_bx):
+        if not _prune([trial], g_range, resid_tol, min_points, min_duration, shape):
             continue
         if not derive_events([trial], hand_line)[1]:
             continue
@@ -1239,19 +1269,12 @@ def _merge_pass(
 
 def _prune(
     arcs: list[Arc], g_range: tuple[float, float], resid_tol: float,
-    min_points: int, min_duration: float, max_abs_bx: float,
+    min_points: int, min_duration: float, shape: float,
 ) -> list[Arc]:
     """Drop arcs that aren't physically plausible ball flights.
 
-    ``lo <= ay <= hi`` bounds vertical motion to a plausible gravity range
-    (the existing check). ``abs(bx) <= max_abs_bx`` is the same idea applied
-    to horizontal motion: with the x-consistency gate now guarding merges
-    (see ``_merge_pass``), a handful of unlinked false-positive detections
-    can still coincidentally chain into a low-point, low-y-rmse "arc" with
-    an implausibly large horizontal velocity -- previously such a fragment
-    would usually get silently absorbed into a real neighboring arc by the
-    old (too-permissive) merge gate. Rejecting implausible bx here catches
-    it directly instead of relying on that absorption as accidental cleanup.
+    ``lo <= ay <= hi`` bounds vertical motion to a plausible gravity range, and
+    `crosses_too_fast` bounds sideways motion.
     """
     lo, hi = g_range[0] / 2.0, g_range[1] / 2.0
     return [
@@ -1260,7 +1283,7 @@ def _prune(
         and a.duration() >= min_duration
         and lo <= a.ay <= hi
         and a.rmse <= resid_tol
-        and abs(a.bx) <= max_abs_bx
+        and not crosses_too_fast(a, shape)
     ]
 
 
