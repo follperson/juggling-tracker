@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,7 +77,9 @@ class VideoReader:
         self._decoder: ThreadPoolExecutor | None = None
         self.decoded_span: DecodedSpan | None = None
 
-    def frames(self, *, ahead: int = READ_AHEAD) -> Iterator[Frame]:
+    def frames(
+        self, *, ahead: int = READ_AHEAD, wanted: Callable[[int, float], bool] | None = None,
+    ) -> Iterator[Frame]:
         """Yield (frame_idx, timestamp_seconds, BGR frame) from the start.
 
         A worker thread decodes up to ``ahead`` frames before they are asked
@@ -85,6 +87,10 @@ class VideoReader:
         is raised here, after the frames that came before it.
         ``decoded_span`` is set when the caller reaches the end, not when the
         worker does.
+
+        With ``wanted``, yield only the frames whose index and time pass it. The others
+        still count in ``decoded_span``, but are not turned upright or converted
+        to BGR. The worker calls ``wanted``.
 
         A seek to frame 0 can land past the first GOP on MPEG-TS/M2TS input,
         so a second pass reopens the file instead of seeking. The reader
@@ -98,7 +104,7 @@ class VideoReader:
         self._pass_started = True
         self.decoded_span = None
         self._decoder = decoder = ThreadPoolExecutor(1, thread_name_prefix="decode")
-        rows = self._decode()
+        rows = self._decode(wanted)
         pending = deque(decoder.submit(next, rows, None) for _ in range(ahead))
         first_t = last_t = None
         count = 0
@@ -108,7 +114,8 @@ class VideoReader:
             if first_t is None:
                 first_t = last_t
             count += 1
-            yield frame
+            if frame[2] is not None:
+                yield frame
         self.decoded_span = DecodedSpan(count, first_t, last_t)
 
     def _stop_decoder(self) -> None:
@@ -117,13 +124,15 @@ class VideoReader:
             self._decoder.shutdown(cancel_futures=True)
             self._decoder = None
 
-    def _decode(self) -> Iterator[Frame]:
+    def _decode(
+        self, wanted: Callable[[int, float], bool] | None,
+    ) -> Iterator[tuple[int, float, np.ndarray | None]]:
         """Read the open capture to its end, putting a time on each frame.
 
         Phone (VFR) footage has a container fps that is only an *average*;
         idx/fps drifts from the actual decode time and degrades downstream
         parabola fits. Prefer cv2's per-frame presentation timestamp
-        (CAP_PROP_POS_MSEC, read AFTER a successful ``read()``) and fall back
+        (CAP_PROP_POS_MSEC, read AFTER a successful ``grab()``) and fall back
         to idx/fps only when PTS looks unusable.
 
         Measured on a synthetic constant-fps clip (macOS, mp4v/avfoundation
@@ -162,8 +171,7 @@ class VideoReader:
         last_good_t = 0.0
         last_good_idx = 0
         while True:
-            ok, frame = self._cap.read()
-            if not ok:
+            if not self._cap.grab():
                 break
             if pts_ok:
                 msec = self._cap.get(cv2.CAP_PROP_POS_MSEC)
@@ -185,6 +193,11 @@ class VideoReader:
                     last_good_t, last_good_idx = t, idx
             else:
                 t = last_good_t + (idx - last_good_idx) / self.info.fps
+            frame = None
+            if wanted is None or wanted(idx, t):
+                ok, frame = self._cap.retrieve()
+                if not ok:
+                    break
             yield idx, t, frame
             idx += 1
 
