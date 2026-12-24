@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from pydantic import BaseModel
 
-from juggletrack.analyze import AnalyzeConfig
+from juggletrack.analyze import AnalyzeConfig, analyze_detections
 from juggletrack.arcs import extract, fit
 from juggletrack.arcs.fit import record_members
 from juggletrack.events import missed
@@ -252,6 +252,34 @@ def test_a_fall_is_remembered_for_its_own_input(cloud):
                   for rows in (boxes, boxes[7:], boxes + [0, 0.003, 0, 0])
                   for gravity in (2.0, 2.4) for tol in (0.02, 0.05)]
     assert _assert_same_results(calls) > 100
+
+
+def test_a_whole_analysis_between_two_windows_is_apart(replay):
+    """The same boxes as the live window's, so a shared memory would be used."""
+    alone, = replay((RealtimeAnalyzer(), _DROP))
+    dets = [d for frame in _DROP for d in frame]
+    whole = _bits(analyze_detections(dets))
+    analyzer = RealtimeAnalyzer()
+    memory = analyzer._memory
+
+    class Interrupted:
+        """The analyzer, with a whole analysis before every 40th frame."""
+
+        fed = 0
+
+        def __getattr__(self, name):
+            return getattr(analyzer, name)
+
+        def feed(self, dets_of_frame, t):
+            self.fed += 1
+            if self.fed % 40 == 0:
+                known = dict(memory._window), dict(memory._previous)
+                assert _bits(analyze_detections(dets)) == whole
+                assert (memory._window, memory._previous) == known
+            return analyzer.feed(dets_of_frame, t)
+
+    interrupted, = replay((Interrupted(), _DROP))
+    assert interrupted == alone
 
 
 def test_an_analysis_that_fails_leaves_no_memory_behind(monkeypatch):
