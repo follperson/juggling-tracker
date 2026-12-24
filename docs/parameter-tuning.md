@@ -410,11 +410,32 @@ Five kinds of catches look almost the same, and each one has its own condition:
   fall 0.05 past the height at which throws start there. The first box of a throw can come late, and
   the hand then looks higher than it is.
 
+Each limit was varied alone on the same 96 files, offline, with 4,500 flights in runs. The chosen
+values mark 10 misses and no other flight.
+
+| Limit | Chosen | Tried | Misses marked | Other flights marked |
+| --- | --- | --- | --- | --- |
+| Speed after the touch, at most | 0.7 | 0.3, 0.4, 0.5, 0.85, none | 4, 8, 10, 10, 10 | 0 |
+| Speed kept, at least | 0.15 | 0, 0.1, 0.2, 0.3 | 10, 10, 10, 4 | 1, 0, 0, 0 |
+| Gravity of the fall, lower end | 0.7 | 0.5, 0.6, 0.8 | 10, 10, 8 | 0 |
+| Gravity of the fall, upper end | 2.0 | 1.4, 3.0 | 8, 10 | 0 |
+| Frames of free fall | 5 | 3, 4, 6, 7 | 12, 11, 10, 6 | 2, 0, 0, 0 |
+| Duration of the fall (s) | 0.12 | 0, 0.16, 0.2 | 10, 10, 6 | 0 |
+| End of the flight before the hand line (s) | 0.25 | 0.15, 0.2, 0.3, 1.0 | 9, 10, 10, 10 | 0, 0, 0, 1 |
+| Start of the fall after the flight (s) | 0.18 | 0.1, 0.3 | 9, 10 | 0 |
+| Distance of the fall from the flight | 0.12 | 0.08, 0.2 | 10, 10 | 0 |
+| Progress that shows a held ball, below | 0.6 | no check, 0.4, 0.8 | 10, 10, 9 | 4, 0, 0 |
+| Wait for a held ball (s) | 0.14 | 0.07, 0.2 | 10, 9 | 0 |
+
+The limit on the speed after the touch comes from the live recording above, which these offline runs do
+not show. Four frames would mark one more miss, but three already mark two other flights.
+
 What it does not decide:
 
 - A ball that drops dead from the hand, with less than 15% of its speed, still counts as a catch.
 - A ball that comes to rest inside the picture stays undecided. The boxes cannot tell a floor from a
-  low hand. `--check-floor-y` checks that with the video.
+  low hand. `--check-floor-y` checks that with the video. If both see the same ball fall, it is one
+  drop.
 - A ball that leaves the picture after fewer than five frames still counts as a catch.
 - In simulations, a light touch on a very low flight, under about 0.06 of the picture height, is
   often lost and counts as a catch.
