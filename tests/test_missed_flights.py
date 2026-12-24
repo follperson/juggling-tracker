@@ -7,7 +7,7 @@ import pytest
 from juggletrack.analyze import analyze_detections
 from juggletrack.events.catches import derive_events
 from juggletrack.events.missed import mark_missed_flights
-from juggletrack.pipeline.realtime import RealtimeAnalyzer
+from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig
 from juggletrack.sim import CascadeParams, simulate_cascade
 from juggletrack.types import Arc, Detection, SessionResult
 
@@ -67,6 +67,23 @@ def test_live_counting_reports_the_same_drop(speed, sideways):
     clip, dets = _after_contact(speed=speed, sideways=sideways)
     analyzer, final = _live(dets)
     assert final.catches_total == len(clip.catch_times)
+    assert analyzer.confirmed_drop_times == (pytest.approx(clip.missed_catch_t, abs=0.1),)
+
+
+def test_persistent_catches_do_not_restore_a_slip_after_a_pause():
+    clip, dets = _after_contact(speed=0.4, sideways=0.0)
+    frames = defaultdict(list)
+    for d in dets:
+        if d.frame_idx % 2 == 0:
+            frames[d.frame_idx].append(d)
+    analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching="persistent"))
+    times = []
+    analyzer.on_catch_confirmed = lambda e, arc, hand: times.append(e.t)
+    # Continuing to film gives the cached pre-contact fit time to mature.
+    for frame in range(max(frames) + 1 + 4 * 30):
+        analyzer.feed(frames[frame], frame / 30)
+    assert analyzer.finalize().catches_total == len(clip.catch_times)
+    assert sorted(times) == pytest.approx(sorted(clip.catch_times), abs=0.1)
     assert analyzer.confirmed_drop_times == (pytest.approx(clip.missed_catch_t, abs=0.1),)
 
 

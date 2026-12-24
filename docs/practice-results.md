@@ -458,6 +458,42 @@ A real low throw with an obscured rise and a noisy descent can resemble
 hand motion. Keeping the source points for each fit also costs processing
 time. The default remains `flight` pending checks on other jugglers.
 
+### When two different colors land close together
+
+If the last throw of a streak disappears into a neighboring flight, try
+`juggletrack live practice.mp4 --catch-matching paired --catch-events --out review`.
+Use a video where both props are easy to see and keep filming for a few
+seconds after the catch. This experiment starts with `carry`. At normal
+streak closure it can add one landing if the video shows two different
+colors rising together, then the last prop changing direction in the hand.
+The catch record identifies that evidence as `paired_landing`. The estimate
+is still a hand-line crossing. Throws, drop decisions and run boundaries
+stay with the original tracker.
+
+In 12 scripted 24 and 25 fps clips with known fourth catches, the count
+went from 2 to 8 correct fourths. The six additions were estimated 28–33 ms
+early and appeared 1.90–2.03 s after contact. All 80 earlier confirmations
+kept their fits and timing. There were no extras on 12 negative clips and
+no additions on two hidden endings. The check missed both occluded
+receptions and both low saves. In 30 further clips with
+a delayed start or earlier throws, every result stayed the same, including
+ten false confirmations on cold starts.
+
+On four longer positive replays, the earlier matcher reported the last
+landing about 9.4 seconds into the video, after the streak had closed.
+Paired issued it at closure around 4.8 seconds and counted it once.
+The subsequent streak retained its catches. Two additional scenes
+showed the ball reversing sideways before it fell. Following that motion
+beyond the initial turn avoided giving credit for either deflection.
+
+These are rendered scenes with scripted detections. There is no measured
+gain on new jugglers. The option needs matching source frames even when
+replaying saved detections. A legacy replay can be unbound, so check that
+the video and detections belong together. The rolling hue maps take up to
+32 MiB. Busy backgrounds, color changes, high frame rates that exhaust the
+history and footage that ends before the streak closes can prevent recovery.
+The default remains `flight`.
+
 ## Accounting for catches confirmed during a break
 
 On the same outdoor replay used for the correction test below, the first
@@ -2292,6 +2328,18 @@ losses. Provisional drop traces can describe successful catches, and a fitted
 crossing may precede physical loss and actual confirmation by seconds.
 Use [source review](center-review.md) and the live confirmation ledger to
 separate estimated event time from when the counter issued it.
+
+A simulated cascade exposed a second failure. With detections every other
+frame and four seconds of idle time, persistent matching reported 11 catches
+and a drop for ten catches and a slip. The ball fell past the hand after
+contact, so the fit of the incoming flight never grew longer. Persistent
+matching now discards the pending catch on that exact fit. If the free fall
+is still evident at the usual catch deadline, the same fit cannot restore
+the catch when a later window loses sight of the fall. The simulation now
+reports ten catches and one drop. An early descent that clears before the
+catch deadline still allows a subsequent observed catch.
+This does not retract a catch already issued, match a changed fit, or change
+the default matcher.
 
 The opt-in `balls propose --ballistic-apex` command exports candidate ball
 positions around the top of a throw. Both camera motion and a carried prop can
