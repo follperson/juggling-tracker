@@ -63,7 +63,8 @@ def test_side_difference_survives_a_climb(left, right, word):
 
 @pytest.mark.parametrize("count", [29, 32])
 def test_side_difference_is_not_a_climb(count):
-    # One side has the majority of the throws in a third.
+    # A third holds 11 throws with 32, and 9 neighboring pairs with 29, so one side
+    # has the majority.
     stats = measure([flight(i, 75 if i % 2 else 60) for i in range(count)])
     assert stats.climb_cm == pytest.approx(0, abs=1e-6)
     assert describe(stats).startswith("15 cm higher to the left of the picture, ")
