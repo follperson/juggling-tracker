@@ -687,13 +687,15 @@ class RealtimeAnalyzer:
         """When the streak that these live runs belong to began.
 
         The window can still hold flights of the last streak, so only those
-        that began after it started and went quiet count. A fit that saw only
-        the fall can place the launch seconds before the ball was in view.
+        that began after its last catch and after it went quiet count. A fit
+        that saw only the fall can place the launch seconds before the ball was
+        in view.
         """
         after = float("-inf")
         if self._run_records:
             last = self._run_records[-1]
-            after = max(last.start_t, last.end_t - self._silence_s)
+            taken = last.start_t if last.last_catch_t is None else last.last_catch_t
+            after = max(taken, last.end_t - self._silence_s)
         return min((launches[i] for r in runs for i in r.arc_ids if seen_from[i] > after), default=None)
 
     def _same_members(self, old: Arc, new: Arc) -> bool:

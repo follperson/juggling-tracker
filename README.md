@@ -110,11 +110,11 @@ With `live --out DIR`, sessions with completed runs include
 started, when its last catch landed (`last_catch_t`, empty without a catch),
 when the tracker closed it (`end_t`), and its confirmed catches, throws and
 drops. The start is the first throw, or the moment its ball was first detected
-if the fitted throw lies before that. It moves back when the tracker finds an
-earlier flight while the streak is open. A streak closes about two seconds
-after its last flight, or when you stop, so use `last_catch_t` for the end of
-the juggling. The end reason is `close` after the waiting period or `finalize`
-when you stop.
+if the fitted throw lies before that. It can move back when the tracker finds
+a clearly earlier flight of the same streak while it is open. A streak closes
+about two seconds after its last flight, or when you stop, so use
+`last_catch_t` for the end of the juggling. The end reason is `close` after the
+waiting period or `finalize` when you stop.
 
 Each confirmation counts at most once. A catch or drop that arrives after its
 streak closed is added to that streak, even if the next one is already open. The
