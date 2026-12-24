@@ -1231,3 +1231,63 @@ def test_live_break_correction_keeps_automatic_counts(workspace, monkeypatch, co
         assert f"Practice total: {total - 1} catches" in result.output
     if undo or correction == "-":
         assert "Practice runs" not in result.output
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_live_drop_correction_keeps_automatic_counts(tmp_path, monkeypatch, undo):
+    import cv2
+
+    import juggletrack.pipeline.live as live
+    from juggletrack.cli import app
+
+    sim = simulate_cascade(n_throws=12, drop_at_throw=11, seed=1)
+    video, dets = tmp_path / "drop-with-idle-tail.mp4", tmp_path / "drop-dets.jsonl"
+    write_test_video(video, n_frames=max(d.frame_idx for d in sim.detections) + 180, fps=30.0)
+    save_detections_jsonl(sim.detections, dets)
+    command = ["live", str(video), "--detections", str(dets), "--catch-events"]
+
+    baseline = runner.invoke(app, [*command, "--no-display", "--out", str(tmp_path / "automatic")])
+    assert baseline.exit_code == 0, baseline.output
+    automatic = json.loads((tmp_path / "automatic" / "live_session.json").read_text())
+    assert automatic["drops_total"] == 1
+
+    lines = []
+    frame_lines = []
+    keys = [ord("d"), ord("u")] if undo else [ord("d")]
+
+    def press(_delay):
+        idle_after_drop = any(
+            line.startswith("runs ") and "drops 1" in line for line in frame_lines
+        )
+        lines.extend(frame_lines)
+        frame_lines.clear()
+        # The late idle tail makes this a correction after the automatic drop.
+        if keys and idle_after_drop:
+            return keys.pop(0)
+        return -1
+
+    monkeypatch.setattr(live, "draw_hud", lambda frame, text, **kw: frame_lines.append(text))
+    monkeypatch.setattr(cv2, "imshow", lambda *args: None)
+    monkeypatch.setattr(cv2, "waitKey", press)
+    monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
+    result = runner.invoke(app, [*command, "--display", "--out", str(tmp_path / "display")])
+    assert result.exit_code == 0, result.output
+    assert not keys
+    report = json.loads((tmp_path / "display" / "live_session.json").read_text())
+    practice = report.pop("practice", None)
+    del report["last_analysis_ms"], automatic["last_analysis_ms"]
+    assert report == automatic
+    assert "[d] drop -1" in lines
+    assert "Practice drops 0" in lines
+    assert "[u] undo drop edit" in lines
+    if undo:
+        assert practice is None
+        assert "Practice drops:" not in result.output
+    else:
+        assert practice == {
+            "catches_total": automatic["catches_total"],
+            "manually_removed": 0,
+            "drops_total": 0,
+            "manually_removed_drops": 1,
+        }
+        assert "Practice drops: 0 (1 manually removed)" in result.output

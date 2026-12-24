@@ -72,12 +72,13 @@ Press Space even during replay to start counting from the next fresh
 camera frame, or `q` to cancel. Warm-up throws stay out of the session
 and the frame limit. This requires a display and a webcam index.
 
-If a slip earned an extra catch, focus the live window during the break.
+To fix a score between runs, focus the live window.
 
 - Press `s` to subtract one from the last completed primary run and the
   practice total. The window shows the last five practice runs and your
   adjusted best. A run at zero stays at zero.
-- Press `-` instead if only the session total needs correcting.
+- Press `-` to remove one catch from the session total alone.
+- Press `d` to subtract one false drop from the practice total.
 - Press `u` to undo the latest correction, even during a later break.
 
 The closing summary includes the practice total and, after a streak edit,
@@ -86,6 +87,11 @@ and color cohorts stay unchanged. With `--out`, `live_session.json` saves
 `practice.catches_total` and `practice.manually_removed` while corrections
 remain. If a streak correction remains, `practice.primary_run_catches`
 lists adjusted counts in the same order as `primary_runs.records`.
+
+A drop correction adds `practice.drops_total` and
+`practice.manually_removed_drops`. The window shows the adjusted drop
+count during breaks. This changes only the total. A drop first reported
+when you quit has no break in which to correct it.
 
 Between runs, `history` shows the last five completed streaks. The live
 window totals older streaks under `catches in earlier runs`. If the automatic total
