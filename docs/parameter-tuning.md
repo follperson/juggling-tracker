@@ -407,7 +407,7 @@ Five kinds of catches look almost the same, and each one has its own condition:
   ball must be slower at the first box of its fall. The misses have 19% to 49% of the flight's speed
   there. Seen in one webcam recording, live, with 91%, and on simulated flights of 3.6 s.
 - The ball is passed down to a lower hand, as in a shower. A ball that crosses to the other side must
-  fall 0.05 past the height at which throws start there. The first box of a throw can come late, and
+  fall 0.10 past the height at which throws start there. The first box of a throw can come late, and
   the hand then looks higher than it is.
 
 Each limit was varied alone on the same 96 files, offline, with 4,500 flights in runs. The chosen
@@ -437,6 +437,11 @@ What it does not decide:
   low hand. `--check-floor-y` checks that with the video. If both see the same ball fall, it is one
   drop.
 - A ball that leaves the picture after fewer than five frames still counts as a catch.
+- A miss still counts as a catch if no box of any ball follows within 0.14 s after its fall. That can
+  be the last throw of a take, when the detector does not see the balls held in the hands.
+- An attempt of two throws whose second ball touches the hand is not a run offline, because a run needs
+  three throws. A separate fit of the fall no longer counts as the third one, so the attempt
+  reports no drop either.
 - In simulations, a light touch on a very low flight, under about 0.06 of the picture height, is
   often lost and counts as a catch.
 - In simulations, a low pass between hands less than 0.12 apart can look like a miss if the first

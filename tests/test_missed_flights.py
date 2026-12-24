@@ -113,12 +113,15 @@ def test_a_missed_ball_in_slow_motion_is_a_drop():
 
 
 def test_a_flight_split_at_its_top_is_not_a_touch():
-    """Its descent reaches a low hand. The depth of that fit decides, as for any other flight."""
+    """Its descent reaches a low hand. The depth of that fit decides, as for any other flight.
+
+    The ball turns 0.05 s later than the fit says, so it looks slowed as well.
+    """
     whole = [Arc(id=i, t_start=i, t_end=i + 0.9, ay=2.0, by=-1.8, cy=0.6, bx=0.0, cx=0.2 * i,
                  n_points=28, rmse=0.001) for i in range(4)]
     split = whole[3].model_copy(update={"t_end": 3.5})
-    descent = [Detection(frame_idx=frame, t=frame / 30, x=0.6, y=whole[3].y_at(frame / 30))
-               for frame in range(106, 121) if whole[3].y_at(frame / 30) <= 0.8]
+    descent = [Detection(frame_idx=frame, t=frame / 30, x=0.6, y=whole[3].y_at(frame / 30 - 0.05))
+               for frame in range(106, 121) if whole[3].y_at(frame / 30 - 0.05) <= 0.8]
     later = Detection(frame_idx=150, t=5.0, x=0.1, y=0.1)
     marked = mark_missed_flights([*descent, later], [*whole[:3], split], 0.6, 0.02)
     assert [a.missed_fall_t for a in marked] == [None] * 4
@@ -140,6 +143,22 @@ def test_a_touch_below_the_estimated_hand_line_is_still_a_miss():
         last = fall[-1]
         assert (found.missed_fall_t, found.missed_fall_x, found.missed_fall_y) == (
             last.t, last.x, last.y)
+
+
+@pytest.mark.parametrize("missed_first", [True, False])
+def test_one_fall_ends_only_the_flight_it_continues(missed_first):
+    """Two balls reach the hand together, 0.06 apart. One is caught, the other falls on."""
+    whole = [Arc(id=i, t_start=i, t_end=i + 0.96, ay=2.0, by=-1.8, cy=0.6, bx=0.0, cx=0.2 * i,
+                 n_points=29, rmse=0.001) for i in range(4)]
+    missed = whole[3]
+    caught = missed.model_copy(update={"id": 4, "cx": 0.66})
+    fall = [Detection(frame_idx=119 + i, t=missed.t_end + i / 30, x=0.6,
+                      y=missed.y_at(missed.t_end) + 0.8 * i / 30 + 2.0 * (i / 30) ** 2)
+            for i in range(1, 8)]
+    later = Detection(frame_idx=150, t=5.0, x=0.1, y=0.1)
+    pair = [missed, caught] if missed_first else [caught, missed]
+    marked = mark_missed_flights([*fall, later], [*whole[:3], *pair], 0.6, 0.02)
+    assert [a.id for a in marked if a.missed_fall_t is not None] == [missed.id]
 
 
 def test_an_untouched_fall_into_a_hand_at_the_picture_edge_is_not_a_miss():

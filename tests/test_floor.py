@@ -289,9 +289,12 @@ def test_one_ground_contact_cannot_resolve_two_fits(tmp_path):
 
 
 def _with_a_counted_miss(
-    session, arc, contact, *, earlier=0.0, beside=0.0, fall_beside=0.0, landing=None
+    session, arc, contact, *, earlier=0.0, beside=0.0, fall_beside=0.0, landing=None, ahead=0
 ):
-    """Add a flight beside ``arc`` whose ball the boxes have already shown falling past the hand."""
+    """Add a flight beside ``arc`` whose ball the boxes have already shown falling past the hand.
+
+    That ball can fall ``ahead`` frames before the ball of ``arc``.
+    """
     k = int(contact * 30) + 5
     y = arc.y_at(k / 30)
     if landing:
@@ -299,13 +302,14 @@ def _with_a_counted_miss(
         k = next(k for k in range(k, k + 30) if arc.y_at(k / 30) >= landing - 16 / 480)
         y = landing - 18 / 480
     t = k / 30
+    earlier += ahead / 30
     other = arc.model_copy(
         update={
             "id": max(a.id for a in session.arcs) + 1,
             "t_start": arc.t_start - earlier,
             "t_end": arc.t_end - earlier,
             "cx": arc.cx + beside,
-            "missed_fall_t": t,
+            "missed_fall_t": (k - ahead) / 30,
             "missed_fall_x": arc.x_at(t) + fall_beside,
             "missed_fall_y": y,
         }
@@ -341,7 +345,15 @@ def test_a_fall_that_already_counts_is_not_a_second_drop(tmp_path, neighbor):
     assert check_floor(video, dets, counted, floor, AnalyzeConfig()) == counted
 
 
-def test_two_balls_lost_at_the_same_moment_are_two_drops(tmp_path):
+@pytest.mark.parametrize(
+    "neighbor",
+    [
+        # The balls fall 26 pixels apart. Their radius is 8 pixels.
+        pytest.param({"beside": 0.05, "fall_beside": 0.04}, id="at the same moment"),
+        pytest.param({"ahead": 2}, id="one behind the other"),
+    ],
+)
+def test_two_balls_that_are_both_lost_are_two_drops(tmp_path, neighbor):
     from juggletrack.analyze import AnalyzeConfig
     from juggletrack.pipeline.floor import check_floor
 
@@ -350,7 +362,7 @@ def test_two_balls_lost_at_the_same_moment_are_two_drops(tmp_path):
     original = run_offline(video, dets, recover_color_runs=False).session
     target = _target_catch(original, contact)
     arc = next(a for a in original.arcs if a.id == target.arc_id)
-    counted = _with_a_counted_miss(original, arc, contact, beside=0.05, fall_beside=0.1)
+    counted = _with_a_counted_miss(original, arc, contact, **neighbor)
     checked = check_floor(video, dets, counted, FLOOR_Y, AnalyzeConfig())
     assert {d.arc_id for d in checked.drops} == {arc.id, counted.drops[0].arc_id}
 
