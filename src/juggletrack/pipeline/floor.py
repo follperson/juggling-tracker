@@ -23,6 +23,7 @@ from juggletrack.video.reader import VideoReader
 _FLOOR_WINDOW = 0.5
 _SETTLING_TIME = 0.35
 _CORE_COLOR_ERROR = 48
+_POSITION_TOLERANCE = 0.01
 
 
 def _distance(image: np.ndarray, color: np.ndarray) -> np.ndarray:
@@ -90,6 +91,26 @@ class _Overlap:
 
 
 @dataclass
+class _ProjectedLanding:
+    t: float
+    region: tuple[slice, slice]
+
+    def competing_prop(
+        self, frame: np.ndarray, pos: np.ndarray, color: np.ndarray, radius: int
+    ) -> bool:
+        # A second prop can already be waiting in the reference image.
+        # Subtracting the background here would hide an exchange.
+        mask = (_distance(frame[self.region], color) < _CORE_COLOR_ERROR).astype(np.uint8)
+        # The crop edge alone must not turn a sliver of clothing into
+        # a full core. Count only the visible support inside the region.
+        depth = cv2.distanceTransform(np.pad(mask, 1), cv2.DIST_L2, 5)[1:-1, 1:-1]
+        y, x = np.nonzero(depth >= radius * 0.6)
+        dx = x + self.region[1].start - pos[0]
+        dy = y + self.region[0].start - pos[1]
+        return bool(np.any(np.hypot(dx, dy) > 2 * radius))
+
+
+@dataclass
 class _Descent:
     arc: Arc
     crossing: float
@@ -100,6 +121,7 @@ class _Descent:
     color: np.ndarray
     radius: int
     t: float
+    projected_landing: _ProjectedLanding | None = None
     steps: int = 0
     settled: bool = False
     impact: float | None = None
@@ -275,6 +297,8 @@ class _Descent:
             if match is None:
                 return False
             if match.center is None or self.overlap is not None:
+                if self.projected_landing is not None:
+                    return False
                 if not self._crossing_prop(t, frame, previous, predicted, match.center):
                     return False
                 if match.center is None:
@@ -287,33 +311,40 @@ class _Descent:
             if match is None or match.center is None:
                 return False
         pos, depth = match.center, match.depth
+        if self.t < self.crossing:
+            # The detector may cover only the center of a dark or blurred prop.
+            self.radius = max(self.radius, round(depth))
+        # A caught ball can reappear at either height while the other
+        # one settles. Keep checking until the last frame of confirmation.
+        if self.projected_landing is not None:
+            if self.projected_landing.competing_prop(frame, pos, self.color, self.radius):
+                return False
         if self.impact is not None:
             self.t = t
             if abs(pos[1] - floor) > 2 * self.radius:
                 return False
             return t - self.impact < _SETTLING_TIME or self._at_rest(frame, pos, floor)
 
-        if self.t < self.crossing:
-            # The detector may cover only the center of a dark or blurred prop.
-            self.radius = max(self.radius, round(depth))
         velocity = (pos - self.position) / dt
         if velocity[1] < 0.5 * self.velocity[1]:
             return False
-        if t < self.crossing:
+        if t < self.crossing and self.projected_landing is None:
             self.incoming_error = max(self.incoming_error, self._color_error(frame, pos))
             # A second matching prop can enter the hand before contact,
             # then take the place of the original under the covering prop.
             centers = self._hand_points(self._hand_cores(frame))
             if np.any(np.linalg.norm(centers - pos, axis=1) > 2 * self.radius):
                 self.competing_approach = True
-        else:
+        if t >= self.crossing:
             if abs(pos[0] - self.arc.x_at(t) * frame.shape[1]) > 2 * self.radius:
                 return False
-            if self._split_at_hand(frame, pos):
+            if self.projected_landing is None and self._split_at_hand(frame, pos):
                 return False
             self.steps += 1
         if abs(pos[1] - floor) <= 2 * self.radius:
             if self.steps < 4 or t <= self.arc.t_end or self.overlap is not None:
+                return False
+            if self.projected_landing is not None and t <= self.projected_landing.t:
                 return False
             self.impact = t
             self.background = previous
@@ -328,7 +359,7 @@ def _starts(
     result: SessionResult,
     dets: list[Detection],
     ground_y: float,
-) -> dict[int, list[tuple[Arc, float, Detection]]]:
+) -> dict[int, list[tuple[Arc, float, Detection, float | None]]]:
     """Seed only distinct descending observations leading into a counted landing."""
     arcs = {a.id: a for a in result.arcs}
     primary = {
@@ -343,20 +374,37 @@ def _starts(
             arc.id not in primary
             or arc.returned_to_hand_t is not None
             or not arc.t_start < arc.apex_t() < catch.t
-            or ground_y - result.hand_line_y < 2 * FLOOR_MARGIN
+            or ground_y - result.hand_line_y < FLOOR_MARGIN
         ):
             continue
-        start = bisect_left(times, catch.t - CATCH_EXTRAPOLATION_MARGIN)
+        crossing = catch.t
+        projected = None
+        if ground_y - result.hand_line_y < 2 * FLOOR_MARGIN:
+            # A short selection can put the session hand line too close
+            # to the floor. If the fit returned to its launch height well
+            # above that line, watch the hand there instead. Keep the
+            # original crossing for reporting and require impact after it.
+            end_y = arc.y_at(arc.t_end)
+            if not (
+                0 < catch.t - arc.t_end <= CATCH_EXTRAPOLATION_MARGIN
+                and arc.y_at(catch.t) - end_y > FLOOR_MARGIN
+                and abs(end_y - arc.y_at(arc.t_start)) <= _POSITION_TOLERANCE
+                and ground_y - end_y >= 2 * FLOOR_MARGIN
+            ):
+                continue
+            crossing = arc.t_end
+            projected = catch.t
+        start = bisect_left(times, crossing - CATCH_EXTRAPOLATION_MARGIN)
         end = bisect_left(times, catch.t)
         anchors = [
             d
             for d in dets[start:end]
             if arc.apex_t() < d.t <= arc.t_end
             and d.confidence > 0
-            and np.hypot(d.x - arc.x_at(d.t), d.y - arc.y_at(d.t)) <= 0.01
+            and np.hypot(d.x - arc.x_at(d.t), d.y - arc.y_at(d.t)) <= _POSITION_TOLERANCE
         ]
         if len(anchors) >= 3 and len({d.frame_idx for d in anchors}) == len(anchors):
-            starts[anchors[0].frame_idx].append((arc, catch.t, anchors[0]))
+            starts[anchors[0].frame_idx].append((arc, crossing, anchors[0], projected))
     return starts
 
 
@@ -414,7 +462,7 @@ def _trace(
                 else:
                     tracks.append(path)
             active = tracks
-            for arc, crossing, first in starts.get(k, ()):
+            for arc, crossing, first, projected in starts.get(k, ()):
                 radius = round(min(first.w * w, first.h * h) / 2)
                 x, y = round(first.x * w), round(first.y * h)
                 if not 3 <= radius <= min(h, w) / 10:
@@ -430,10 +478,20 @@ def _trace(
                 if not 0 <= cx < w or not 0 <= cy < h:
                     continue
                 hand = (slice(max(0, cy - side), cy + side), slice(max(0, cx - side), cx + side))
+                # Include both possible hand heights in the exchange check.
+                landing = None
+                if projected is not None:
+                    ex, ey = round(arc.x_at(projected) * w), round(arc.y_at(projected) * h)
+                    region = (
+                        slice(max(0, cy - side), ey + side),
+                        slice(max(0, min(cx, ex) - side), max(cx, ex) + side),
+                    )
+                    landing = _ProjectedLanding(projected, region)
                 before = _distance(frame[hand], color)
                 active.append(
                     _Descent(
-                        arc, crossing, hand, before, np.array([x, y]), velocity, color, radius, t
+                        arc, crossing, hand, before, np.array([x, y]), velocity, color, radius, t,
+                        projected_landing=landing,
                     )
                 )
             recent.append(frame)
