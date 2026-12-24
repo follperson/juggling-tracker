@@ -169,7 +169,7 @@ def test_flights_side_by_side_share_most_of_their_time(start, end, back, overlap
     ball = (BALL_W, BALL_H)
     assert side_by_side(first, second, ball) is overlap
     assert side_by_side(first, second, ball, together=True) is together
-    kept = dedup_parallel_arcs([first, second], ball=ball)
+    kept = dedup_parallel_arcs([first, second], ball=ball, traj_tol=0.2)
     assert len(kept) == 2 - (overlap and not together)
 
 
