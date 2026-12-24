@@ -16,9 +16,9 @@ if TYPE_CHECKING:
 from pydantic import ValidationError
 
 from juggletrack.analyze import AnalyzeConfig, analyze_detections
-from juggletrack.detect import BallDetector
+from juggletrack.detect import BallDetector, BatchBallDetector
 from juggletrack.types import Detection, SessionResult
-from juggletrack.video.reader import VideoInfo, VideoReader
+from juggletrack.video.reader import READ_AHEAD, Frame, VideoInfo, VideoReader
 
 
 def detect_frames(
@@ -27,13 +27,22 @@ def detect_frames(
     """Return the detections and the number of frames decoded."""
     if stride < 1:
         raise ValueError(f"stride must be >= 1, got {stride}")
+    if isinstance(detector, BatchBallDetector):
+        size, detect = detector.batch_size, detector.detect_batch
+    else:
+        size, detect = 1, lambda frames: detector.detect(frames[0][2], *frames[0][:2])
     dets: list[Detection] = []
+    batch: list[Frame] = []
     decoded = 0
-    for idx, t, frame in reader.frames():
+    for frame in reader.frames(ahead=max(size, READ_AHEAD)):
         decoded += 1
-        if idx % stride:
-            continue
-        dets.extend(detector.detect(frame, idx, t))
+        if frame[0] % stride == 0:
+            batch.append(frame)
+        if len(batch) == size:
+            dets.extend(detect(batch))
+            batch = []
+    if batch:
+        dets.extend(detect(batch))
     return dets, decoded
 
 

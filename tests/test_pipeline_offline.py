@@ -47,6 +47,29 @@ def test_detect_video_stride_skips_frames(video_path, sim):
     assert dets and all(d.frame_idx % 2 == 0 for d in dets)
 
 
+class BatchedFake(FakeDetector):
+    batch_size = 16
+
+    def __init__(self, detections):
+        super().__init__(detections)
+        self.batches = []
+
+    def detect_batch(self, frames):
+        self.batches.append([idx for idx, _, _ in frames])
+        return [d for idx, t, image in frames for d in self.detect(image, idx, t)]
+
+
+@pytest.mark.parametrize("stride", [1, 3])
+def test_detect_video_batches_every_sampled_frame_in_order(video_path, sim, stride):
+    detector = BatchedFake(sim.detections)
+    with VideoReader(video_path) as reader:
+        one_by_one = detect_video(reader, FakeDetector(sim.detections), stride=stride)
+        assert detect_video(reader, detector, stride=stride) == one_by_one
+        sampled = list(range(0, reader.info.frame_count, stride))
+    assert detector.batches == [sampled[i:i + 16] for i in range(0, len(sampled), 16)]
+    assert len(detector.batches[-1]) < 16
+
+
 def test_detect_video_rejects_bad_stride(video_path, sim):
     with VideoReader(video_path) as reader:
         with pytest.raises(ValueError, match="stride"):
@@ -81,8 +104,8 @@ def test_analyze_video_end_to_end(tmp_path, video_path, sim):
 def decode_only_first(monkeypatch, n):
     frames = VideoReader.frames
 
-    def first_n(self):
-        for item in frames(self):
+    def first_n(self, **kwargs):
+        for item in frames(self, **kwargs):
             if item[0] >= n:
                 return
             yield item
