@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator
+from operator import attrgetter
 from typing import Literal, NamedTuple
 
 import numpy as np
@@ -340,8 +341,9 @@ def picture_shape(dets: list[Detection]) -> float:
     shape in picture widths and heights. Every caller has the boxes, and a saved
     detection file does not say what the picture measured.
     """
-    shapes = [d.h / d.w for d in dets if d.w > 0 and d.h > 0]
-    return float(np.median(shapes)) if shapes else _USUAL_SHAPE
+    w, h = np.array(list(map(attrgetter("w", "h"), dets)), dtype=float).reshape(-1, 2).T
+    boxed = (w > 0) & (h > 0)
+    return float(np.median(h[boxed] / w[boxed])) if boxed.any() else _USUAL_SHAPE
 
 
 def crosses_too_fast(arc: Arc, shape: float) -> bool:
@@ -1000,6 +1002,7 @@ def _ballistic_pieces(
     cur: list[int] = []
     rows = arr[idxs]
     margin = _exact_margin(rows)
+    memory = step_memory.get()
     for k, (i, row) in enumerate(zip(idxs, rows.tolist())):
         if not cur:
             mom = _Moments(row[0])
@@ -1007,22 +1010,32 @@ def _ballistic_pieces(
         mom.add(*row)
         if len(cur) >= 4:
             # cur is always the run of idxs ending at k, so its rows are a slice
-            fast = mom.fit_residuals(rows[k + 1 - len(cur) : k + 1])
-            if fast is not None:
-                y_rmse, x_res = fast
-                if y_rmse <= resid_tol - margin and np.abs(x_res).max() <= 2 * resid_tol - margin:
-                    continue
-            arc = fit_arc(arr[cur])
-            x_bad = np.max(x_residuals(arc, arr[cur])) > 2 * resid_tol
-            # Known gap: some crossing-ball fusions are invisible to both curvature
-            # and the incremental x-line check here; next locus would be _link_fragments.
-            if arc.rmse > resid_tol or x_bad:
+            piece = rows[k + 1 - len(cur) : k + 1]
+            # A fragment that grows is scanned again from its start in every live window.
+            holds = _is_one_piece(piece, mom, resid_tol, margin) if memory is None else memory.recall(
+                ("piece", resid_tol, piece.tobytes()),
+                lambda: _is_one_piece(piece, mom, resid_tol, margin),
+            )
+            if not holds:
                 yield cur[:-1]
                 cur = [i]
                 mom = _Moments(row[0])
                 mom.add(*row)
     if cur:
         yield cur
+
+
+def _is_one_piece(pts: np.ndarray, mom: _Moments, resid_tol: float, margin: float) -> bool:
+    """Whether one parabola and one x(t) line explain ``pts``, whose running sums are ``mom``."""
+    fast = mom.fit_residuals(pts)
+    if fast is not None:
+        y_rmse, x_res = fast
+        if y_rmse <= resid_tol - margin and np.abs(x_res).max() <= 2 * resid_tol - margin:
+            return True
+    arc = fit_arc(pts)
+    # Known gap: some crossing-ball fusions are invisible to both curvature
+    # and the incremental x-line check here; next locus would be _link_fragments.
+    return not (arc.rmse > resid_tol or np.max(x_residuals(arc, pts)) > 2 * resid_tol)
 
 
 def _em_assign_refit(

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable
 from contextvars import ContextVar
+from operator import attrgetter
 from typing import TypeVar
 
 import numpy as np
@@ -54,7 +55,7 @@ class SupportedArc(Arc):
 
 def points_array(dets: list[Detection]) -> np.ndarray:
     """(N, 4) array of [t, x, y, confidence], sorted by t."""
-    arr = np.array([[d.t, d.x, d.y, d.confidence] for d in dets], dtype=float)
+    arr = np.array(list(map(attrgetter("t", "x", "y", "confidence"), dets)), dtype=float)
     if arr.size == 0:
         return arr.reshape(0, 4)
     return arr[np.argsort(arr[:, 0])]
