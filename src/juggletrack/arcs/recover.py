@@ -11,7 +11,7 @@ import numpy as np
 
 from juggletrack.arcs.extract import (
     _GRAVITY_BAND, _Moments, _exact_margin, _flights_distorted_by_two_apex_merge, _link_fragments, _same_flight,
-    assign_detections, crosses_too_fast, dedup_parallel_arcs, filter_static_detections, picture_shape,
+    _shared_gravity, assign_detections, crosses_too_fast, dedup_parallel_arcs, filter_static_detections, picture_shape,
 )
 from juggletrack.arcs.fit import fit_arc, points_array
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN
@@ -370,7 +370,7 @@ def crossing_flights(fits: list[Arc], result: SessionResult, cfg: AnalyzeConfig)
         a for a in fits if a.t_start < a.apex_t() < a.t_end
         and abs(a.bx * a.duration()) > 2 * tol
     ]
-    original = float(np.median([a.ay for a in fits]))
+    original = _shared_gravity([a.ay for a in fits])
     if not moving or any(abs(a.ay - original) <= _GRAVITY_BAND * original for a in moving):
         return []
 

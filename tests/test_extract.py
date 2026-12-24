@@ -965,6 +965,58 @@ def test_gravity_prune_kills_chimera_curvature():
     assert _gravity_prune(few) == few
 
 
+@pytest.mark.parametrize("gravities, kept", [
+    # Issue #52: three throws, then hand lifts that agree on nothing.
+    ([0.060, 0.064, 0.068, 0.156, 0.420, 0.690], [0, 1, 2]),
+    # False fits outnumber the throws and pull the median down to 1.0.
+    ([1.70, 1.74, 1.78, 1.82, 0.1, 0.2, 0.3, 0.5, 0.8, 1.2], [0, 1, 2, 3]),
+    # The camera distance changed halfway, so the median is in neither group.
+    ([1.0, 1.02, 1.04, 3.0, 3.1, 3.2], [0, 1, 2]),
+    # Five of nine fits agree with the median, so the six around 1.25 don't replace it.
+    ([0.2, 0.75, 0.8, 1.0, 1.0, 1.25, 1.35, 1.4, 1.5], [1, 2, 3, 4, 5]),
+    # As many slow fits agree with each other as throws, which is no reason to leave the median.
+    ([0.060, 0.065, 0.070, 1.0, 1.02, 1.04, 3.0], [3, 4, 5]),
+    # Five fits share a band, but only three lie near the middle of those five, and four near the median.
+    ([0.187, 0.191, 0.201, 0.263, 0.271, 0.362, 0.426, 0.669, 3.563], [1, 2, 3, 4]),
+    # In a recording with long breaks the throws can be few of all fits, here three of ten.
+    ([0.05, 0.11, 0.24, 0.5, 1.0, 1.1, 2.3, 5.0, 5.2, 5.4], [7, 8, 9]),
+])
+def test_gravity_prune_leaves_a_minority_median_for_a_larger_group(gravities, kept):
+    arcs = [Arc(id=i, t_start=float(i), t_end=i + 1.0, ay=ay, by=-1.1, cy=0.65,
+                bx=0.1, cx=0.4, n_points=20, rmse=0.005) for i, ay in enumerate(gravities)]
+    assert [a.id for a in _gravity_prune(arcs)] == kept
+
+
+@pytest.mark.parametrize("mode", ["streaming", "off"])
+def test_a_live_window_always_trusts_the_median(monkeypatch, mode):
+    monkeypatch.setattr(extract, "_shared_gravity", lambda *_: pytest.fail("not the median"))
+    assert extract_arcs(simulate_cascade(n_throws=8).detections, recovery_mode=mode)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_false_tracks_that_outnumber_the_throws_do_not_erase_them(seed):
+    """A detector set to a low confidence also follows faces, shadows and lamps.
+    Over a whole recording their fits can outnumber the throws. On saved phone
+    clips they spread over the whole range of gravity that extraction allows,
+    most of them below the throws."""
+    params = CascadeParams(period_s=0.4, dwell_s=0.5, g=3.5, hand_y=0.7)
+    sim = simulate_cascade(n_throws=30, fps=30.0, params=params, noise=0.002, seed=seed)
+    rng = np.random.default_rng(seed)
+    n_frames = max(d.frame_idx for d in sim.detections) + 1
+    false = []
+    for _ in range(130):
+        start, length = int(rng.integers(0, n_frames - 20)), int(rng.integers(10, 20))
+        gravity = np.exp(rng.uniform(np.log(0.2), np.log(8)))
+        x, y = rng.uniform(0.05, 0.95), rng.uniform(0.1, 0.9)
+        for k in range(length):
+            dt = (k - length / 2) / 30
+            false.append(Detection(frame_idx=start + k, t=(start + k) / 30,
+                                   x=x + 0.05 * dt, y=y + gravity / 2 * dt**2))
+    session = analyze_detections(sorted([*sim.detections, *false], key=lambda d: d.frame_idx))
+    landings = np.array([c.t for c in landing_catches(session)])
+    assert sum(np.abs(landings - t).min() < 0.05 for t in sim.catch_times) >= 25
+
+
 def test_catch_accuracy_seed_sweep():
     """Spec §1 target: catch count within ±1 on >=90% of runs.
 
