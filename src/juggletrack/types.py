@@ -52,12 +52,20 @@ class Arc(BaseModel):
     # Time the video confirmed a continuous descent and rest on the floor.
     floor_rest_t: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
+    # Set if the boxes showed the ball falling freely past the hand after this
+    # flight ended there: the last time they did, and where the ball then was.
+    # The flight is then a miss.
+    missed_fall_t: float | None = Field(default=None, allow_inf_nan=False)
+    missed_fall_x: float | None = Field(default=None, allow_inf_nan=False)
+    missed_fall_y: float | None = Field(default=None, allow_inf_nan=False)
+
     @model_serializer(mode="wrap")
     def _serialize_arc(self, handler: SerializerFunctionWrapHandler) -> dict:
         """Leave optional carry evidence out of an ordinary flight, so every value
         a saved arc holds is a number."""
         data = handler(self)
-        for name in ("carry_fit_start_y", "carry_fit_end_y", "returned_to_hand_t", "floor_rest_t"):
+        for name in ("carry_fit_start_y", "carry_fit_end_y", "returned_to_hand_t", "floor_rest_t",
+                     "missed_fall_t", "missed_fall_x", "missed_fall_y"):
             if data.get(name, 0.0) is None:
                 del data[name]
         return data
@@ -68,6 +76,10 @@ class Arc(BaseModel):
 
     def reached_floor(self, rules: int) -> bool:
         return rules == 4 and self.floor_rest_t is not None and self.floor_rest_t > self.t_end
+
+    def fell_past_hand(self, rules: int) -> bool:
+        """The video evidence of a low save outranks the boxes."""
+        return self.missed_fall_t is not None and not self.has_controlled_return(rules)
 
     def peer_hand_heights(self) -> tuple[float, float]:
         """Heights at which this arc's first and last observations place a hand."""

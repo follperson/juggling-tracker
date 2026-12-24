@@ -425,6 +425,10 @@ def _trace(
     # one resting spot to remove both credits.
     ambiguous = set()
     recent_landings = deque()
+    # The boxes already showed these balls fall past the hand. A path that
+    # meets one of them there follows a loss that counts for another flight.
+    counted = {d.arc_id for d in result.drops}
+    missed = [a for a in result.arcs if a.missed_fall_t is not None and a.id in counted]
     active: list[_Descent] = []
     with VideoReader(video) as reader:
         w, h = reader.info.width, reader.info.height
@@ -437,9 +441,18 @@ def _trace(
                 break
             if any(abs(d.t - t) > 1e-6 for d in by_frame.get(k, ())):
                 return {}
+            falling = [
+                np.array([a.missed_fall_x * w, a.missed_fall_y * h])
+                for a in missed
+                if abs(a.missed_fall_t - t) <= 1e-6
+            ]
             tracks = []
             for path in active:
+                # On impact, following the ball moves its position to the floor.
+                expected = path.center_at(t, h, h * floor_y)
                 if not path.follow(t, frame, recent[0], h * floor_y):
+                    continue
+                if any(np.linalg.norm(expected - ball) <= 2 * path.radius for ball in falling):
                     continue
                 boxes = by_frame.get(k, ())
                 if path.impact is None and len(boxes) > 1:

@@ -338,6 +338,100 @@ def test_one_ground_contact_cannot_resolve_two_fits(tmp_path):
     assert check_floor(video, dets, ambiguous, FLOOR_Y, AnalyzeConfig()) == ambiguous
 
 
+def _with_a_counted_miss(
+    session, arc, contact, *, earlier=0.0, beside=0.0, fall_beside=0.0, landing=None, ahead=0
+):
+    """Add a flight beside ``arc`` whose ball the boxes have already shown falling past the hand.
+
+    That ball can fall ``ahead`` frames before the ball of ``arc``.
+    """
+    k = int(contact * 30) + 5
+    y = arc.y_at(k / 30)
+    if landing:
+        # The last box comes as the ball reaches this floor, and reads a little high.
+        k = next(k for k in range(k, k + 30) if arc.y_at(k / 30) >= landing - 16 / 480)
+        y = landing - 18 / 480
+    t = k / 30
+    earlier += ahead / 30
+    other = arc.model_copy(
+        update={
+            "id": max(a.id for a in session.arcs) + 1,
+            "t_start": arc.t_start - earlier,
+            "t_end": arc.t_end - earlier,
+            "cx": arc.cx + beside,
+            "missed_fall_t": (k - ahead) / 30,
+            "missed_fall_x": arc.x_at(t) + fall_beside,
+            "missed_fall_y": y,
+        }
+    )
+    (run,) = session.runs
+    run = run.model_copy(update={"arc_ids": [*run.arc_ids, other.id], "throws": run.throws + 1})
+    arcs = [*session.arcs, other]
+    drops, runs = detect_drops(arcs, [run], session.hand_line_y)
+    assert [d.arc_id for d in drops] == [other.id]
+    return session.model_copy(update={"arcs": arcs, "runs": runs, "drops": drops, "catches": None})
+
+
+@pytest.mark.parametrize(
+    "neighbor",
+    [
+        pytest.param({}, id="second fit of the ball"),
+        pytest.param({"earlier": 0.04, "beside": 0.05}, id="ball caught just before"),
+        # A slightly higher level, so that no frame falls on the edge of the floor zone.
+        pytest.param({"landing": FLOOR_Y - 3 / 480}, id="last seen on landing"),
+    ],
+)
+def test_a_fall_that_already_counts_is_not_a_second_drop(tmp_path, neighbor):
+    from juggletrack.analyze import AnalyzeConfig
+    from juggletrack.pipeline.floor import check_floor
+
+    video = tmp_path / "counted.mp4"
+    dets, contact = _finish(video, "soft-drop")
+    original = run_offline(video, dets, recover_color_runs=False).session
+    target = _target_catch(original, contact)
+    arc = next(a for a in original.arcs if a.id == target.arc_id)
+    counted = _with_a_counted_miss(original, arc, contact, **neighbor)
+    floor = neighbor.get("landing", FLOOR_Y)
+    assert check_floor(video, dets, counted, floor, AnalyzeConfig()) == counted
+
+
+@pytest.mark.parametrize(
+    "neighbor",
+    [
+        # The balls fall 26 pixels apart. Their radius is 8 pixels.
+        pytest.param({"beside": 0.05, "fall_beside": 0.04}, id="at the same moment"),
+        pytest.param({"ahead": 2}, id="one behind the other"),
+    ],
+)
+def test_two_balls_that_are_both_lost_are_two_drops(tmp_path, neighbor):
+    from juggletrack.analyze import AnalyzeConfig
+    from juggletrack.pipeline.floor import check_floor
+
+    video = tmp_path / "both.mp4"
+    dets, contact = _finish(video, "soft-drop")
+    original = run_offline(video, dets, recover_color_runs=False).session
+    target = _target_catch(original, contact)
+    arc = next(a for a in original.arcs if a.id == target.arc_id)
+    counted = _with_a_counted_miss(original, arc, contact, **neighbor)
+    checked = check_floor(video, dets, counted, FLOOR_Y, AnalyzeConfig())
+    assert {d.arc_id for d in checked.drops} == {arc.id, counted.drops[0].arc_id}
+
+
+def test_a_marked_flight_outside_every_run_hides_no_loss(tmp_path):
+    from juggletrack.analyze import AnalyzeConfig
+    from juggletrack.pipeline.floor import check_floor
+
+    video = tmp_path / "outside.mp4"
+    dets, contact = _finish(video, "soft-drop")
+    original = run_offline(video, dets, recover_color_runs=False).session
+    target = _target_catch(original, contact)
+    arc = next(a for a in original.arcs if a.id == target.arc_id)
+    arcs = _with_a_counted_miss(original, arc, contact).arcs
+    uncounted = original.model_copy(update={"arcs": arcs})
+    checked = check_floor(video, dets, uncounted, FLOOR_Y, AnalyzeConfig())
+    assert [d.arc_id for d in checked.drops] == [arc.id]
+
+
 def test_manual_end_before_floor_rest_cannot_reclassify_the_landing(tmp_path):
     video = tmp_path / "manual-floor.mp4"
     dets, contact = _finish(video, "soft-drop")
