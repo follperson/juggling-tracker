@@ -397,13 +397,40 @@ have the same cause.
 |---|---:|---:|---:|
 | Five phone clips, boxes from .05 | 377 | 313 to 347 | 15 to 18 |
 | The same clips, 11 detectors, .05 and .25 | 8,294 | 3,758 to 4,185 | 94 to 133 |
-| 36 labelled clips, three detectors, .05 | 6,639 | 3,917 to 4,168 | 118 to 115 |
+| 36 labelled clips, three detectors, .05 | 6,639 | 3,917 to 4,167 | 118 to 115 |
 | 1,854 simulated recordings | 32,700 | 21,675 to 22,300 | 425 to 430 |
 | 4,400 simulated scenes, most with shaking | 73,567 | 63,570 to 64,015 | 39,089 to 38,968 |
 
-Of 113 saved sessions, nine change. Frames of three webcam recordings show that all 12 catches
-they gain are real. A 13-minute five-ball tutorial goes from 76 catches to 373, and the median
-error of its fits falls from 0.013 to 0.004.
+Of 113 saved sessions, eight change. Frames of three webcam recordings show that all 12 catches
+they gain are real. A 13-minute tutorial on three-ball tricks goes from 76 catches to 373, and
+the median error of its fits falls from 0.013 to 0.004. Frames of 149 of the 373 show 3 false
+ones, each a ball held in the hand while the juggler talks. The 149 are the 75 flights most
+likely to be false and 74 random others.
+
+**Breaks and recordings without juggling.** Before the first throw, between runs and after the
+last catch, the five phone clips have 39 s without juggling, in 12 parts. Counted as recordings
+of their own with 15 detectors at .05 and .25, the parts give 2 false catches with either rule,
+and joined into one recording per detector 4 with the median and 2 now. The next table joins
+each of the five clips with these parts, for 12 detectors at .05 and .25. The labels hold 377
+catches, so 24 times 377 make 9,048:
+
+| Breaks added to each clip | Rule | Real catches | Wrong catches | Of these, in a break |
+| --- | --- | ---: | ---: | ---: |
+| 39 s | median | 3,075 | 64 | 10 |
+| 39 s | larger group | 4,866 | 156 | 1 |
+| 78 s | median | 2,674 | 90 | 41 |
+| 78 s | larger group | 4,879 | 170 | 10 |
+
+In 13 older phone and webcam clips with three detectors, the rule adds 121 catches. Frames show
+107 real and 14 false ones. Most of the false ones follow a ball carried down in the hand after
+its catch, a sleeve, or the head of a juggler who bends down. They fall like throws, so no gravity
+separates them.
+
+**No minimum share.** Random false tracks form a group too, but it holds only a fifth to a third
+of the fits. A minimum share stops most false catches in simulated takes without juggling and
+none in the real parts. With 78 s of breaks, a minimum of 25% of all fits loses 79 of the 4,879
+real catches above, and a third loses 1,029. Asking the group to be 1.5 times the median's loses
+370. The rule therefore has no such condition.
 
 **Why the median still decides first.** Always taking the largest group finds two fewer catches
 on 14 labelled clips that were not used for tuning, and this rule one fewer. The rule changes
@@ -423,8 +450,9 @@ comparable with older ones. `label` uses the rule too. Its output was not compar
 - False fits that agree with each other and outnumber the throws still win, such as a ball
   shaken steadily in one hand. In 9 of the 4,400 scenes this loses a run that the median finds,
   and 39 gain one. A session of boxes from motion alone goes from 11 catches to 6.
-- A recording without juggling can get more false catches. In 20 simulated takes with 150 random
-  false tracks each, 46 become 134, and with 60 tracks 21 become 45.
+- A recording without juggling can get more false catches if it is full of random false tracks.
+  In 20 simulated takes of 15 s with 150 such tracks each, 46 become 134, and with 60 tracks 21
+  become 45. The real parts without juggling show no such rise.
 - A cascade that was missed can now be counted with its mistakes. In 18 simulated takes with
   hand lifts and one missed ball, found catches rise from 106 to 194 of 258, and the missed ball
   counts as a catch in 14 takes instead of 7. In the 1,854 simulated recordings, false drops
