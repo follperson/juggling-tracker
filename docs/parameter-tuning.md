@@ -516,7 +516,7 @@ values mark 10 misses and no other flight.
 The limit on the speed after the touch comes from the live recording above, which these offline runs do
 not show. Four frames would mark one more miss, but three already mark two other flights. Without the
 check for a held ball, one more miss is marked, and three catches are marked with it. In that miss the
-ball falls through a robot's hand and lies on a wire for 0.7 s before it falls on.
+ball falls past a robot's hand and sticks between its arm and a post for 0.7 s before it falls on.
 
 What it does not decide:
 
