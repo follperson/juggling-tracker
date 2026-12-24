@@ -635,7 +635,7 @@ def _seed_pieces(
     enclosed: list[_EnclosedFlight] = []
     held = 0  # flights[:held] sit whole inside one scanned piece
     start = 0
-    for piece in _ballistic_pieces(arr, idxs, resid_tol):
+    for piece in _ballistic_pieces(arr, idxs, resid_tol, margin):
         end = start + len(piece) - 1
         while held < len(flights) and start <= flights[held][0] and flights[held][1] <= end:
             lo, hi = flights[held]
@@ -1013,13 +1013,13 @@ def _split_ballistic(arr: np.ndarray, idxs: list[int], resid_tol: float) -> list
 
 
 def _ballistic_pieces(
-    arr: np.ndarray, idxs: list[int], resid_tol: float,
+    arr: np.ndarray, idxs: list[int], resid_tol: float, margin: float | None = None,
 ) -> Iterator[list[int]]:
     """`_split_ballistic`'s pieces in order, each as soon as it is cut. Every
     point of ``idxs`` is in exactly one, so some are shorter than four."""
     cur: list[int] = []
     rows = arr[idxs]
-    margin = _exact_margin(rows)
+    margin = _exact_margin(rows) if margin is None else margin
     memory = step_memory.get()
     for k, (i, row) in enumerate(zip(idxs, rows.tolist())):
         if not cur:
@@ -1237,16 +1237,21 @@ def _ruled_out(arr: np.ndarray, arcs: list[Arc], pairs: np.ndarray, lo: np.ndarr
         dt = t - t_start[pair]
         return np.abs(ay[pair] * dt * dt + by[pair] * dt + cy[pair] - y) < 2 * resid_tol
 
-    def total(values: np.ndarray) -> np.ndarray:
-        return np.bincount(pair, values, minlength=len(pairs))
-
     keep = near(a) | near(b)
-    pair, t, y = pair[keep], t[keep], y[keep]
-    x, w = arr[rows[keep], 1], arr[rows[keep], 3]
-    count = np.bincount(pair, minlength=len(pairs))
-    t0 = np.full(len(pairs), np.inf)
-    np.minimum.at(t0, pair, t)
-    dt = t - t0[pair]
+    count = np.bincount(pair[keep], minlength=len(pairs))
+    ruled_out = count < 3
+    keep &= ~ruled_out[pair]
+    pair, rows, count = pair[keep], rows[keep], count[~ruled_out]
+    starts = np.cumsum(count) - count
+    t, x, y, w = arr[rows].T
+
+    def total(values: np.ndarray) -> np.ndarray:
+        return np.add.reduceat(values, starts)
+
+    def each(per_pair: np.ndarray) -> np.ndarray:
+        return np.repeat(per_pair, count)
+
+    dt = t - each(t[starts])  # a pair's rows ascend in time
     powers = [w * w]
     for _ in range(4):
         powers.append(powers[-1] * dt)
@@ -1257,11 +1262,12 @@ def _ruled_out(arr: np.ndarray, arcs: list[Arc], pairs: np.ndarray, lo: np.ndarr
         solved = np.isfinite(minors[-1]) & (minors[-1] > _least_determinant(*s))
         ay, by, cy, bx, cx = _coefficients(
             s, [total(p * y) for p in powers[:3]], [total(p * x) for p in powers[:2]], minors)
-        y_res = ((ay[pair] * dt + by[pair]) * dt + cy[pair] - y) * w
-        x_res = bx[pair] * dt + cx[pair] - x
+        y_res = ((each(ay) * dt + each(by)) * dt + each(cy) - y) * w
+        x_res = each(bx) * dt + each(cx) - x
         misses = ((np.sqrt(total(y_res * y_res) / s[0]) > resid_tol + margin)
                   | (np.sqrt(total(x_res * x_res) / count) > 2 * resid_tol + margin))
-    return (count < 3) | (solved & misses)
+    ruled_out[~ruled_out] = solved & misses
+    return ruled_out
 
 
 def _fit_union(a: Arc, b: Arc, pts: np.ndarray, resid_tol: float) -> Arc | None:
