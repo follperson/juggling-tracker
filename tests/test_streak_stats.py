@@ -70,6 +70,40 @@ def test_side_difference_is_not_a_climb(count):
     assert describe(stats).startswith("15 cm higher to the left of the picture, ")
 
 
+@pytest.mark.parametrize("count", [24, 109])
+def test_high_and_low_throws_that_stay_the_same_are_not_a_climb(count):
+    # 55514 without the 1, which is passed from hand to hand. High and low pairs are equally common.
+    # The short streak needs the wide margin, the long one the mean of the middle half.
+    arcs = []
+    for beat in range(2 * count):
+        throw = (5, 5, 5, 1, 4)[beat % 5]
+        if throw != 1:
+            arc = flight(len(arcs), 98 if throw == 5 else 54, t=1 + (beat + throw / 2) * 0.26)
+            arc.bx = abs(arc.bx) * (1 if (beat + throw) % 2 else -1)
+            arcs.append(arc)
+    stats = measure(arcs[:count])
+    assert stats.climb_cm is not None
+    assert "at the end" not in describe(stats)
+
+
+def test_one_very_high_throw_is_not_a_climb():
+    stats = measure([flight(i, 200 if i == 30 else 60) for i in range(36)])
+    assert stats.climb_cm == pytest.approx(0, abs=1e-6)
+
+
+@pytest.mark.parametrize("heights, climb, claimed", [
+    ((60, 72), 12, False),
+    ((60, 72), 18, True),
+    # Steps of 6 and 14 cm are ordinary scatter.
+    ((60, 66, 60, 74), 12, True),
+])
+def test_uneven_throws_need_a_larger_climb(heights, climb, claimed):
+    # Both sides go through the same heights.
+    stats = measure([flight(i, heights[i // 2 % len(heights)] + climb * (i >= 24)) for i in range(48)])
+    assert stats.climb_cm == pytest.approx(climb, abs=1)
+    assert ("higher at the end" in describe(stats)) is claimed
+
+
 @pytest.mark.parametrize("drift", [(0.02, 0.02), (0.04, -0.04), (-0.04, 0.04)])
 @pytest.mark.parametrize("higher, word", [(0, "left"), (1, "right")])
 def test_fountain_side_comes_from_the_landing_place(drift, higher, word):

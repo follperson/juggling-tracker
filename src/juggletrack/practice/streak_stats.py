@@ -58,13 +58,23 @@ def _beats(tops: np.ndarray) -> np.ndarray:
 
 
 def _margin(change: float, first: float, second: float) -> float:
-    """Smallest difference between two group medians that is hardly chance.
+    """Smallest difference between two groups of throws that is hardly chance.
 
     ``change`` is the median step between two throws to one side, 0.95 standard
     deviations of one throw. A median of n throws is off by 1.25 standard deviations over the
     root of n, and 2.5 times that error is the margin.
     """
     return max(_MIN_MARGIN_CM, 3.3 * change * float(np.sqrt(1 / first + 1 / second)))
+
+
+def _middle(values: np.ndarray) -> float:
+    """Mean of the middle half.
+
+    Where two heights are about equally common, a median jumps from one to the
+    other, however many throws there are.
+    """
+    cut = len(values) // 4
+    return float(np.mean(np.sort(values)[cut:len(values) - cut]))
 
 
 def _landing_sides(flights: list[Arc], pattern: RunPattern) -> np.ndarray:
@@ -110,7 +120,8 @@ def _measure(run: Run, arcs: dict[int, Arc], pattern: RunPattern) -> StreakStats
     take_turns = (opposite.sum() >= max(_MIN_PAIRS, _MIN_TURNS * clear.sum())
                   and np.sum(returns > 0) >= _MIN_TURNS * np.sum(returns != 0))
     # When the sides take turns, throws two beats apart go to the same side.
-    change = float(np.median(np.abs(y[2:] - y[:-2])[two_beats]))
+    steps = np.abs(y[2:] - y[:-2])[two_beats]
+    change = float(np.median(steps))
     if not take_turns:
         # Those throws can be alike while each side gets high and low ones in turn.
         change = max(change, float(np.median(np.abs(np.diff(y))[one])))
@@ -128,13 +139,16 @@ def _measure(run: Run, arcs: dict[int, Arc], pattern: RunPattern) -> StreakStats
         # more throw to the higher side would otherwise look like a climb.
         level = (y[1:] + y[:-1]) / 2
         early, late = level[one & first[1:]], level[one & last[:-1]]
-        climb = float(np.median(late) - np.median(early))
+        climb = _middle(late) - _middle(early)
         growth = float(np.median(heights_m[last]) / np.median(heights_m[first])) - 1
         # Walking closer makes the picture show fewer meters. It moves tops above
         # the eye level up and tops below it down.
         reach = _TOPS_ABOVE_EYE_LEVEL if growth * climb < 0 else _TOPS_BELOW_EYE_LEVEL
+        # In 55514 half of the steps are near zero and half are large. The upper quartile
+        # sees the large ones. For ordinary scatter it is 1.7 times the median step.
+        uneven = max(change, float(np.quantile(steps, 0.75)) / 1.7)
         stats.climb_cm = climb
-        stats.climb_margin_cm = (_margin(change, len(early), len(late))
+        stats.climb_margin_cm = (_margin(uneven, len(early), len(late))
                                  + reach * abs(growth) * picture_m * 100)
 
     # Compare neighbors, so a climb during the streak does not look like a side.

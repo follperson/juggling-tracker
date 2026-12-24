@@ -257,17 +257,19 @@ first. This example is simulated:
 
 ```text
 run 1: 0.51s to 14.72s  catches 36  end=stop
-  throws: 27 cm higher at the end than at the start, heights to each side vary by about 5 cm, 2.6 throws a second (from 36 throws)
+  throws: 28 cm higher at the end than at the start, heights to each side vary by about 5 cm, 2.6 throws a second (from 36 throws)
 ```
 
 - **Higher at the end than at the start** compares the tops of the throws in
   the last third of the run with those in the first third. Throws that climb
   slow the pattern down.
 - **Higher to the left of the picture** compares the throws that land left of
-  the juggler's middle with those that land right of it. It is left out when the
-  throws do not clearly land on the two sides in turn. In a half shower, or any
-  other pattern that throws higher to one side, this difference belongs to the
-  pattern.
+  the juggler's middle with those that land right of it. In a cascade, the
+  throws that land left come from the hand on the right of the picture. The
+  difference is left out when the throws do not clearly land on the two sides in
+  turn. In a half shower, or any other pattern that throws higher to one side, it
+  belongs to the pattern. Film from the front: in a fountain seen from an angle,
+  the nearer hand seems to throw higher.
 - **Heights to each side vary by about** is the typical difference in height
   between one throw and the next one to that side. When a pattern sends both high
   and low throws to one side, it includes the difference between them. The line
@@ -279,8 +281,13 @@ run 1: 0.51s to 14.72s  catches 36  end=stop
 
 The first two appear only when the difference is at least 8 cm and larger than
 chance. Walking toward or away from the camera moves the tops in the picture
-too, so the more you move, the larger a climb must be to appear. With a phone on
-the floor that is tilted up steeply, walking can still look like a climb.
+too, so the more you move, the larger a climb must be to appear. Keep the phone
+level: walking can still look like a climb when the phone leans to one side, or
+stands on the floor and is tilted up steeply.
+
+When the throws do not follow each other evenly, as in 55514 or with one hand
+throwing much higher, the typical difference, the throws a second and the number
+of missed throws can be wrong.
 
 The centimeters come from the fall of the balls, so keep the camera still and
 record at real speed. Slow motion makes the numbers wrong. Most slow recordings
