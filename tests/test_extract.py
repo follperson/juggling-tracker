@@ -1633,11 +1633,13 @@ def test_linking_matches_reference(cloud, smooth_velocity):
                 rows, max_dt, max_dist, smooth_velocity=smooth_velocity)
 
 
-def test_static_filter_matches_reference():
+def test_static_filter_matches_reference(monkeypatch):
+    # Times on a grid of 1/32 s, whose differences are exact, meet both limits exactly.
+    monkeypatch.setattr(extract, "_STATIC_RUN_GAP_S", 0.125)
     rng = np.random.default_rng(17)
     kept = []
     for _ in range(60):
-        t = np.sort(rng.integers(0, 320, size=200)) / 32.0  # differences are exact
+        t = np.sort(rng.integers(0, 320, size=200)) / 32.0
         spots = rng.uniform(-0.2, 1.2, (6, 2))
         # Boxes beside the spots move from cell to cell, some of them on a cell's edge.
         x, y = (spots[rng.integers(0, 6, 200)] + rng.normal(0, 0.02, (200, 2))).round(2).T

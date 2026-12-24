@@ -197,10 +197,13 @@ def test_a_cut_is_remembered_for_its_own_input(cloud):
     for fragment in extract._link_fragments(boxes, 0.18, 0.08):
         rows = boxes[fragment]
         n = len(rows)
-        inputs = [rows, rows[1:], rows[:-1], _changed(rows, 0, 2, 0.05),
+        # Gravity decides whether a run that turns sideways at its top is a flight.
+        turning = rows.copy()
+        turning[:, 1] = 0.5 + 0.1 * np.abs(rows[:, 0] - rows[np.argmin(rows[:, 2]), 0])
+        inputs = [rows, turning, rows[1:], rows[:-1], _changed(rows, 0, 2, 0.05),
                   _changed(rows, n // 2, 1, 0.05), _changed(rows, n // 2, 3, -0.05)]
         calls += [(extract._cut_fragment, r, list(range(len(r))), tol, gravity)
-                  for r in inputs for tol in (0.005, 0.02) for gravity in (None, 2.2, 5.0)]
+                  for r in inputs for tol in (0.005, 0.02) for gravity in (None, 1.0, 5.0)]
         # The same rows elsewhere in a window
         calls.append((extract._cut_fragment, boxes, fragment, 0.02))
     assert _assert_same_results(calls) > 100
