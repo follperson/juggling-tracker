@@ -16,6 +16,17 @@ counts unchanged. Even below the warning thresholds a short flight can
 have too few samples. [Issue #42](https://github.com/follperson/juggling-tracker/issues/42)
 tracks recovering those flights without adding spurious catches.
 
+A full-rate retry can now skip detector batches outside a selected attempt
+when the user omits `--save-intermediates`. A 90-second simulated recording
+put the 60 throws in the middle 30 seconds. With scripted detections and
+the same time limits, both versions counted all 60 at stride one. The
+detector processed 900 instead of 2,700 frames in single-frame mode and
+928 instead of 2,700 with batches of 16, including the first batch for
+GPU startup. All batches kept their original alignment. The program
+still decoded all 2,700 frames. At stride four both versions reported
+seven. Even at full rate the tracker can count a missed reception when
+a spare ball replaces the original.
+
 ## What led to this plan
 
 | Observation | Decision | Evidence |
@@ -316,10 +327,18 @@ hidden losses kept their previous results, including missed drops.
 
 A duration vote alone added false catches during simulated shaking.
 Trusting a later visit to the hand also gave credit for a missed ball.
-Even consecutive observations can hide a switch at contact. The default
-gravity rule and live mode are unchanged. Before considering a default
-change, test independent practice recordings with raised carries, short
-vertical throws, slips and other props near the hands.
+Even consecutive observations can hide a switch at contact. Live mode is
+unchanged.
+
+The table was measured while the default rule still trusted the median
+gravity. Offline counting now replaces a median that lacks a majority if
+more fits agree on another value
+([details](parameter-tuning.md#gravity-when-false-fits-outnumber-the-throws)).
+In 40 of these simulations it matches 839 of 1,200 throws without the option
+instead of 550, with one extra report instead of 105. No simulation matches
+fewer, and the option changes none of them. Independent practice recordings
+with raised carries, short vertical throws, slips and other props near the
+hands are still untested.
 
 ## Count a fall once when practice resumes
 

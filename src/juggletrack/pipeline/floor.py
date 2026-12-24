@@ -22,6 +22,8 @@ from juggletrack.video.reader import VideoReader
 # pickup gives no verdict. All time gates use the decoded source clock.
 _FLOOR_WINDOW = 0.5
 _SETTLING_TIME = 0.35
+_CORE_COLOR_ERROR = 48
+_POSITION_TOLERANCE = 0.01
 
 
 def _distance(image: np.ndarray, color: np.ndarray) -> np.ndarray:
@@ -30,13 +32,26 @@ def _distance(image: np.ndarray, color: np.ndarray) -> np.ndarray:
 
 def _new_core(delta: np.ndarray, previous: np.ndarray) -> np.ndarray:
     # Maximum difference across BGR channels in 8-bit source pixels.
-    return ((delta < 48) & (delta * 1.5 < previous)).astype(np.uint8)
+    return ((delta < _CORE_COLOR_ERROR) & (delta * 1.5 < previous)).astype(np.uint8)
+
+
+def _core_depth(mask: np.ndarray, radius: int) -> np.ndarray:
+    width = 2 * max(1, round(radius / 5)) + 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (width, width))
+    closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    return cv2.distanceTransform(closed, cv2.DIST_L2, 5)
+
+
+@dataclass
+class _Core:
+    center: np.ndarray | None = None
+    depth: float = 0.0
 
 
 def _locate(
     frame: np.ndarray, background: np.ndarray, predicted: np.ndarray, color: np.ndarray, radius: int
-) -> tuple[np.ndarray, float] | None:
-    """Find one newly visible, prop-sized color core near the predicted center."""
+) -> _Core | None:
+    """Return an empty core for absence and veto ambiguous or invalid searches with None."""
     x, y = np.rint(predicted).astype(int)
     if not 0 <= x < frame.shape[1] or not 0 <= y < frame.shape[0]:
         return None
@@ -51,22 +66,48 @@ def _locate(
     # Keep the original color fixed. A similar patch on clothing or on the
     # ground that was already there is not evidence for this flight.
     mask = _new_core(delta, difference(background))
-    width = 2 * max(1, round(radius / 5)) + 1
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (width, width))
-    closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-    distance = cv2.distanceTransform(closed, cv2.DIST_L2, 5)
+    distance = _core_depth(mask, radius)
     n, labels = cv2.connectedComponents((distance >= 0.6 * radius).astype(np.uint8))
-    match = None
+    match = _Core()
     for i in range(1, n):
         region = labels == i
         depth = float(distance[region].max())
         rows, cols = np.nonzero(region & (distance >= 0.75 * depth))
         center = np.array([left + cols.mean(), top + rows.mean()])
         if np.linalg.norm(center - predicted) <= 2 * radius:
-            if match is not None or depth > 2 * radius:
+            if match.center is not None or depth > 2 * radius:
                 return None
-            match = (center, depth)
+            match = _Core(center, depth)
     return match
+
+
+@dataclass
+class _Overlap:
+    color: np.ndarray
+    center: np.ndarray
+    lowest_y: float
+    before: np.ndarray
+    t: float
+
+
+@dataclass
+class _ProjectedLanding:
+    t: float
+    region: tuple[slice, slice]
+
+    def competing_prop(
+        self, frame: np.ndarray, pos: np.ndarray, color: np.ndarray, radius: int
+    ) -> bool:
+        # A second prop can already be waiting in the reference image.
+        # Subtracting the background here would hide an exchange.
+        mask = (_distance(frame[self.region], color) < _CORE_COLOR_ERROR).astype(np.uint8)
+        # The crop edge alone must not turn a sliver of clothing into
+        # a full core. Count only the visible support inside the region.
+        depth = cv2.distanceTransform(np.pad(mask, 1), cv2.DIST_L2, 5)[1:-1, 1:-1]
+        y, x = np.nonzero(depth >= radius * 0.6)
+        dx = x + self.region[1].start - pos[0]
+        dy = y + self.region[0].start - pos[1]
+        return bool(np.any(np.hypot(dx, dy) > 2 * radius))
 
 
 @dataclass
@@ -80,6 +121,7 @@ class _Descent:
     color: np.ndarray
     radius: int
     t: float
+    projected_landing: _ProjectedLanding | None = None
     steps: int = 0
     settled: bool = False
     impact: float | None = None
@@ -87,6 +129,9 @@ class _Descent:
     incoming_error: float = 0.0
     separate_arrivals: bool = False
     other_center: np.ndarray | None = None
+    competing_approach: bool = False
+    overlap: _Overlap | None = None
+    reappeared: bool = False
 
     def _color_error(self, frame: np.ndarray, pos: np.ndarray) -> float:
         x, y = np.rint(pos).astype(int)
@@ -98,12 +143,15 @@ class _Descent:
         new = _new_core(_distance(frame[self.hand], self.color), self.before)
         return cv2.distanceTransform(new, cv2.DIST_L2, 5) >= self.radius * 0.6
 
+    def _hand_points(self, mask: np.ndarray) -> np.ndarray:
+        rows, cols = np.nonzero(mask)
+        return np.column_stack((cols + self.hand[1].start, rows + self.hand[0].start))
+
     def _split_at_hand(self, frame: np.ndarray, pos: np.ndarray) -> bool:
         """Did a matching prop stay at the hand as this one fell past?"""
         if self.separate_arrivals:
             return False
-        rows, cols = np.nonzero(self._hand_cores(frame))
-        centers = np.column_stack((cols + self.hand[1].start, rows + self.hand[0].start))
+        centers = self._hand_points(self._hand_cores(frame))
         diameter = 2 * self.radius
         if self.steps == 0:
             # A prop already separate in the first frame across the hand
@@ -136,6 +184,88 @@ class _Descent:
                 self.other_center = hand.mean(axis=0)
         return False
 
+    def _covering_prop(
+        self, frame: np.ndarray, previous: np.ndarray, predicted: np.ndarray, t: float
+    ) -> _Overlap | None:
+        """Require one compact, distinct color over the missing center."""
+        x, y = np.rint(predicted).astype(int)
+        if not (
+            self.hand[0].start <= y < min(self.hand[0].stop, frame.shape[0])
+            and self.hand[1].start <= x < min(self.hand[1].stop, frame.shape[1])
+        ):
+            return None
+        color = frame[y, x].astype(np.int16)
+        if np.abs(color - self.color).max() < 2 * _CORE_COLOR_ERROR:
+            return None
+        return _Overlap(color, predicted, -np.inf, _distance(previous[self.hand], color), t)
+
+    def _crossing_prop(
+        self,
+        t: float,
+        frame: np.ndarray,
+        previous: np.ndarray,
+        predicted: np.ndarray,
+        target: np.ndarray | None,
+    ) -> bool:
+        """Follow both props through one overlap at the receiving hand."""
+        if not self.crossing <= t <= self.crossing + CATCH_EXTRAPOLATION_MARGIN:
+            return False
+        other = self.overlap
+        if other is None:
+            if (
+                self.reappeared
+                or self.competing_approach
+                or self.separate_arrivals
+                or self.other_center is not None
+            ):
+                return False
+            other = self._covering_prop(frame, previous, predicted, t)
+            if other is None:
+                return False
+
+        # A compressed core can fragment. All its pixels must still fit
+        # inside one ball, and its color must remain distinct from ours.
+        mask = _new_core(_distance(frame[self.hand], other.color), other.before)
+        points = self._hand_points(_core_depth(mask, self.radius) >= self.radius * 0.6)
+        if not len(points):
+            return False
+        center = points.mean(axis=0)
+        if np.any(np.linalg.norm(points - center, axis=1) > self.radius):
+            return False
+        if self.overlap is None:
+            # Replace the single pixel seed once, then hold this color fixed.
+            color = np.median(frame[points[:, 1], points[:, 0]], axis=0)
+            if np.abs(color - self.color).max() < 2 * _CORE_COLOR_ERROR:
+                return False
+            other.color = color
+            other.before = _distance(previous[self.hand], color)
+        # At low frame rates a prop can travel more than a diameter per frame.
+        travel = np.linalg.norm(self.velocity) * (t - other.t)
+        if np.linalg.norm(center - other.center) > max(2 * self.radius, travel):
+            return False
+        other.center = center
+        other.t = t
+        other.lowest_y = max(other.lowest_y, center[1])
+        self.overlap = other
+
+        if target is None:
+            return (
+                not self.reappeared
+                and not self._hand_cores(frame).any()
+                and np.linalg.norm(center - predicted) <= self.radius
+            )
+        if not self.reappeared and np.linalg.norm(target - predicted) > self.radius:
+            return False
+        # Both paths must stay visible until the covering prop goes back
+        # up and our ball is at least a diameter below it.
+        centers = self._hand_points(self._hand_cores(frame))
+        if np.any(np.linalg.norm(centers - target, axis=1) > 2 * self.radius):
+            return False
+        self.reappeared = True
+        if other.lowest_y - center[1] >= self.radius and target[1] - center[1] > 2 * self.radius:
+            self.overlap = None
+        return True
+
     def _at_rest(self, frame: np.ndarray, pos: np.ndarray, floor: float) -> bool:
         # A held ball can also reappear after a longer occlusion.
         if self._hand_cores(frame).any():
@@ -148,44 +278,73 @@ class _Descent:
             and np.linalg.norm(pos - self.position) <= self.radius
         )
 
+    def center_at(self, t: float, height: int, floor: float) -> np.ndarray:
+        dt = t - self.t
+        if dt == 0:
+            return self.position
+        predicted = self.position + self.velocity * dt + [0, self.arc.ay * height * dt * dt]
+        predicted[1] = min(predicted[1], floor)
+        return predicted
+
     def follow(self, t: float, frame: np.ndarray, previous: np.ndarray, floor: float) -> bool:
         dt = t - self.t
         if not 0 < dt <= CATCH_EXTRAPOLATION_MARGIN:
             return False
         gravity = self.arc.ay * frame.shape[0]
         if self.background is None:
-            predicted = self.position + self.velocity * dt + [0, gravity * dt * dt]
-            predicted[1] = min(predicted[1], floor)
+            predicted = self.center_at(t, frame.shape[0], floor)
             match = _locate(frame, previous, predicted, self.color, self.radius)
+            if match is None:
+                return False
+            if match.center is None or self.overlap is not None:
+                if self.projected_landing is not None:
+                    return False
+                if not self._crossing_prop(t, frame, previous, predicted, match.center):
+                    return False
+                if match.center is None:
+                    # Only actual observations advance the descent or its clock.
+                    return True
         else:
             # Once on the floor, compare every frame with the same clear
             # patch from before impact. Allow settling within one diameter.
             match = _locate(frame, self.background, self.position, self.color, self.radius)
-        if match is None:
-            return False
-        pos, depth = match
+            if match is None or match.center is None:
+                return False
+        pos, depth = match.center, match.depth
+        if self.t < self.crossing:
+            # The detector may cover only the center of a dark or blurred prop.
+            self.radius = max(self.radius, round(depth))
+        # A caught ball can reappear at either height while the other
+        # one settles. Keep checking until the last frame of confirmation.
+        if self.projected_landing is not None:
+            if self.projected_landing.competing_prop(frame, pos, self.color, self.radius):
+                return False
         if self.impact is not None:
             self.t = t
             if abs(pos[1] - floor) > 2 * self.radius:
                 return False
             return t - self.impact < _SETTLING_TIME or self._at_rest(frame, pos, floor)
 
-        if self.t < self.crossing:
-            # The detector may cover only the center of a dark or blurred prop.
-            self.radius = max(self.radius, round(depth))
         velocity = (pos - self.position) / dt
         if velocity[1] < 0.5 * self.velocity[1]:
             return False
-        if t < self.crossing:
+        if t < self.crossing and self.projected_landing is None:
             self.incoming_error = max(self.incoming_error, self._color_error(frame, pos))
-        else:
+            # A second matching prop can enter the hand before contact,
+            # then take the place of the original under the covering prop.
+            centers = self._hand_points(self._hand_cores(frame))
+            if np.any(np.linalg.norm(centers - pos, axis=1) > 2 * self.radius):
+                self.competing_approach = True
+        if t >= self.crossing:
             if abs(pos[0] - self.arc.x_at(t) * frame.shape[1]) > 2 * self.radius:
                 return False
-            if self._split_at_hand(frame, pos):
+            if self.projected_landing is None and self._split_at_hand(frame, pos):
                 return False
             self.steps += 1
         if abs(pos[1] - floor) <= 2 * self.radius:
-            if self.steps < 4 or t <= self.arc.t_end:
+            if self.steps < 4 or t <= self.arc.t_end or self.overlap is not None:
+                return False
+            if self.projected_landing is not None and t <= self.projected_landing.t:
                 return False
             self.impact = t
             self.background = previous
@@ -200,7 +359,7 @@ def _starts(
     result: SessionResult,
     dets: list[Detection],
     ground_y: float,
-) -> dict[int, list[tuple[Arc, float, Detection]]]:
+) -> dict[int, list[tuple[Arc, float, Detection, float | None]]]:
     """Seed only distinct descending observations leading into a counted landing."""
     arcs = {a.id: a for a in result.arcs}
     primary = {
@@ -215,20 +374,37 @@ def _starts(
             arc.id not in primary
             or arc.returned_to_hand_t is not None
             or not arc.t_start < arc.apex_t() < catch.t
-            or ground_y - result.hand_line_y < 2 * FLOOR_MARGIN
+            or ground_y - result.hand_line_y < FLOOR_MARGIN
         ):
             continue
-        start = bisect_left(times, catch.t - CATCH_EXTRAPOLATION_MARGIN)
+        crossing = catch.t
+        projected = None
+        if ground_y - result.hand_line_y < 2 * FLOOR_MARGIN:
+            # A short selection can put the session hand line too close
+            # to the floor. If the fit returned to its launch height well
+            # above that line, watch the hand there instead. Keep the
+            # original crossing for reporting and require impact after it.
+            end_y = arc.y_at(arc.t_end)
+            if not (
+                0 < catch.t - arc.t_end <= CATCH_EXTRAPOLATION_MARGIN
+                and arc.y_at(catch.t) - end_y > FLOOR_MARGIN
+                and abs(end_y - arc.y_at(arc.t_start)) <= _POSITION_TOLERANCE
+                and ground_y - end_y >= 2 * FLOOR_MARGIN
+            ):
+                continue
+            crossing = arc.t_end
+            projected = catch.t
+        start = bisect_left(times, crossing - CATCH_EXTRAPOLATION_MARGIN)
         end = bisect_left(times, catch.t)
         anchors = [
             d
             for d in dets[start:end]
             if arc.apex_t() < d.t <= arc.t_end
             and d.confidence > 0
-            and np.hypot(d.x - arc.x_at(d.t), d.y - arc.y_at(d.t)) <= 0.01
+            and np.hypot(d.x - arc.x_at(d.t), d.y - arc.y_at(d.t)) <= _POSITION_TOLERANCE
         ]
         if len(anchors) >= 3 and len({d.frame_idx for d in anchors}) == len(anchors):
-            starts[anchors[0].frame_idx].append((arc, catch.t, anchors[0]))
+            starts[anchors[0].frame_idx].append((arc, crossing, anchors[0], projected))
     return starts
 
 
@@ -265,15 +441,16 @@ def _trace(
             for path in active:
                 if not path.follow(t, frame, recent[0], h * floor_y):
                     continue
-                if (
-                    path.impact is None
-                    and sum(
-                        np.linalg.norm(path.position - [d.x * w, d.y * h]) <= 2 * path.radius
-                        for d in by_frame.get(k, ())
+                boxes = by_frame.get(k, ())
+                if path.impact is None and len(boxes) > 1:
+                    # During an overlap the last measured position is stale.
+                    center = path.center_at(t, h, h * floor_y)
+                    nearby = sum(
+                        np.linalg.norm(center - [d.x * w, d.y * h]) <= 2 * path.radius
+                        for d in boxes
                     )
-                    > 1
-                ):
-                    continue
+                    if nearby > 1:
+                        continue
                 if path.impact is not None and t - path.impact >= _FLOOR_WINDOW:
                     while recent_landings and recent_landings[0][0] < path.impact:
                         recent_landings.popleft()
@@ -285,7 +462,7 @@ def _trace(
                 else:
                     tracks.append(path)
             active = tracks
-            for arc, crossing, first in starts.get(k, ()):
+            for arc, crossing, first, projected in starts.get(k, ()):
                 radius = round(min(first.w * w, first.h * h) / 2)
                 x, y = round(first.x * w), round(first.y * h)
                 if not 3 <= radius <= min(h, w) / 10:
@@ -301,10 +478,20 @@ def _trace(
                 if not 0 <= cx < w or not 0 <= cy < h:
                     continue
                 hand = (slice(max(0, cy - side), cy + side), slice(max(0, cx - side), cx + side))
+                # Include both possible hand heights in the exchange check.
+                landing = None
+                if projected is not None:
+                    ex, ey = round(arc.x_at(projected) * w), round(arc.y_at(projected) * h)
+                    region = (
+                        slice(max(0, cy - side), ey + side),
+                        slice(max(0, min(cx, ex) - side), max(cx, ex) + side),
+                    )
+                    landing = _ProjectedLanding(projected, region)
                 before = _distance(frame[hand], color)
                 active.append(
                     _Descent(
-                        arc, crossing, hand, before, np.array([x, y]), velocity, color, radius, t
+                        arc, crossing, hand, before, np.array([x, y]), velocity, color, radius, t,
+                        projected_landing=landing,
                     )
                 )
             recent.append(frame)

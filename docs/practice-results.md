@@ -1,4 +1,4 @@
-# Practice counter results through December 23, 2026
+# Practice counter results through December 24, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -39,10 +39,37 @@ for competing detections and a ball remaining near the hand preserved all
 15 catches in that test. An identical ball hidden throughout a crossing
 can still fool this check. These simulations share a motion model.
 
+A throw from the same hand can briefly hide a falling ball. The check
+now looks for a different-colored ball covering the expected position.
+It must see that ball rise and the original ball resume its predicted
+descent before it can use the later floor rest. In 30 simulated exchanges
+at 24, 30 and 60 fps, the check corrected 13 of 15 losses, up from 10.
+It kept all 15 secure catches and the other 390 catch reports. A nearby
+ball still prevented two corrections.
+
+In a separate 20-scene simulation with different colors and camera rates,
+the check corrected five of nine losses, up from zero. All nine catches
+stood and two ambiguous exchanges stayed unchanged. Glare, shadows and
+partial cover still hid losses. These are scripted checks of the replay
+option. They do not measure accuracy on new jugglers.
+
 One familiar practice recording also had a missed reception corrected,
 both with full history and after skipping the start. The next two runs
 were unchanged. A separate earlier false drop remained. The two replays
 are the same performance. There is no result yet on independent jugglers.
+
+Selecting a short attempt can put the estimated hand line near the floor.
+If a toss returns to its launch height well above that line, the option
+can follow the descent from that height. It needs a visible path to rest
+and checks both possible hand heights until rest is confirmed. A similar
+background can make it abstain. The original crossing time can still be late.
+
+In one simulated cascade with a higher toss, the check previously credited
+the loss at 24, 30 and 60 fps. It now removes that credit at all three
+rates and keeps the other 13 catches and their times. An earlier version
+mistook a ball already held at the hand for the incoming ball. In 72
+simulated exchanges across those rates, the revised check left every
+catch intact. These are variations of the same scene.
 
 A corrected run uses `event_rules: 4`. The miss time uses the original
 hand-line crossing. The arc retains its measured fit and records the later
@@ -680,10 +707,20 @@ from 7.53 to 11.13 seconds. It began 1.43 seconds after the switch, down
 from 2.63. Two other switches still took 1.47 seconds. No highlight crossed
 a pickup or appeared during an isolated correction or idle hand motion.
 
-The starting frame still matters. In 50 additional versions of that same
-fast switch, varying the frame rate, sampling offset and direction, the
-highlight stayed continuous in 26 cases, up from zero. The other 24 still
-had gaps. These times describe where to seek in a finished replay. They
+The camera can catch the low ball directly below the falling ball as it
+approaches the middle. Requiring space between them horizontally broke
+the highlight even when both were clearly visible. At 24 fps in one
+simulation, using the vertical separation joined two short highlights
+into one from 1.88 to 5.50 seconds. Hiding the falling ball at that
+crossing kept the first highlight from starting until 3.08 seconds.
+
+Across 50 versions of the same fast switch with different frame rates,
+offsets and directions, the number with a single highlight rose from 26 to
+38. Requiring that highlight to last at least three seconds gave 22 before
+and 38 after. Across 40 further versions, 20 met the three-second mark
+before and 34 after. The intervals stayed the same on 160 simulated
+hand transfers. A carry can still show the same directions as a toss.
+These results describe a finished replay of scripted movement. They
 do not measure live latency or accuracy on new jugglers.
 
 ## Keeping edge marks visible after zooming
