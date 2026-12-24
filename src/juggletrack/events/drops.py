@@ -6,6 +6,7 @@ from statistics import median
 
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import hand_line_crossings
+from juggletrack.events.runs import flight_span_end
 from juggletrack.types import Arc, DropEvent, Run
 
 
@@ -60,8 +61,9 @@ def detect_drops(
     """Classify fitted arcs and optionally append the fitted-candidate diagnostics.
 
     A continuous source track to rest on the floor bypasses the fitted
-    depth test. Its miss uses the original hand-line crossing. The later
-    confirmation time is stored separately on the arc.
+    depth test, as does a free fall seen past the hand. The miss uses the
+    original hand-line crossing. The later confirmation time is stored
+    separately on the arc.
 
     ``diagnostics`` includes every floor-bound candidate, even those that are
     not emitted. It appends to the caller's list. Global
@@ -76,12 +78,13 @@ def detect_drops(
         run_arcs = [by_id[i] for i in run.arc_ids if i in by_id]
         candidates = []
         for a in run_arcs:
-            if a.reached_floor(run.event_rules):
+            rested = a.reached_floor(run.event_rules)
+            if rested or a.fell_past_hand(run.event_rules):
                 crossings = hand_line_crossings(a, hand_line)
                 if crossings:
                     t = crossings[1]
-                    drops.append(DropEvent(t=t, x=a.x_at(t), arc_id=a.id,
-                                           signals=["tracked_descent", "floor_rest"]))
+                    drops.append(DropEvent(t=t, x=a.x_at(t), arc_id=a.id, signals=[
+                        "tracked_descent", "floor_rest" if rested else "free_fall"]))
             elif is_floor_bound(a, hand_line, floor_margin=floor_margin) and not (
                 a.has_controlled_return(run.event_rules)
             ):
@@ -93,10 +96,12 @@ def detect_drops(
         # estimates): a bounce, by definition, follows shortly after a
         # candidate that itself belongs to this run. Scanning the full
         # global arc list here instead is unnecessary and, for long
-        # sessions with many runs, wastefully quadratic.
+        # sessions with many runs, wastefully quadratic. An earlier drop may
+        # already have ended the run, so take the span of its flights.
+        span_end = max(run.end_t, flight_span_end(run_arcs, hand_line))
         bounce_candidates = [
             b for b in arcs
-            if run.start_t - 1.0 <= b.t_start <= run.end_t + bounce_window + 1.0
+            if run.start_t - 1.0 <= b.t_start <= span_end + bounce_window + 1.0
         ]
         peer_heights = {a.id: a.peer_hand_heights() for a in run_arcs}
         fall_ends = [peer_heights[a.id][1] for a in run_arcs
@@ -123,8 +128,8 @@ def detect_drops(
             # A crossing at the last observation, within the fit error, also
             # describes an ordinary catch. Confirm the descent past this line
             # in the observed arc before putting a missed catch on the clock.
-            fell_past_hand = cand.y_at(cand.t_end) - miss_line > cand.rmse
-            if not fell_past_hand and diagnostics is None:
+            ends_below_hand = cand.y_at(cand.t_end) - miss_line > cand.rmse
+            if not ends_below_hand and diagnostics is None:
                 continue
             signals = []
             if cand.vy_at(cand.t_end) > 0:
@@ -162,7 +167,7 @@ def detect_drops(
             if not continuation_ids:
                 signals.append("periodicity_collapse")
 
-            emitted = fell_past_hand and len(signals) >= 2
+            emitted = ends_below_hand and len(signals) >= 2
             if diagnostics is not None:
                 diagnostics.append(DropCandidateDiagnostic(
                     run_index=run_index,
