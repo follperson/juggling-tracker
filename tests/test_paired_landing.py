@@ -14,7 +14,9 @@ from juggletrack.types import Arc, CatchEvent, Detection
 
 def _replay(monkeypatch, scene, *, mode="paired", fps=25, seconds=5, rounded=False):
     # At these rates the final flight borrows one point from the third
-    # throw. The resulting fit is initially classified as a duplicate.
+    # throw. The resulting fit is initially classified as a duplicate. The
+    # boxes have no size, because their distance in ball widths would
+    # already show two balls.
     flights = [(.68, .2, .45), (1.18, .8, .45), (2., .5, .45), (2.13, .475, .396)]
     frames, boxes = [], []
     for i in range(seconds * fps):
@@ -26,7 +28,7 @@ def _replay(monkeypatch, scene, *, mode="paired", fps=25, seconds=5, rounded=Fal
                 continue
             x, y = cx + .1 * dt, cy + .5 * dt**2
             if dt <= half and not (j == 2 and t > 2.54 or j == 3 and t < 2.02):
-                boxes.append(Detection(frame_idx=i, t=t, x=x, y=y, w=.012, h=.012, confidence=1.))
+                boxes.append(Detection(frame_idx=i, t=t, x=x, y=y, confidence=1.))
             if j == 3 and (scene == "absent" or (scene == "late" and t < 2.02)):
                 continue
             color = (50, 195, 250) if j == 3 and scene != "reflection" else (110, 222, 105)
