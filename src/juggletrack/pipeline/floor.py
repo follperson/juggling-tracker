@@ -324,12 +324,20 @@ class _Descent:
         return True
 
 
+def _missed_flights(result: SessionResult) -> set[int]:
+    return {a.id for a in result.arcs if a.missed_fall_t is not None}
+
+
 def _starts(
     result: SessionResult,
     dets: list[Detection],
     ground_y: float,
 ) -> dict[int, list[tuple[Arc, float, Detection]]]:
-    """Seed only distinct descending observations leading into a counted landing."""
+    """Seed only distinct descending observations leading into a counted landing.
+
+    A flight that already counts as missed is followed too. It cannot become
+    a second drop, but its ball must not remove another flight's catch.
+    """
     arcs = {a.id: a for a in result.arcs}
     primary = {
         i for run in result.runs if not isinstance(run, ColorRecoveredRun) for i in run.arc_ids
@@ -337,17 +345,18 @@ def _starts(
     starts = defaultdict(list)
     dets = sorted(dets, key=lambda d: d.t)
     times = [d.t for d in dets]
-    for catch in landing_catches(result):
-        arc = arcs[catch.arc_id]
+    missed = _missed_flights(result)
+    for landing in [*landing_catches(result), *(d for d in result.drops if d.arc_id in missed)]:
+        arc = arcs[landing.arc_id]
         if (
             arc.id not in primary
             or arc.returned_to_hand_t is not None
-            or not arc.t_start < arc.apex_t() < catch.t
+            or not arc.t_start < arc.apex_t() < landing.t
             or ground_y - result.hand_line_y < 2 * FLOOR_MARGIN
         ):
             continue
-        start = bisect_left(times, catch.t - CATCH_EXTRAPOLATION_MARGIN)
-        end = bisect_left(times, catch.t)
+        start = bisect_left(times, landing.t - CATCH_EXTRAPOLATION_MARGIN)
+        end = bisect_left(times, landing.t)
         anchors = [
             d
             for d in dets[start:end]
@@ -356,7 +365,7 @@ def _starts(
             and np.hypot(d.x - arc.x_at(d.t), d.y - arc.y_at(d.t)) <= 0.01
         ]
         if len(anchors) >= 3 and len({d.frame_idx for d in anchors}) == len(anchors):
-            starts[anchors[0].frame_idx].append((arc, catch.t, anchors[0]))
+            starts[anchors[0].frame_idx].append((arc, landing.t, anchors[0]))
     return starts
 
 
@@ -437,7 +446,8 @@ def _trace(
                     )
                 )
             recent.append(frame)
-    return {key: t for key, t in found.items() if key not in ambiguous}
+    known = ambiguous | _missed_flights(result)
+    return {key: t for key, t in found.items() if key not in known}
 
 
 def check_floor(

@@ -260,7 +260,8 @@ def test_invalid_floor_level_is_rejected_before_decode(tmp_path, floor):
         run_offline(tmp_path / "missing.mp4", [], check_floor_y=floor)
 
 
-def test_one_ground_contact_cannot_resolve_two_fits(tmp_path):
+@pytest.mark.parametrize("already_missed", [False, True])
+def test_one_ground_contact_cannot_resolve_two_fits(tmp_path, already_missed):
     from juggletrack.analyze import AnalyzeConfig
     from juggletrack.pipeline.floor import check_floor
 
@@ -274,14 +275,20 @@ def test_one_ground_contact_cannot_resolve_two_fits(tmp_path):
     both = run.model_copy(
         update={
             "arc_ids": [*run.arc_ids, other.id],
-            "catches": run.catches + 1,
+            "catches": run.catches + (not already_missed),
             "throws": run.throws + 1,
         }
     )
+    # The boxes may already have shown that one of the two fits was missed.
+    first = arc.model_copy(update={"missed_fall_t": contact + 0.2}) if already_missed else arc
+    arcs = [first if a.id == arc.id else a for a in original.arcs] + [other]
+    drops, runs = detect_drops(arcs, [both], original.hand_line_y)
+    assert [d.arc_id for d in drops] == ([arc.id] if already_missed else [])
     ambiguous = original.model_copy(
         update={
-            "arcs": [*original.arcs, other],
-            "runs": [both],
+            "arcs": arcs,
+            "runs": runs,
+            "drops": drops,
             "catches": None,
         }
     )
