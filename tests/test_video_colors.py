@@ -1,4 +1,5 @@
 """Decoded colors must stay the ones the ball detector was trained on."""
+import re
 import subprocess
 import sys
 
@@ -12,7 +13,10 @@ from juggletrack.video.reader import VideoReader
 HDR_PHONE = (9, 18, 9)
 BT709 = (1, 1, 1)
 
-OPENCV = tuple(int(part) for part in cv2.__version__.split(".")[:2])
+# The FFmpeg color converter in this OpenCV package. OpenCV follows a video's color
+# tags from converter 8.12 on.
+_FOUND = re.search(r"swscale: +YES \((\d+)\.(\d+)", cv2.getBuildInformation())
+CONVERTER = tuple(map(int, _FOUND.groups())) if _FOUND else ()
 
 # Runs in its own process, because PyAV and OpenCV each load their own FFmpeg.
 WRITE_CLIP = """
@@ -41,8 +45,8 @@ with av.open(path) as container:
 
 
 @pytest.mark.xfail(
-    sys.platform == "linux" and OPENCV >= (4, 13),
-    reason="these OpenCV builds convert by the video's color tags (issue 183)",
+    sys.platform == "linux" and CONVERTER >= (8, 12),
+    reason="this OpenCV build converts by the video's color tags (issue 183)",
     raises=AssertionError,
     strict=True,
 )
