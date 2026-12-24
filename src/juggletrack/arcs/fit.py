@@ -13,6 +13,7 @@ record_members = ContextVar("record_members", default=False)
 
 
 _Result = TypeVar("_Result")
+_UNKNOWN = object()
 
 
 class StepMemory:
@@ -33,9 +34,13 @@ class StepMemory:
         self._previous, self._window = self._window, {}
 
     def recall(self, key: Hashable, step: Callable[[], _Result]) -> _Result:
-        if key not in self._window:
-            self._window[key] = self._previous[key] if key in self._previous else step()
-        return self._window[key]
+        result = self._window.get(key, _UNKNOWN)
+        if result is _UNKNOWN:
+            result = self._previous.get(key, _UNKNOWN)
+            if result is _UNKNOWN:
+                result = step()
+            self._window[key] = result
+        return result
 
 
 step_memory: ContextVar[StepMemory | None] = ContextVar("step_memory", default=None)

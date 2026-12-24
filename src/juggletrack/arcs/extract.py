@@ -1037,18 +1037,23 @@ def _em_assign_refit(
         if lineage is not None:
             lineage.clear()
         return []
-    t = arr[:, 0]
+    t, x, y = arr[:, 0], arr[:, 1], arr[:, 2]
+    first = t.searchsorted([arc.t_start - _EM_TIME_MARGIN for arc in arcs], side="left")
+    size = t.searchsorted([arc.t_end + _EM_TIME_MARGIN for arc in arcs], side="right") - first
+    # One row for each arc and point in its window: arc 0's points, then arc 1's.
+    claimant = np.repeat(np.arange(len(arcs)), size)
+    point = np.arange(len(claimant)) + np.repeat(first - (np.cumsum(size) - size), size)
+    fits = np.array([(a.t_start, a.ay, a.by, a.cy, a.bx, a.cx) for a in arcs])
+    t_start, ay, by, cy, bx, cx = fits[claimant].T
+    dt = t[point] - t_start
+    res = np.maximum(np.abs(ay * dt * dt + by * dt + cy - y[point]),
+                     np.abs(bx * dt + cx - x[point]))
     best_res = np.full(len(arr), np.inf)
-    best_arc = np.full(len(arr), -1, dtype=int)
-    starts = t.searchsorted([arc.t_start - _EM_TIME_MARGIN for arc in arcs], side="left").tolist()
-    ends = t.searchsorted([arc.t_end + _EM_TIME_MARGIN for arc in arcs], side="right").tolist()
-    for k, (arc, lo, hi) in enumerate(zip(arcs, starts, ends)):
-        win = arr[lo:hi]
-        res = np.maximum(y_residuals(arc, win), x_residuals(arc, win))
-        better = res < best_res[lo:hi]
-        np.copyto(best_res[lo:hi], res, where=better)
-        np.copyto(best_arc[lo:hi], k, where=better)
-    best_arc[best_res > 2 * resid_tol] = -1
+    np.minimum.at(best_res, point, res)
+    # The first of equally good arcs takes the point. len(arcs) stands for none.
+    claims = (res == best_res[point]) & (res <= 2 * resid_tol)
+    best_arc = np.full(len(arr), len(arcs))
+    np.minimum.at(best_arc, point[claims], claimant[claims])
 
     # stable, so each arc's members reach fit_arc in ascending row order, as
     # np.where gave them; fit_arc's own sort is unstable on tied timestamps
