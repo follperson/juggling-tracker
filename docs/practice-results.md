@@ -515,6 +515,24 @@ automatic counts and run history, and every confirmation kept its fit and
 issue time. This changes the session score only. The tracker still credits
 the dropped ball, and a subtraction does not identify an individual event.
 
+## Correcting a false drop between runs
+
+During a break, press `d` once for each extra drop. The practice score
+updates on the next frame. Press `u` to undo the last edit. The automatic
+total and drop timeline stay intact.
+
+In 80 simulated live replays, the second set of throws started higher
+in the picture. The counter reported 136 drops for 80 scripted losses.
+Previously, 38 of 80 sessions ended with the right total. The live window
+ignored `d`. With the shortcut, scripted keys corrected 28 sessions with
+one press and 14 with two. The other 38 needed no edit. Both versions
+issued the same 560 catch confirmations with the same fits and timing.
+
+The script knew which drops were false. This measures how much work
+it takes to correct a known error. Automatic drop detection is unchanged.
+A drop that first appears when the session ends cannot be corrected
+during that session.
+
 ## Counting a fitted flight once when the hand line moves
 
 In the default live counter, a change in the estimated hand height can

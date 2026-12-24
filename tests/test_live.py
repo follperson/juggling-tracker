@@ -427,6 +427,52 @@ def test_practice_only_adjusts_between_runs_and_within_bounds():
     assert idle.catches_total == 1
 
 
+def test_practice_drop_correction_is_bounded_even_without_catches():
+    from juggletrack.pipeline.live import PracticeScore
+
+    score = PracticeScore()
+    idle = RealtimeState(t=1, drops_total=1)
+    active = RealtimeState(t=2, run_active=True, drops_total=2)
+    score.handle_key(ord("d"), RealtimeState(t=0))
+    score.handle_key(ord("d"), active)
+    assert score.removed_drops == 0
+    for _ in range(2):
+        score.handle_key(ord("d"), idle)
+    score.handle_key(ord("u"), active)
+    assert score.removed_drops == 1
+    assert score.hints(idle) == ["[u] undo drop edit", "Practice drops 0"]
+    assert not score.hints(active)
+    assert score.removed == 0
+    assert score.primary_run_catches is None
+    assert idle.drops_total == 1
+
+
+def test_practice_undo_follows_drop_and_catch_edits_across_runs():
+    from juggletrack.pipeline.live import PracticeScore
+    from juggletrack.pipeline.realtime import RunRecord
+
+    first = RunRecord(start_t=0, end_t=1, catches=2, throws=3, drops=1, end_reason="close")
+    score = PracticeScore(primary_runs=(first,))
+    idle = RealtimeState(t=1, drops_total=1, catches_total=2, runs_completed=1)
+    for key in "sd-":
+        score.handle_key(ord(key), idle)
+    assert (score.removed, score.removed_drops) == (2, 1)
+    assert score.primary_run_catches == [1]
+
+    score.primary_runs += (RunRecord(start_t=2, end_t=3, catches=4, throws=5, drops=1,
+                                     end_reason="close"),)
+    later = RealtimeState(t=4, drops_total=2, catches_total=6, runs_completed=2)
+    score.handle_key(ord("d"), later)
+    assert score.removed_drops == 2
+    assert "[u] undo drop edit" in score.hints(later)
+    for catches, drops in [(2, 1), (1, 1), (1, 0), (0, 0)]:
+        score.handle_key(ord("u"), later)
+        assert (score.removed, score.removed_drops) == (catches, drops)
+        assert score.primary_run_catches == ([1, 4] if catches else None)
+        if catches == 2:
+            assert "[u] undo catch edit" in score.hints(later)
+
+
 def test_practice_streak_correction_and_undo_are_lifo_across_runs():
     from juggletrack.pipeline.live import PracticeScore
     from juggletrack.pipeline.realtime import RunRecord

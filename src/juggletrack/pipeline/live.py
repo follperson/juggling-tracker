@@ -12,6 +12,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -82,22 +83,27 @@ class PracticeScore:
     """Keep practice adjustments separate from automatic confirmations."""
 
     primary_runs: tuple[RunRecord, ...] = ()
-    # None adjusts only the total. A run index stays put across late catches,
-    # another streak and a later undo.
-    _edits: list[int | None] = field(default_factory=list)
+    # Integers address a specific primary run. Total-only edits and streak
+    # edits share a single undo order, even across breaks.
+    _edits: list[int | Literal["catch", "drop"]] = field(default_factory=list)
 
     @property
     def removed(self) -> int:
-        return len(self._edits)
+        """Number of catches removed, including streak corrections."""
+        return len(self._edits) - self.removed_drops
+
+    @property
+    def removed_drops(self) -> int:
+        return self._edits.count("drop")
 
     @property
     def primary_run_catches(self) -> list[int] | None:
         """Practice counts in primary record order, only for streak edits."""
-        if not any(index is not None for index in self._edits):
+        if not any(isinstance(index, int) for index in self._edits):
             return None
         counts = [run.catches for run in self.primary_runs]
         for index in self._edits:
-            if index is not None:
+            if isinstance(index, int):
                 counts[index] -= 1
         return counts
 
@@ -111,16 +117,18 @@ class PracticeScore:
             return
         if key == ord("u") and self._edits:
             self._edits.pop()
+        elif key == ord("d") and self.removed_drops < state.drops_total:
+            self._edits.append("drop")
         elif self.removed < state.catches_total:
             if key == ord("-"):
-                self._edits.append(None)
+                self._edits.append("catch")
             elif key == ord("s") and self._can_adjust_last():
                 self._edits.append(len(self.primary_runs) - 1)
 
     def remove_hint(self) -> str:
         if self._can_adjust_last():
-            return "[-] total -1  [s] last primary run & total -1"
-        return "[-] total -1"
+            return "[-] catch -1  [s] last primary run & total -1"
+        return "[-] catch -1"
 
     def hint(self, state: RealtimeState) -> str:
         if state.run_active or not state.catches_total:
@@ -128,7 +136,24 @@ class PracticeScore:
         if not self.removed:
             return self.remove_hint()
         score = state.catches_total - self.removed
-        return f"Practice {score}  [u] undo"
+        return f"Practice {score} catches"
+
+    def hints(self, state: RealtimeState) -> list[str]:
+        if state.run_active:
+            return []
+        lines = []
+        if self._edits:
+            kind = "drop" if self._edits[-1] == "drop" else "catch"
+            lines.append(f"[u] undo {kind} edit")
+        if self.removed_drops:
+            lines.append(f"Practice drops {state.drops_total - self.removed_drops}")
+        if self.removed_drops < state.drops_total:
+            lines.append("[d] drop -1")
+        if catch_hint := self.hint(state):
+            lines.append(catch_hint)
+            if 0 < self.removed < state.catches_total:
+                lines.append(self.remove_hint())
+        return lines
 
 
 # Consecutive failed reads a webcam is allowed before it counts as gone: a
@@ -154,18 +179,24 @@ def _warmup_frame(frame: np.ndarray) -> np.ndarray:
     return cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
 
 
-def _replay_view(frame: np.ndarray) -> np.ndarray:
-    """Keep text below the picture so neither edge of the throw is obscured."""
-    lines = ("Replay 0.5x   P live", "R reset   SPACE start   Q quit")
+def _setup_view(frame: np.ndarray, hint: str | None = None) -> np.ndarray:
+    """Show the entire throw at the same size in warm-up and replay."""
+    controls = "P replay   R reset   SPACE start   Q quit"
+    if hint is None:
+        lines = ("Replay   0.5x", "Check the apex and both hands", "P live   R reset   SPACE start   Q quit")
+    else:
+        lines = ("Setup   Toss one ball repeatedly", hint, controls)
+
+    # Size both footers from the longest row so P never resizes the window.
     font = cv2.FONT_HERSHEY_SIMPLEX
-    width = frame.shape[1]
-    label_width = max(cv2.getTextSize(line, font, 1, 1)[0][0] for line in lines)
-    scale = min(.7, .94 * width / label_width)
+    height, width = frame.shape[:2]
+    scale = min(.8, .94 * width / cv2.getTextSize(controls, font, 1, 1)[0][0])
     line_height = max(18, round(40 * scale))
-    view = cv2.copyMakeBorder(frame, 0, 2 * line_height, 0, 0, cv2.BORDER_CONSTANT)
+    view = cv2.copyMakeBorder(frame, 0, len(lines) * line_height, 0, 0, cv2.BORDER_CONSTANT)
     for i, line in enumerate(lines, 1):
-        y = frame.shape[0] + i * line_height - line_height // 4
-        cv2.putText(view, line, (int(width * .03), y), font, scale, (255, 255, 255), 1, cv2.LINE_AA)
+        y = height + i * line_height - line_height // 4
+        color = (160, 230, 255) if i == 2 else (235, 235, 235)
+        cv2.putText(view, line, (int(width * .03), y), font, scale, color, 1, cv2.LINE_AA)
     return view
 
 
@@ -198,22 +229,13 @@ def _camera_setup(cap, detector: BallDetector) -> None:
             target = first + (t - started) / 2
             while len(history) > 1 and history[1][0] <= target:
                 history.popleft()
-            preview = _replay_view(history[0][1])
+            preview = _setup_view(history[0][1])
         else:
             while history and t - history[0][0] > 2:
                 history.popleft()
             history.append((t, _warmup_frame(frame)))
             message = check.preview(frame, t, detector.detect(frame, idx, t))
-            preview = frame.copy()
-            lines = ("Setup: toss one ball repeatedly", message, "P replay   R reset   SPACE start   Q quit")
-            font = cv2.FONT_HERSHEY_SIMPLEX
-            width = max(cv2.getTextSize(line, font, 1, 2)[0][0] for line in lines)
-            h, w = preview.shape[:2]
-            scale = min(w * .94 / width, h / 160)
-            for i, line in enumerate(lines, 1):
-                pos = (int(w * .03), int(i * 36 * scale))
-                for color, thickness in [((0, 0, 0), 4), ((255, 255, 255), 1)]:
-                    cv2.putText(preview, line, pos, font, scale, color, thickness, cv2.LINE_AA)
+            preview = _setup_view(history[-1][1], message)
         idx += 1
         try:
             cv2.imshow("juggletrack live", preview)
@@ -519,10 +541,7 @@ def run_live(
             if run_history and not state.run_active:
                 hud.append(f"Best primary run: {max(run_history)} catches")
             if display and practice is not None:
-                if hint := practice.hint(state):
-                    hud.insert(1, hint)
-                    if 0 < practice.removed < state.catches_total:
-                        hud.insert(2, practice.remove_hint())
+                hud[1:1] = practice.hints(state)
                 if counts := practice.primary_run_catches:
                     recent = ", ".join(str(c) for c in counts[-5:])
                     hud.append(f"Practice runs: {recent}  best {max(counts)}")
