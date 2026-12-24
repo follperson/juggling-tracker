@@ -254,13 +254,22 @@ def _flight(i, launch, landing, seen_from=None, seen_until=None, height=0.3):
     )
 
 
-def _replay_flights(monkeypatch, visible, until, analyzer=None):
-    """Analyze scripted flights. ``visible`` gives those a window at the current time finds."""
+def _replay_flights(monkeypatch, visible, until, analyzer=None, parallel=()):
+    """Analyze scripted flights. ``visible`` gives those a window at the current time finds.
+
+    ``parallel`` are flights that every window rejects as duplicates.
+    """
     analyzer = analyzer or RealtimeAnalyzer()
-    monkeypatch.setattr(realtime, "analyze_detections", lambda *_a, **_k: SessionResult(
-        arcs=[a for a in visible(analyzer._now) if a.t_end <= analyzer._now], hand_line_y=HAND,
-        meta={"t_last": analyzer._now},
-    ))
+
+    def analyze(*_args, rejected_parallel=None, **_options):
+        if rejected_parallel is not None:
+            rejected_parallel.extend(parallel)
+        return SessionResult(
+            arcs=[a for a in visible(analyzer._now) if a.t_end <= analyzer._now], hand_line_y=HAND,
+            meta={"t_last": analyzer._now},
+        )
+
+    monkeypatch.setattr(realtime, "analyze_detections", analyze)
     for i in range(int(until * 30) + 1):
         analyzer.feed([], i / 30)
     return analyzer
@@ -369,6 +378,20 @@ def test_new_streak_does_not_start_before_the_one_it_follows(monkeypatch):
     ).run_records
     assert closed.end_t - 2 < 1.7 < closed.start_t == pytest.approx(1.8)
     assert following.start_t == pytest.approx(4.0)
+
+
+def test_landing_recovered_at_the_close_stays_in_the_closing_streak(monkeypatch):
+    first = [_flight(i, 1 + 0.5 * i, 2 + 0.5 * i) for i in range(5)]
+    second = [_flight(10 + i, 6.5 + 0.5 * i, 7.5 + 0.5 * i) for i in range(4)]
+    analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching="paired"))
+    analyzer.check_parallel = lambda _session, flight: flight
+    _replay_flights(monkeypatch, lambda now: first + second, until=12.0, analyzer=analyzer,
+                    parallel=[_flight(20, 3.4, 4.4)])
+
+    closed, following = analyzer.run_records
+    assert (closed.catches, closed.last_catch_t) == (6, pytest.approx(4.4))
+    assert (following.catches, following.start_t) == (4, pytest.approx(6.5))
+    assert analyzer.finalize().catches_total == 10
 
 
 def test_start_stays_when_one_window_joins_an_earlier_toss(monkeypatch):

@@ -319,6 +319,12 @@ def run_live(
         )
     analyzer = RealtimeAnalyzer(config)
     analyzer.preview_catches = preview_catches
+    paired = None
+    if config is not None and config.catch_matching == "paired":
+        from juggletrack.pipeline.paired_landing import PairedLanding
+
+        paired = PairedLanding(config)
+        analyzer.check_parallel = paired.recover
     color = None
     if recovery_profiles:
         from juggletrack.pipeline.live_color import LiveColorRecovery
@@ -361,7 +367,8 @@ def run_live(
                           and last_frame_idx < len(native_pts) else None)
             catch_events.append(dict(
                 estimated_event_t=event.t, x=event.x, hand_line_y=hand_line, fit=arc.model_dump(),
-                **({"evidence_source": catch_source} if color is not None or learner is not None else {}),
+                **({"evidence_source": "paired_landing"} if paired and paired.recovered is arc else
+                   {"evidence_source": catch_source} if color is not None or learner is not None else {}),
                 frame_idx=last_frame_idx, state_t=last_feed_t, phase=phase, clock_mode=clock_mode,
                 source_pts_s=source_pts,
                 source_session_t=(source_pts - native_pts[0] if source_pts is not None else None),
@@ -486,6 +493,8 @@ def run_live(
                 color = learner.recovery
             if color_preview is not None and color is not None:
                 color.preview = color_preview
+            if paired is not None:
+                paired.observe(frame, t)
             state = analyzer.feed(dets, t)
             if color is not None:
                 catch_source = "registered_color_cohort"
