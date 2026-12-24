@@ -404,6 +404,9 @@ several windows.
 | Two balls | 6 | 5 | 5 | 363 | 347 | 342 |
 | A flight that follows no ball | 13 | 3 | 1 | 62 | 20 | 5 |
 
+The flights of two boxes on one ball were at most 1.18 widths apart here, and at most 1.31 among
+the 207 such pairs that `_merge_pass` joined. So a limit of 1.2 would be too low.
+
 Whether both boxes are there in every frame does not separate the two cases. Second boxes on
 one ball are there in about 83% of the frames.
 
