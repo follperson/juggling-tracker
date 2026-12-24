@@ -157,8 +157,9 @@ class RealtimeConfig(BaseModel):
 class RunRecord(BaseModel, frozen=True):
     """Confirmed events of one primary streak, including those confirmed after it closed.
 
-    start_t is the first throw. end_t is the decision clock, including debounce,
-    about two seconds after the last flight.
+    start_t is the first throw, or the first sight of its ball if the fit places
+    the throw earlier. end_t is the decision clock, including debounce, about two
+    seconds after the last flight. last_catch_t is None without a catch.
     """
 
     start_t: float
@@ -240,7 +241,7 @@ class RealtimeAnalyzer:
         self._collected = {"throw": 0, "catch": 0}
         self._unsaved_drops: list[float] = []
         self._run_start: float | None = None
-        self._first_launch = 0.0  # fitted, so it can lie before _run_start
+        self._throw_seen: dict[float, float] = {}  # this window's fitted throws, no earlier than seen
         self._pending_close_t: float | None = None
         self._finalized = False
         self._last_state = RealtimeState(t=0.0)
@@ -303,7 +304,8 @@ class RealtimeAnalyzer:
         if kind == "drop":
             return self._unsaved_drops
         waiting = self._unsaved_flights[kind]
-        waiting.extend(self._confirmed[kind][self._collected[kind]:])
+        new = self._confirmed[kind][self._collected[kind]:]
+        waiting.extend(self._throw_seen.get(t, t) if kind == "throw" else t for t in new)
         self._collected[kind] = len(self._confirmed[kind])
         return waiting
 
@@ -315,8 +317,7 @@ class RealtimeAnalyzer:
         """
         if self._run_start is None:
             return []
-        start = self._first_launch if kind == "throw" else self._run_start
-        return [t for t in self._unsaved(kind) if t >= start]
+        return [t for t in self._unsaved(kind) if t >= self._run_start]
 
     @property
     def current_streak(self) -> int:
@@ -475,7 +476,9 @@ class RealtimeAnalyzer:
         # actually produced a derived throw -- i.e. apex cleared the hand
         # line -- computed BEFORE the truncation filter so it reflects
         # every event-bearing arc in the window, truncated or not.
-        launches = {e.arc_id: e.t for e in throws}
+        seen_from = {a.id: a.t_start for a in session.arcs}
+        launches = {e.arc_id: max(e.t, seen_from[e.arc_id]) for e in throws}
+        self._throw_seen = {e.t: launches[e.arc_id] for e in throws}
         run_arc_ids = {aid for run in ema_session.runs for aid in run.arc_ids}
 
         throws = [e for e in throws if e.arc_id not in truncated_ids]
@@ -644,16 +647,18 @@ class RealtimeAnalyzer:
             live = strict_live or recent_activity
 
         if live:
-            # Live again: cancel any pending close outright. run_start is
-            # left untouched when one was already open (the debounce below
-            # never cleared it), so a flap-and-recover never mints a second
-            # run identity or resets catches_current_run.
+            # Live again: cancel any pending close outright. An open run
+            # keeps its start (the debounce below never cleared it), so a
+            # flap-and-recover never mints a second run identity or resets
+            # catches_current_run. The start moves back only when this window
+            # finds an earlier flight, not when it fits the first one again.
             self._pending_close_t = None
+            runs = [r for r in ema_session.runs if r.end_t > live_horizon]
+            start = self._first_throw(runs, seen_from, launches)
             if self._run_start is None:
-                self._run_start, self._first_launch = self._first_throw(
-                    [r for r in ema_session.runs if r.end_t > live_horizon],
-                    {a.id: a for a in session.arcs}, launches,
-                )
+                self._run_start = min(r.start_t for r in runs) if start is None else start
+            elif start is not None and start < self._run_start - self.cfg.event_match_tol:
+                self._run_start = start
         self._save_late_events()
         if not live and self._run_start is not None:
             if self._pending_close_t is None:
@@ -677,20 +682,19 @@ class RealtimeAnalyzer:
             last_analysis_ms=(time.perf_counter() - t0) * 1000.0,
         )
 
-    def _first_throw(self, runs: list[Run], arcs: dict[int, Arc],
-                     launches: dict[int, float]) -> tuple[float, float]:
-        """When the streak that these live runs belong to began, as seen and as fitted.
+    def _first_throw(self, runs: list[Run], seen_from: dict[int, float],
+                     launches: dict[int, float]) -> float | None:
+        """When the streak that these live runs belong to began.
 
         The window can still hold flights of the last streak, so only those
-        that began after it went quiet count. A fit that saw only the fall can
-        place the launch seconds before the ball was in view.
+        that began after it started and went quiet count. A fit that saw only
+        the fall can place the launch seconds before the ball was in view.
         """
-        quiet = self._run_records[-1].end_t - self._silence_s if self._run_records else float("-inf")
-        new = [i for r in runs for i in r.arc_ids if arcs[i].t_start > quiet]
-        if not new:
-            start = min(r.start_t for r in runs)
-            return start, start
-        return min(max(launches[i], arcs[i].t_start) for i in new), min(launches[i] for i in new)
+        after = float("-inf")
+        if self._run_records:
+            last = self._run_records[-1]
+            after = max(last.start_t, last.end_t - self._silence_s)
+        return min((launches[i] for r in runs for i in r.arc_ids if seen_from[i] > after), default=None)
 
     def _same_members(self, old: Arc, new: Arc) -> bool:
         """Use the points that built each fit, including both sides of the apex."""

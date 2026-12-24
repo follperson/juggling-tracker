@@ -107,12 +107,14 @@ estimates. Color recovery and manual corrections stay separate.
 
 With `live --out DIR`, sessions with completed runs include
 `primary_runs` in `live_session.json`. Version 1 records when each streak
-started, when its last catch landed (`last_catch_t`), when the tracker closed
-it (`end_t`), and its confirmed catches, throws and drops. The start is the
-first throw, or the moment its ball was first detected if the fitted throw
-lies before that. A streak closes about two seconds after its last flight, or
-when you stop, so use `last_catch_t` for the end of the juggling. The end
-reason is `close` after the waiting period or `finalize` when you stop.
+started, when its last catch landed (`last_catch_t`, empty without a catch),
+when the tracker closed it (`end_t`), and its confirmed catches, throws and
+drops. The start is the first throw, or the moment its ball was first detected
+if the fitted throw lies before that. It moves back when the tracker finds an
+earlier flight while the streak is open. A streak closes about two seconds
+after its last flight, or when you stop, so use `last_catch_t` for the end of
+the juggling. The end reason is `close` after the waiting period or `finalize`
+when you stop.
 
 Each confirmation counts at most once. A catch or drop that arrives after its
 streak closed is added to that streak, even if the next one is already open. The
@@ -120,9 +122,7 @@ last confirmed catch may have a fitted landing just past the final frame. The
 throws of all streaks can add up to less than the session total. Single tosses
 are in no streak, and a first throw is left out when a later fit places it just
 before the start. A throw near the end of a streak can be left out or counted in
-the neighboring one. A flight found only after its streak opened does not move
-the start, so its catch can stay outside too. A short pause can merge two
-attempts.
+the neighboring one. A short pause can merge two attempts.
 
 ### Record a practice take
 
