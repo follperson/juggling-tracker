@@ -58,6 +58,19 @@ both with full history and after skipping the start. The next two runs
 were unchanged. A separate earlier false drop remained. The two replays
 are the same performance. There is no result yet on independent jugglers.
 
+Selecting a short attempt can put the estimated hand line near the floor.
+If a toss returns to its launch height well above that line, the option
+can follow the descent from that height. It needs a visible path to rest
+and checks for another matching ball between the two heights. A similar
+background can make it abstain. The original crossing time can still be late.
+
+In one simulated cascade with a higher toss, the check previously credited
+the loss at 24, 30 and 60 fps. It now removes that credit at all three
+rates and keeps the other 13 catches and their times. An earlier version
+mistook a ball already held at the hand for the incoming ball. In 72
+simulated exchanges across those rates, the revised check left every
+catch intact. These are variations of the same scene.
+
 A corrected run uses `event_rules: 4`. The miss time uses the original
 hand-line crossing. The arc retains its measured fit and records the later
 confirmation in `floor_rest_t`. The option is for replay and provides no

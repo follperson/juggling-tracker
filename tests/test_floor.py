@@ -15,9 +15,10 @@ from juggletrack.types import Detection, SessionResult
 FLOOR_Y = 0.94
 
 
-def _finish(video, ending, fps=30):
+def _finish(video, ending, fps=30, *, peer_hand_y=None):
     """Toss 12 is detected through hand height; the ending is visible only on video."""
     p = CascadeParams(g=2.2, floor_y=FLOOR_Y)
+    peers = p if peer_hand_y is None else p.model_copy(update={"hand_y": peer_hand_y})
     flights = [scheduled_flight(p, i, 0.5 + i * p.period_s, caught=True) for i in range(14)]
     target = flights[11]
     contact = target.t0 + target.dur
@@ -64,10 +65,20 @@ def _finish(video, ending, fps=30):
                 if t < flight.t0 or (flight is not target and t > flight.t0 + flight.dur):
                     continue
                 past_hand = flight is target and t > contact + 1e-9
-                x, y = after_hand(t) if past_hand else flight.pos(t, p)
+                params = p if flight is target else peers
+                x, y = after_hand(t) if past_hand else flight.pos(t, params)
                 color = (37, 154, 243) if flight is target else (223, 136, 46)
                 if not (past_hand and ending == "obscured"):
                     cv2.circle(frame, (round(x * width), round(y * height)), radius, color, -1)
+                if flight is target and ending in {"held-exchange", "low-exchange"}:
+                    # A matching prop waits beside the receiving hand.
+                    # The marked ball stays there as the other one falls.
+                    swap = contact + (0.10 if ending == "low-exchange" else 0)
+                    hx, hy = target.pos(swap, p)
+                    held = (round(hx * width) + 2 * radius, round(hy * height))
+                    cv2.circle(frame, held, radius, color, -1)
+                    mark = held if t > swap else (round(x * width), round(y * height))
+                    cv2.circle(frame, mark, 2, (250, 250, 250), -1)
                 if ending == "substitution" and past_hand and t - contact >= 0.43:
                     # A second ball fell along the same projected path.
                     # The original is visible again in the receiving hand.
@@ -176,6 +187,37 @@ def test_check_floor_removes_one_catch_and_round_trips(tmp_path):
     )
     assert len(saved.drops) == 1 and saved.drops[0].arc_id == target.arc_id
     assert detect_drops(saved.arcs, saved.runs, saved.hand_line_y) == (saved.drops, saved.runs)
+
+
+@pytest.mark.parametrize("fps", [24, 30, 60])
+def test_floor_check_watches_a_toss_above_the_other_hands(tmp_path, fps):
+    video = tmp_path / "high.mp4"
+    dets, contact = _finish(video, "soft-drop", fps, peer_hand_y=0.78)
+    baseline = run_offline(video, dets, recover_color_runs=False).session
+    target = min(reported_catches(baseline), key=lambda c: abs(c.crossing_t - contact))
+    assert target.crossing_t > contact
+    assert not baseline.drops
+
+    checked = run_offline(video, dets, check_floor_y=FLOOR_Y, recover_color_runs=False).session
+    drop, = checked.drops
+    assert drop.arc_id == target.arc_id
+    assert drop.t == pytest.approx(target.crossing_t)
+    arc = next(a for a in checked.arcs if a.id == target.arc_id)
+    assert arc.floor_rest_t > drop.t
+    assert reported_catches(checked) == [c for c in reported_catches(baseline) if c != target]
+
+
+@pytest.mark.parametrize(
+    "ending",
+    ["near-floor-save", "rethrow", "quick-exchange", "held-exchange", "low-exchange", "blue-rethrow"],
+)
+def test_high_toss_requires_an_uninterrupted_descent(tmp_path, ending):
+    video = tmp_path / "high.mp4"
+    dets, _ = _finish(video, ending, peer_hand_y=0.78)
+    baseline = run_offline(video, dets, recover_color_runs=False).session
+    assert run_offline(
+        video, dets, check_floor_y=FLOOR_Y, recover_color_runs=False,
+    ).session == baseline
 
 
 @pytest.mark.parametrize(
