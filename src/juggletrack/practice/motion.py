@@ -37,18 +37,25 @@ def _on_arc(p: Detection, arc: Arc, tol: float) -> bool:
     )
 
 
-def _separate(row: list[Detection], low: Detection, old: Arc, new: Arc, tol: float) -> bool:
-    """See separate centers on either side, one rising and the other falling."""
+def _separate(
+    row: list[Detection], low: Detection, old: Arc, new: Arc, tol: float,
+    *, allow_overhead: bool = False,
+) -> bool:
+    """Require both high balls in this frame, one rising and one falling."""
     t = low.t
     if not (old.apex_t() < t <= old.t_end and new.t_start <= t < new.apex_t()):
         return False
     left, right = sorted((old, new), key=lambda arc: arc.x_at(t))
 
     def seen(arc: Arc, side: int) -> bool:
-        return any(
-            p.frame_idx == low.frame_idx and (p.x - low.x) * side > tol and _on_arc(p, arc, tol)
-            for p in row
-        )
+        for p in row:
+            if p.frame_idx != low.frame_idx or not _on_arc(p, arc, tol):
+                continue
+            if (p.x - low.x) * side > tol:
+                return True
+            if allow_overhead and arc is old and abs(p.x - low.x) <= tol and low.y - p.y > tol:
+                return True
+        return False
 
     return seen(left, -1) and seen(right, 1)
 
@@ -116,19 +123,27 @@ def _return(
             advancing = position(p) < position(path.last)
             # Look early in the ascent, before the throwing hand can scoop
             # the next ball back across in a one-handed pattern.
+            early = new.y_at(t) >= hand - height / 2
+            offset = (position(p) - 2 / 3) * abs(span)
+            # On the approach the low ball can pass directly below the
+            # falling ball. Require a visible rise away from the hand.
+            # Entry into the middle still needs a ball on each side.
+            allow_overhead = (
+                early and 0 < offset <= step and p.y < path.last.y
+                and min(hand, path.first.y) - p.y > cfg.resid_tol
+            )
             flanked = (
                 advancing
                 and path.advancing
                 and t >= flight.launch_t
-                and _separate(row, p, old, new, cfg.resid_tol)
+                and _separate(row, p, old, new, cfg.resid_tol, allow_overhead=allow_overhead)
             )
-            early = new.y_at(t) >= hand - height / 2
             central = 1 / 3 <= position(p) <= 2 / 3
             witnessed = path.witnessed or (flanked and early and central)
 
             # A fast return can enter the middle just after the rising
             # ball leaves the lower half. Follow it from one step outside
-            # the middle, requiring both flanks through entry. A skipped
+            # the middle, requiring both flanks at entry. A skipped
             # frame or a stall before it reaches the far edge breaks it.
             # Compare horizontal speeds so jitter cannot prolong the approach.
             fast = (
@@ -138,7 +153,7 @@ def _return(
             )
             approaching = (
                 flanked and fast and path.fast
-                and 0 < (position(p) - 2 / 3) * abs(span) <= step
+                and 0 < offset <= step
                 and (early or path.approaching)
             )
             crossing = fast and (path.crossing or (path.approaching and flanked and central))
