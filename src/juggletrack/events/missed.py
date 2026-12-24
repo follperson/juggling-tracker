@@ -13,11 +13,12 @@ that hand to count as missed.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from statistics import median
 
 import numpy as np
 
+from juggletrack.arcs.fit import step_memory
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import hand_line_crossings
 from juggletrack.types import Arc, Detection
@@ -121,20 +122,34 @@ def _path_from(boxes: np.ndarray, frame_starts: np.ndarray, first: int, gravity:
 def _fall_after(arc: Arc, arcs: list[Arc], boxes: np.ndarray, gravity: float,
                 tol: float) -> _Fall | None:
     """The best supported free fall that starts where ``arc`` ends."""
-    x_end, y_end = arc.x_at(arc.t_end), arc.y_at(arc.t_end)
     lo, hi = np.searchsorted(
         boxes[:, 0], [arc.t_end + 1e-6, arc.t_end + _FOLLOW_WINDOW_S], side="right")
     after = boxes[lo:hi]
+    # Boxes on a flight that was already under way show another ball.
+    others = [a for a in arcs
+              if a.id != arc.id and a.t_start <= arc.t_end - 0.1 and a.t_end >= arc.t_end]
+    memory = step_memory.get()
+    if memory is None:
+        fall = _find_fall(arc, others, after, gravity, tol)
+    else:
+        paths = tuple((a.t_start, a.t_end, a.ay, a.by, a.cy, a.bx, a.cx) for a in [arc, *others])
+        fall = memory.recall(("fall", paths, gravity, tol, after.tobytes()),
+                             lambda: _find_fall(arc, others, after, gravity, tol))
+    return None if fall is None else replace(fall, rows=tuple(int(lo) + r for r in fall.rows))
+
+
+def _find_fall(arc: Arc, others: list[Arc], after: np.ndarray, gravity: float,
+               tol: float) -> _Fall | None:
+    """`_fall_after` in the boxes ``after`` the flight, less those on ``others``."""
+    x_end, y_end = arc.x_at(arc.t_end), arc.y_at(arc.t_end)
     free = after[:, 2] >= y_end - tol
-    for other in arcs:
-        # Boxes on a flight that was already under way show another ball.
-        if other.id != arc.id and other.t_start <= arc.t_end - 0.1 and other.t_end >= arc.t_end:
-            dt = after[:, 0] - other.t_start
-            y = other.ay * dt**2 + other.by * dt + other.cy
-            free &= ~((after[:, 0] <= other.t_end + 0.1)
-                      & (np.abs(other.bx * dt + other.cx - after[:, 1]) < 2 * tol)
-                      & (np.abs(y - after[:, 2]) < 2 * tol))
-    source = lo + np.flatnonzero(free)
+    for other in others:
+        dt = after[:, 0] - other.t_start
+        y = other.ay * dt**2 + other.by * dt + other.cy
+        free &= ~((after[:, 0] <= other.t_end + 0.1)
+                  & (np.abs(other.bx * dt + other.cx - after[:, 1]) < 2 * tol)
+                  & (np.abs(y - after[:, 2]) < 2 * tol))
+    source = np.flatnonzero(free)
     after = after[free]
     dt = after[:, 0] - arc.t_end
     lead = after[:, 2] - y_end - arc.vy_at(arc.t_end) * dt - gravity * dt**2

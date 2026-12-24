@@ -241,6 +241,7 @@ def extract_arcs(
     linked_points = arr
     if held:
         arr = np.delete(arr, _in_hand(arr, held, flights, resid_tol), axis=0)
+    margin = _exact_margin(arr) if len(arr) else math.inf
     for iteration in range(em_iters):
         arcs = _em_assign_refit(arr, arcs, resid_tol, lineage=stationary_lineage)
         merged_flights: list[tuple[Arc, Arc]] | None = [] if recovery_mode != "off" else None
@@ -248,7 +249,7 @@ def extract_arcs(
         arcs = _merge_pass(
             arr, arcs, resid_tol, merged_flights=merged_flights,
             lineage=stationary_lineage, stationary_candidates=stationary_candidates,
-            recovery_mode=recovery_mode,
+            recovery_mode=recovery_mode, margin=margin,
         )
         arcs = _prune(arcs, g_range, resid_tol, min_points, min_duration, shape)
         if merged_flights:
@@ -1039,14 +1040,14 @@ def _em_assign_refit(
     t = arr[:, 0]
     best_res = np.full(len(arr), np.inf)
     best_arc = np.full(len(arr), -1, dtype=int)
-    for k, arc in enumerate(arcs):
-        lo = np.searchsorted(t, arc.t_start - _EM_TIME_MARGIN, side="left")
-        hi = np.searchsorted(t, arc.t_end + _EM_TIME_MARGIN, side="right")
+    starts = t.searchsorted([arc.t_start - _EM_TIME_MARGIN for arc in arcs], side="left").tolist()
+    ends = t.searchsorted([arc.t_end + _EM_TIME_MARGIN for arc in arcs], side="right").tolist()
+    for k, (arc, lo, hi) in enumerate(zip(arcs, starts, ends)):
         win = arr[lo:hi]
         res = np.maximum(y_residuals(arc, win), x_residuals(arc, win))
         better = res < best_res[lo:hi]
-        best_res[lo:hi][better] = res[better]
-        best_arc[lo:hi][better] = k
+        np.copyto(best_res[lo:hi], res, where=better)
+        np.copyto(best_arc[lo:hi], k, where=better)
     best_arc[best_res > 2 * resid_tol] = -1
 
     # stable, so each arc's members reach fit_arc in ascending row order, as
@@ -1212,6 +1213,7 @@ def _merge_pass(
     lineage: list[Arc] | None = None,
     stationary_candidates: list[Arc] | None = None,
     recovery_mode: MergeRecoveryMode = "whole-recording",
+    margin: float | None = None,
 ) -> list[Arc]:
     """Merge same-ball fragments split by a crossing with another ball's arc.
 
@@ -1241,11 +1243,11 @@ def _merge_pass(
 
     Requires ``arr`` sorted by t (extract_arcs sorts it), so a union's rows
     come from two index ranges. A union whose closed-form fit misses either
-    acceptance bound by more than ``_exact_margin`` is rejected without
-    fit_arc; every other union takes fit_arc's acceptance test unchanged.
+    acceptance bound by more than ``margin`` (`_exact_margin` of ``arr``) is
+    rejected without fit_arc; every other union takes fit_arc's acceptance test unchanged.
     """
     arcs = sorted(arcs, key=lambda a: a.t_start)
-    margin = _exact_margin(arr)
+    margin = _exact_margin(arr) if margin is None else margin
     t = arr[:, 0]
     lo = np.searchsorted(t, [a.t_start for a in arcs], side="left").tolist()
     hi = np.searchsorted(t, [a.t_end for a in arcs], side="right").tolist()

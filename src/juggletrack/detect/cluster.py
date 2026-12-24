@@ -93,8 +93,13 @@ findings.md`).
 from __future__ import annotations
 
 import math
+from operator import attrgetter
 
+from juggletrack.arcs.fit import step_memory
 from juggletrack.types import Detection
+
+
+_values = attrgetter("frame_idx", "t", "x", "y", "w", "h", "confidence")
 
 
 def cluster_detections(dets: list[Detection], *, merge_dist: float) -> list[Detection]:
@@ -147,9 +152,15 @@ def cluster_detections(dets: list[Detection], *, merge_dist: float) -> list[Dete
     for d in dets:
         by_frame.setdefault(d.frame_idx, []).append(d)
 
+    memory = step_memory.get()
     out: list[Detection] = []
     for frame_idx in sorted(by_frame):
-        out.extend(_cluster_frame(by_frame[frame_idx], merge_dist))
+        frame = by_frame[frame_idx]
+        if memory is None:
+            out.extend(_cluster_frame(frame, merge_dist))
+        else:
+            out.extend(memory.recall(("cluster", merge_dist, *map(_values, frame)),
+                                     lambda: _cluster_frame(frame, merge_dist)))
     return out
 
 
