@@ -36,6 +36,10 @@ _TOPS_ABOVE_EYE_LEVEL = 1.4
 _TOPS_BELOW_EYE_LEVEL = 0.7
 # Neighboring throws to opposite sides that a side difference needs.
 _MIN_PAIRS = 10
+# Share of the neighboring throws with clear sides that must go to opposite sides.
+# In 423 it is half, because the 2 is held and leaves no flight. In filmed cascades
+# it was 0.84 or more.
+_MIN_TURNS = 0.7
 # Two detectors on the same stretch of juggling disagree by up to 6 cm.
 _MIN_MARGIN_CM = 8.0
 
@@ -53,7 +57,7 @@ def _beats(tops: np.ndarray) -> np.ndarray:
     return np.round(gaps / np.maximum(local, 1e-6)).astype(int)
 
 
-def _margin(change: float, first: int, second: int) -> float:
+def _margin(change: float, first: float, second: float) -> float:
     """Smallest difference between two group medians that is hardly chance.
 
     ``change`` is the median step between two throws to one side, 0.95 standard
@@ -97,8 +101,16 @@ def _measure(run: Run, arcs: dict[int, Arc], pattern: RunPattern) -> StreakStats
         return None
 
     y = np.array([-a.apex_y() for a in flights]) * picture_m * 100
-    # The hands take turns, so throws two beats apart go to the same side.
+    side = _landing_sides(flights, pattern)
+    turns = side[1:] * side[:-1]
+    opposite = one & (turns < 0)
+    clear = one & (turns != 0)
+    take_turns = opposite.sum() >= max(_MIN_PAIRS, _MIN_TURNS * clear.sum())
+    # When the sides take turns, throws two beats apart go to the same side.
     change = float(np.median(np.abs(y[2:] - y[:-2])[one[1:] & one[:-1]]))
+    if not take_turns:
+        # Those throws can be alike while each side gets high and low ones in turn.
+        change = max(change, float(np.median(np.abs(np.diff(y))[one])))
     stats = StreakStats(
         run_number=pattern.run_number, throws_used=len(y), throws_expected=int(beats.sum()) + 1,
         throws_per_s=float(beats.sum() / (tops[-1] - tops[0])),
@@ -123,11 +135,9 @@ def _measure(run: Run, arcs: dict[int, Arc], pattern: RunPattern) -> StreakStats
                                  + reach * abs(growth) * picture_m * 100)
 
     # Compare neighbors, so a climb during the streak does not look like a side.
-    side = _landing_sides(flights, pattern)
-    pairs = one & (side[1:] * side[:-1] < 0)
-    if pairs.sum() >= _MIN_PAIRS:
-        stats.left_minus_right_cm = float(np.median((-side[1:] * np.diff(y))[pairs]))
-        stats.left_minus_right_margin_cm = _margin(change, np.sum(side < 0), np.sum(side > 0))
+    if take_turns:
+        stats.left_minus_right_cm = float(np.median((-side[1:] * np.diff(y))[opposite]))
+        stats.left_minus_right_margin_cm = _margin(change, opposite.sum() / 2, opposite.sum() / 2)
     return stats
 
 
@@ -148,7 +158,8 @@ def describe(stats: StreakStats) -> str:
     side = stats.left_minus_right_cm
     if side is not None and abs(side) > stats.left_minus_right_margin_cm:
         parts.append(f"{abs(side):.0f} cm higher to the {'left' if side > 0 else 'right'} of the picture")
-    parts.append(f"heights to each side vary by about {stats.height_change_cm:.0f} cm")
+    to_each_side = "" if side is None else " to each side"
+    parts.append(f"heights{to_each_side} vary by about {stats.height_change_cm:.0f} cm")
     parts.append(f"{stats.throws_per_s:.1f} throws a second")
     used, expected = stats.throws_used, stats.throws_expected
     seen = f"{used} of about {expected}" if used < expected else f"about {expected}" if used > expected else used

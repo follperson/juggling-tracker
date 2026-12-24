@@ -258,12 +258,14 @@ run 1: 0.51s to 14.72s  catches 36  end=stop
   slow the pattern down.
 - **Higher to the left of the picture** compares the throws that land left of
   the juggler's middle with those that land right of it. It is left out when the
-  landing sides are not clear. In a half shower, or
-  any other pattern that throws higher to one side, this difference belongs to
-  the pattern.
+  throws do not clearly land on the two sides in turn. In a half shower, or any
+  other pattern that throws higher to one side, this difference belongs to the
+  pattern.
 - **Heights to each side vary by about** is the typical difference in height
   between one throw and the next one to that side. When a pattern sends both high
-  and low throws to one side, it includes the difference between them.
+  and low throws to one side, it includes the difference between them. The line
+  says only **heights vary by about** when it cannot tell the sides apart. Then a
+  difference between the sides is included too.
 - **Throws a second** counts a throw that the tracker missed. The line then
   ends with, for example, `from 47 of about 54 throws`. It ends with
   `from about 82 throws` when some of the tracked flights were not throws.

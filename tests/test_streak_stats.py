@@ -90,8 +90,50 @@ def test_no_side_difference_when_the_landing_side_is_unclear():
         arc.cx, arc.bx = (0.2, 0.31 / arc.duration()) if i % 2 else (0.8, -0.31 / arc.duration())
     stats = measure(arcs)
     assert stats.left_minus_right_cm is stats.left_minus_right_margin_cm is None
-    assert stats.height_change_cm == pytest.approx(0, abs=1e-6)
-    assert "picture" not in describe(stats)
+    assert describe(stats).startswith("heights vary by about 15 cm, ")
+
+
+@pytest.mark.parametrize("count", [30, 31, 62])
+def test_high_and_low_throws_in_turn_to_each_side_are_not_a_side_difference(count):
+    # 423 seen as flights: the 2 is held, and the landings go right, left, left, right.
+    arcs = [flight(i, 45 if i % 2 else 100) for i in range(count)]
+    for i, arc in enumerate(arcs):
+        arc.bx = abs(arc.bx) * (1, -1, -1, 1)[i % 4]
+    stats = measure(arcs)
+    assert stats.left_minus_right_cm is None
+    assert stats.climb_cm == pytest.approx(0, abs=1e-6)
+    assert describe(stats).startswith("heights vary by about 55 cm, ")
+
+
+def test_a_few_throws_to_the_wrong_side_keep_the_side_difference():
+    arcs = [flight(i, 75 if i % 2 else 60) for i in range(30)]
+    for i in (8, 19):
+        arcs[i].bx = -arcs[i].bx
+    assert describe(measure(arcs)).startswith("15 cm higher to the left of the picture, heights to each side ")
+
+
+def test_two_balls_in_one_hand_vary_by_their_difference():
+    arcs = [flight(i, 75 if i % 2 else 60) for i in range(30)]
+    for arc in arcs:
+        arc.bx = abs(arc.bx)
+    assert describe(measure(arcs)).startswith("heights vary by about 15 cm, ")
+
+
+def test_no_side_difference_when_the_juggler_walks_past_the_middle():
+    # At both ends of the walk every throw lands on one side of the middle.
+    arcs = [flight(i, 75 if i % 2 else 60, sideways=0.1) for i in range(60)]
+    for i, arc in enumerate(arcs):
+        arc.cx = 0.2 + 0.01 * i
+    assert measure(arcs).left_minus_right_cm is None
+
+
+def test_fewer_comparable_throws_need_a_larger_side_difference():
+    heights = [60 + 12 * (i // 2 % 2) for i in range(36)]
+    full = measure([flight(i, h) for i, h in enumerate(heights)])
+    # Every third throw lands in the middle, so one neighboring pair in three is left.
+    sparse = measure([flight(i, h, sideways=0.3 if i % 3 else 0) for i, h in enumerate(heights)])
+    assert sparse.height_change_cm == full.height_change_cm
+    assert sparse.left_minus_right_margin_cm > 1.5 * full.left_minus_right_margin_cm
 
 
 def test_uneven_heights_are_the_typical_step_between_throws_to_one_side():
