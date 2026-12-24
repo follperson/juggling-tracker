@@ -289,15 +289,15 @@ def test_one_ground_contact_cannot_resolve_two_fits(tmp_path):
 
 
 def _with_a_counted_miss(
-    session, arc, contact, *, earlier=0.0, beside=0.0, fall_beside=0.0, landing=False
+    session, arc, contact, *, earlier=0.0, beside=0.0, fall_beside=0.0, landing=None
 ):
     """Add a flight beside ``arc`` whose ball the boxes have already shown falling past the hand."""
     k = int(contact * 30) + 5
     y = arc.y_at(k / 30)
     if landing:
-        # The last box comes as the ball reaches the floor, and reads a little high.
-        k = next(k for k in range(k, k + 30) if arc.y_at(k / 30) >= FLOOR_Y - 16 / 480)
-        y = FLOOR_Y - 18 / 480
+        # The last box comes as the ball reaches this floor, and reads a little high.
+        k = next(k for k in range(k, k + 30) if arc.y_at(k / 30) >= landing - 16 / 480)
+        y = landing - 18 / 480
     t = k / 30
     other = arc.model_copy(
         update={
@@ -323,7 +323,8 @@ def _with_a_counted_miss(
     [
         pytest.param({}, id="second fit of the ball"),
         pytest.param({"earlier": 0.04, "beside": 0.05}, id="ball caught just before"),
-        pytest.param({"landing": True}, id="last seen on landing"),
+        # A slightly higher level, so that no frame falls on the edge of the floor zone.
+        pytest.param({"landing": FLOOR_Y - 3 / 480}, id="last seen on landing"),
     ],
 )
 def test_a_fall_that_already_counts_is_not_a_second_drop(tmp_path, neighbor):
@@ -336,7 +337,8 @@ def test_a_fall_that_already_counts_is_not_a_second_drop(tmp_path, neighbor):
     target = _target_catch(original, contact)
     arc = next(a for a in original.arcs if a.id == target.arc_id)
     counted = _with_a_counted_miss(original, arc, contact, **neighbor)
-    assert check_floor(video, dets, counted, FLOOR_Y, AnalyzeConfig()) == counted
+    floor = neighbor.get("landing", FLOOR_Y)
+    assert check_floor(video, dets, counted, floor, AnalyzeConfig()) == counted
 
 
 def test_two_balls_lost_at_the_same_moment_are_two_drops(tmp_path):
