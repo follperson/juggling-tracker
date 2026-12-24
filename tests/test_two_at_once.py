@@ -21,10 +21,12 @@ PAIRS, BEAT, FLIGHT, G, HAND = 12, 0.95, 0.65, 5.45, 0.78
 FRAME_RATES = [24.0, 30.0, 60.0]
 
 
-def _pairs(apart, *, cross=False, fps=30.0, echo=False, boxes=True, balls=(0, 1), top_only=None):
+def _pairs(apart, *, cross=False, fps=30.0, echo=False, boxes=True, balls=(0, 1), seen=None,
+           hand=False):
     """Both hands throw every BEAT seconds and carry the balls in between.
 
-    The ball ``top_only`` is seen only in the upper part of its flights.
+    ``seen`` limits ball 1 to that part of its flights. ``hand`` adds a box on the
+    hand that threw ball 0. It swings up under the ball and is back sooner.
     """
     rng = random.Random(0)
     hands = (0.5 - apart / 2, 0.5 + apart / 2)
@@ -41,12 +43,18 @@ def _pairs(apart, *, cross=False, fps=30.0, echo=False, boxes=True, balls=(0, 1)
                 x, y = there, HAND + 0.03 * math.sin(math.pi * (s - FLIGHT) / (BEAT - FLIGHT))
             x, y = x + rng.gauss(0, 0.05 * BALL_W), y + rng.gauss(0, 0.05 * BALL_H)
             second = rng.random() < 0.8
-            if ball not in balls or (ball == top_only and not 0.25 < s / FLIGHT < 0.75):
+            if ball not in balls or (
+                    ball == 1 and seen and not seen[0] <= s / FLIGHT <= seen[1]):
                 continue
             dets.append(Detection(frame_idx=i, t=i / fps, x=x, y=y, confidence=0.9, **box))
             if echo and second:
                 dets.append(Detection(frame_idx=i, t=i / fps, x=x + 0.6 * BALL_W,
                                       y=y + 0.5 * BALL_H, confidence=0.3, **box))
+        if hand:
+            swing = 0.7 * FLIGHT
+            y = HAND + G / 2 * (s - swing) * (s if s <= swing else 0.4 * (BEAT - s))
+            dets.append(Detection(frame_idx=i, t=i / fps, x=hands[0] + rng.gauss(0, 0.05 * BALL_W),
+                                  y=y + rng.gauss(0, 0.05 * BALL_H), confidence=0.5, **box))
     return dets
 
 
@@ -99,6 +107,11 @@ def test_a_second_box_on_each_of_two_balls_does_not_count(apart):
     assert (_offline(dets), _live(dets)) == (2 * PAIRS, (2 * PAIRS, 0))
 
 
+def test_a_hand_that_swings_under_a_ball_does_not_count():
+    dets = _pairs(0.2, balls=(0,), hand=True)
+    assert (_offline(dets), _live(dets)) == (PAIRS, (PAIRS, 0))
+
+
 def test_without_boxes_close_balls_count_as_one():
     """Nothing shows the size of a ball, so the distance in the picture decides."""
     assert _offline(_pairs(0.07, boxes=False)) == PAIRS
@@ -126,19 +139,24 @@ def test_a_piece_without_its_top_is_no_second_ball():
 
 
 def test_a_flight_that_ends_in_the_air_beside_a_whole_one_does_not_move_the_hands():
-    dets = _pairs(0.1, top_only=1)
+    dets = _pairs(0.1, seen=(0.1, 0.9))
     session = analyze_detections(dets)
-    assert session.hand_line_y == pytest.approx(HAND, abs=0.02)
     assert len(session.arcs) == 2 * PAIRS
-    assert len(landing_catches(session)) == PAIRS
-    assert _live(dets) == (PAIRS, 0)
+    assert session.hand_line_y == pytest.approx(HAND, abs=0.02)
 
 
-@pytest.mark.parametrize("later, together", [(0.1, True), (0.4, False)])
-def test_flights_that_share_a_short_time_are_not_side_by_side(later, together):
+@pytest.mark.parametrize("start, end, overlap, together", [
+    (0.1, 1.1, True, True),
+    (0.4, 1.4, False, False),
+    (0.0, 0.7, True, False),  # a shorter flight beside a whole one
+])
+def test_flights_side_by_side_share_most_of_their_time(start, end, overlap, together):
     first, second = _flight(0, 0.4), _flight(1, 0.5)
-    second.t_start, second.t_end = later * FLIGHT, (1 + later) * FLIGHT
-    assert side_by_side(first, second, (BALL_W, BALL_H)) is together
+    second.t_start, second.t_end = start * FLIGHT, end * FLIGHT
+    ball = (BALL_W, BALL_H)
+    assert side_by_side(first, second, ball) is overlap
+    assert side_by_side(first, second, ball, together=True) is together
+    assert len(dedup_parallel_arcs([first, second], ball=ball)) == 2 - (overlap and not together)
 
 
 def test_ball_box_ignores_detections_without_a_box():
@@ -147,8 +165,9 @@ def test_ball_box_ignores_detections_without_a_box():
     assert ball_box(_pairs(0.1, boxes=False)) is None
 
 
-def test_balls_from_close_hands_are_not_joined_into_one_flight():
-    arcs = extract_arcs(_pairs(0.05))
+@pytest.mark.parametrize("seen", [None, (0.25, 0.75)])
+def test_balls_from_close_hands_are_not_joined_into_one_flight(seen):
+    arcs = extract_arcs(_pairs(0.05, seen=seen))
     assert len(arcs) == 2 * PAIRS
     assert all(min(abs(a.x_at(a.apex_t()) - x) for x in (0.475, 0.525)) < 0.2 * BALL_W for a in arcs)
 

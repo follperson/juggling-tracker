@@ -356,7 +356,8 @@ def ball_box(dets: list[Detection]) -> tuple[float, float] | None:
     return float(w), float(h)
 
 
-def side_by_side(a: Arc, b: Arc, ball: tuple[float, float] | None, samples: int = 5) -> bool:
+def side_by_side(a: Arc, b: Arc, ball: tuple[float, float] | None, samples: int = 5, *,
+                 together: bool = False) -> bool:
     """Whether two flights at the same time are two balls, not one ball seen twice.
 
     A detector can put two boxes on one ball, and each box can get its own
@@ -365,10 +366,15 @@ def side_by_side(a: Arc, b: Arc, ball: tuple[float, float] | None, samples: int 
     the time that both are seen, in ball widths across and ball heights down.
 
     Both flights must show their top. A shorter piece can belong to any flight
-    near it. Without boxes (``ball`` is None) the answer is no.
+    near it. They must also share most of the shorter flight, or most of both
+    with ``together``. A hand that swings under a ball makes a flight of its
+    own, but a shorter one, while balls thrown together land together.
+
+    Without boxes (``ball`` is None) the answer is no.
     """
     lo, hi = max(a.t_start, b.t_start), min(a.t_end, b.t_end)
-    if ball is None or hi - lo <= ARC_DEDUP_OVERLAP_FRAC * min(a.duration(), b.duration()):
+    needed = (max if together else min)(a.duration(), b.duration())
+    if ball is None or hi - lo <= ARC_DEDUP_OVERLAP_FRAC * needed:
         return False
     if not all(f.ay > 0 and f.t_start < f.apex_t() < f.t_end for f in (a, b)):
         return False
@@ -1568,7 +1574,7 @@ def dedup_parallel_arcs(
             if dropped[j]:
                 continue
             if (_same_flight(a, arcs[j], overlap_frac, traj_tol, samples)
-                    and not side_by_side(a, arcs[j], ball, samples)):
+                    and not side_by_side(a, arcs[j], ball, samples, together=True)):
                 dropped[j] = True
     return [a for a, d in zip(arcs, dropped) if not d]
 
