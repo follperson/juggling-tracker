@@ -49,6 +49,24 @@ def source_recording_id(src: Path, *, manifest: dict | None = None) -> str:
     return _MESCHKE_RECORDING if known_pair else src.name
 
 
+def _origins(sources: list[Path], recording_of: dict[str, str]) -> dict[str, dict[str, str]]:
+    """What data/training_check.py reads: the recording and audited source of each picture.
+
+    A picture's file name starts with the name of its directory. A directory
+    whose manifest names no `training_source` stands for itself, which the
+    check refuses until someone audits it.
+    """
+    origins = {}
+    for src in sources:
+        path = src / "manifest.json"
+        manifest = json.loads(path.read_text()) if path.exists() else {}
+        origins[f"{src.name}_"] = {
+            "recording": recording_of[src.name],
+            "source": manifest.get("training_source", src.name),
+        }
+    return origins
+
+
 def _recordings_for(sources: list[Path], explicit: dict[str, str]) -> dict[str, str]:
     if any(not isinstance(r, str) or not r.strip() for r in explicit.values()):
         raise ValueError("recordings values must be nonempty strings")
@@ -257,6 +275,8 @@ def assemble_dataset(
             stats[f"n_{split}_images"] += 1
             stats[f"n_{split}_boxes"] += len(lines)
 
+    (out / "recordings.json").write_text(
+        json.dumps(_origins(sources, recording_of), indent=1) + "\n")
     (out / "data.yaml").write_text(yaml.safe_dump({
         "path": str(out.resolve()),
         "train": "images/train",

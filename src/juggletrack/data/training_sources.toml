@@ -1,0 +1,26 @@
+# Label audit of every source a detector was trained on. docs/training-data.md
+# explains the columns and how to audit a new source.
+#
+# audited    date of the last audit; without it the check refuses the source
+# pictures   how many pictures a reader compared with their boxes
+# missing    share of the balls without a box
+# wrong      share of the boxes with no ball in them
+# shifted    share of the boxes that sit beside their ball
+
+[meschke]
+title = "Stephen Meschke Juggling Data Set, one man, mostly on one sports court"
+labels = "hand marks of the ball centres, box size fitted for each recording"
+audited = 2026-12-24
+pictures = 90
+missing = 0.021
+wrong = 0.0
+shifted = 0.031
+
+[owner]
+title = "The maintainer's own phone and webcam recordings"
+labels = "model proposals, corrected by a reader"
+audited = 2026-12-24
+pictures = 100
+missing = 0.017
+wrong = 0.012
+shifted = 0.0
