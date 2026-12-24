@@ -8,7 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from juggletrack.analyze import analyze_detections
-from juggletrack.arcs.extract import ball_box, dedup_parallel_arcs, extract_arcs
+from juggletrack.arcs.extract import ball_box, dedup_parallel_arcs, extract_arcs, side_by_side
 from juggletrack.events.catches import landing_catches
 from juggletrack.events.runs import estimate_period
 from juggletrack.pipeline.offline import save_detections_jsonl
@@ -21,8 +21,11 @@ PAIRS, BEAT, FLIGHT, G, HAND = 12, 0.95, 0.65, 5.45, 0.78
 FRAME_RATES = [24.0, 30.0, 60.0]
 
 
-def _pairs(apart, *, cross=False, fps=30.0, echo=False, boxes=True, balls=(0, 1), until=99.0):
-    """Both hands throw every BEAT seconds and carry the balls in between."""
+def _pairs(apart, *, cross=False, fps=30.0, echo=False, boxes=True, balls=(0, 1), top_only=None):
+    """Both hands throw every BEAT seconds and carry the balls in between.
+
+    The ball ``top_only`` is seen only in the upper part of its flights.
+    """
     rng = random.Random(0)
     hands = (0.5 - apart / 2, 0.5 + apart / 2)
     box = dict(w=BALL_W, h=BALL_H) if boxes else {}
@@ -38,7 +41,7 @@ def _pairs(apart, *, cross=False, fps=30.0, echo=False, boxes=True, balls=(0, 1)
                 x, y = there, HAND + 0.03 * math.sin(math.pi * (s - FLIGHT) / (BEAT - FLIGHT))
             x, y = x + rng.gauss(0, 0.05 * BALL_W), y + rng.gauss(0, 0.05 * BALL_H)
             second = rng.random() < 0.8
-            if ball not in balls or i / fps > until:
+            if ball not in balls or (ball == top_only and not 0.25 < s / FLIGHT < 0.75):
                 continue
             dets.append(Detection(frame_idx=i, t=i / fps, x=x, y=y, confidence=0.9, **box))
             if echo and second:
@@ -120,6 +123,22 @@ def test_the_gap_between_two_balls_is_measured_in_ball_widths(widths, kept):
 def test_a_piece_without_its_top_is_no_second_ball():
     first, piece = _flight(0, 0.4), _flight(1, 0.5, t_end=0.4 * FLIGHT, n_points=8)
     assert [a.id for a in dedup_parallel_arcs([first, piece], ball=(BALL_W, BALL_H))] == [0]
+
+
+def test_a_flight_that_ends_in_the_air_beside_a_whole_one_does_not_move_the_hands():
+    dets = _pairs(0.1, top_only=1)
+    session = analyze_detections(dets)
+    assert session.hand_line_y == pytest.approx(HAND, abs=0.02)
+    assert len(session.arcs) == 2 * PAIRS
+    assert len(landing_catches(session)) == PAIRS
+    assert _live(dets) == (PAIRS, 0)
+
+
+@pytest.mark.parametrize("later, together", [(0.1, True), (0.4, False)])
+def test_flights_that_share_a_short_time_are_not_side_by_side(later, together):
+    first, second = _flight(0, 0.4), _flight(1, 0.5)
+    second.t_start, second.t_end = later * FLIGHT, (1 + later) * FLIGHT
+    assert side_by_side(first, second, (BALL_W, BALL_H)) is together
 
 
 def test_ball_box_ignores_detections_without_a_box():
