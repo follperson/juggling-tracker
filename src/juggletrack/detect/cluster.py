@@ -96,7 +96,7 @@ import math
 from collections import defaultdict
 from operator import attrgetter
 
-from juggletrack.arcs.fit import step_memory
+from juggletrack.step_memory import step_memory
 from juggletrack.types import Detection
 
 

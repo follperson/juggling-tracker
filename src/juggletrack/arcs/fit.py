@@ -1,61 +1,16 @@
 """Weighted least-squares parabola fitting for ballistic arcs."""
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable
 from contextvars import ContextVar
 from itertools import chain
 from operator import attrgetter
-from typing import TypeVar
 
 import numpy as np
 
+from juggletrack.step_memory import step_memory
 from juggletrack.types import Arc, Detection
 
 record_members = ContextVar("record_members", default=False)
-
-
-_Result = TypeVar("_Result")
-UNKNOWN = object()
-
-
-class StepMemory:
-    """Results of the steps that two overlapping windows have in common.
-
-    A live window repeats almost all of the one before it. A step may be
-    remembered if its result depends on nothing but its key, down to the last
-    bit. What neither this window nor the one before asked for is dropped, so
-    the memory does not grow with the length of a session. Results are shared:
-    copy one before you hand it to code that may change it or compare identity.
-    """
-
-    def __init__(self) -> None:
-        self._window: dict[Hashable, object] = {}
-        self._previous: dict[Hashable, object] = {}
-
-    def next_window(self) -> None:
-        self._previous, self._window = self._window, {}
-
-    def find(self, key: Hashable) -> object:
-        """The remembered result, or `UNKNOWN`."""
-        result = self._window.get(key, UNKNOWN)
-        if result is UNKNOWN:
-            result = self._previous.get(key, UNKNOWN)
-            if result is not UNKNOWN:
-                self._window[key] = result
-        return result
-
-    def keep(self, key: Hashable, result: object) -> None:
-        self._window[key] = result
-
-    def recall(self, key: Hashable, step: Callable[[], _Result]) -> _Result:
-        result = self.find(key)
-        if result is UNKNOWN:
-            result = step()
-            self.keep(key, result)
-        return result
-
-
-step_memory: ContextVar[StepMemory | None] = ContextVar("step_memory", default=None)
 
 
 class SupportedArc(Arc):

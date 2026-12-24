@@ -5,6 +5,8 @@ import numpy as np
 import pytest
 
 from juggletrack.analyze import analyze_detections
+from juggletrack.arcs.extract import extract_arcs
+from juggletrack.events import missed
 from juggletrack.events.catches import derive_events
 from juggletrack.events.missed import mark_missed_flights
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig
@@ -272,3 +274,98 @@ def test_a_missed_flight_survives_saving_on_any_clock():
     result = analyze_detections(early)
     assert len(result.drops) == 1
     assert SessionResult.model_validate_json(result.model_dump_json()) == result
+
+
+# Frozen copies of the search for a fall before it took all first boxes together.
+
+def _ref_path_from(boxes, first, gravity, tol):
+    dt = boxes[:, 0] - boxes[first, 0]
+    second = np.flatnonzero((dt > missed._SEED_SPAN_S[0]) & (dt <= missed._SEED_SPAN_S[1]))
+    vx = (boxes[second, 1] - boxes[first, 1]) / dt[second]
+    vy = (boxes[second, 2] - boxes[first, 2]) / dt[second] - gravity * dt[second]
+    descends = vy > -0.15
+    vx, vy = vx[descends, None], vy[descends, None]
+    near = ((dt >= 0) & (np.abs(boxes[first, 1] + vx * dt - boxes[:, 1]) < tol)
+            & (np.abs(boxes[first, 2] + vy * dt + gravity * dt**2 - boxes[:, 2]) < tol))
+    best, frames = np.empty(0, dtype=int), 0
+    for on_path in near[np.argsort(-near.sum(axis=1), kind="stable")]:
+        rows = np.flatnonzero(on_path)
+        if len(rows) <= frames:
+            break
+        times = np.unique(boxes[rows, 0])
+        dropouts = np.flatnonzero(np.diff(times) > missed._MAX_DROPOUT_S)
+        if len(dropouts):
+            times = times[:dropouts[0] + 1]
+            rows = rows[boxes[rows, 0] <= times[-1]]
+        if len(times) > frames:
+            best, frames = rows, len(times)
+    return best
+
+
+def _ref_fall_after(arc, arcs, boxes, gravity, tol):
+    x_end, y_end = arc.x_at(arc.t_end), arc.y_at(arc.t_end)
+    lo, hi = np.searchsorted(
+        boxes[:, 0], [arc.t_end + 1e-6, arc.t_end + missed._FOLLOW_WINDOW_S], side="right")
+    after = boxes[lo:hi]
+    free = after[:, 2] >= y_end - tol
+    for other in arcs:
+        # Boxes on a flight that was already under way show another ball.
+        if other.id != arc.id and other.t_start <= arc.t_end - 0.1 and other.t_end >= arc.t_end:
+            dt = after[:, 0] - other.t_start
+            y = other.ay * dt**2 + other.by * dt + other.cy
+            free &= ~((after[:, 0] <= other.t_end + 0.1)
+                      & (np.abs(other.bx * dt + other.cx - after[:, 1]) < 2 * tol)
+                      & (np.abs(y - after[:, 2]) < 2 * tol))
+    source = lo + np.flatnonzero(free)
+    after = after[free]
+    dt = after[:, 0] - arc.t_end
+    lead = after[:, 2] - y_end - arc.vy_at(arc.t_end) * dt - gravity * dt**2
+    offset = np.hypot(after[:, 1] - x_end, np.maximum(0.0, lead))
+
+    best, start, frames = np.empty(0, dtype=int), 0, missed._MIN_FRAMES - 1
+    for first in np.flatnonzero((dt <= missed._START_WINDOW_S) & (offset <= missed._START_REACH)):
+        rows = _ref_path_from(after, first, gravity, tol)
+        seen = len(np.unique(after[rows, 0]))
+        if seen > frames:
+            best, start, frames = rows, first, seen
+    if not len(best):
+        return None
+    t, x, y, confidence = after[best].T
+    dt = t - t[0]
+    weight = np.maximum(confidence, 0.05)
+    return missed._Fall(
+        rows=tuple(source[best].tolist()), times=tuple(np.unique(t).tolist()),
+        x=np.polyfit(dt, x, 1, w=weight), y=np.polyfit(dt, y, 2, w=weight),
+        start_vy=float(np.polyfit(dt, y - gravity * dt**2, 1, w=weight)[0]),
+        offset=float(offset[start]),
+    )
+
+
+def _bits(fall):
+    return fall and (fall.rows, fall.times, fall.x.tobytes(), fall.y.tobytes(), fall.start_vy, fall.offset)
+
+
+@pytest.mark.parametrize("block_cells", [missed._BLOCK_CELLS, 1])
+def test_the_search_for_a_fall_matches_the_reference(block_cells, monkeypatch):
+    monkeypatch.setattr(missed, "_BLOCK_CELLS", block_cells)
+    rng = np.random.default_rng(23)
+    found = 0
+    for seed in range(6):
+        clip = simulate_cascade(
+            n_throws=14, fps=30.0, params=PARAMS, drop_at_throw=THROW, seed=seed, noise=0.003,
+            dropout=0.1, false_positives_per_frame=1.0, continue_after_drop=True)
+        dets = clip.detections + [
+            d.model_copy(update={"x": d.x + 0.01, "confidence": 0.3})
+            for d in clip.detections if rng.random() < 0.3]
+        boxes = np.array(sorted((d.t, d.x, d.y, d.confidence) for d in dets))
+        arcs = extract_arcs(dets)
+        gravity = float(np.median([a.ay for a in arcs]))
+        for i, arc in enumerate(arcs):
+            # A flight cut short leaves the rest of its own path to be found.
+            short = arc.model_copy(update={"t_end": arc.t_end - 0.25})
+            for flight, tol in ((arc, 0.05), (short, 0.02), (short, 0.05)):
+                flights = arcs[:i] + [flight] + arcs[i + 1 :]
+                fall = missed._fall_after(flight, flights, boxes, gravity, tol)
+                assert _bits(fall) == _bits(_ref_fall_after(flight, flights, boxes, gravity, tol))
+                found += fall is not None
+    assert found > 50

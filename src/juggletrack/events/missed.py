@@ -18,9 +18,10 @@ from statistics import median
 
 import numpy as np
 
-from juggletrack.arcs.fit import parabola_and_line, step_memory, values_of
+from juggletrack.arcs.fit import parabola_and_line, values_of
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import hand_line_crossings
+from juggletrack.step_memory import step_memory
 from juggletrack.types import Arc, Detection
 
 # The flight must have ended at the hand: at most this long before the hand line. A

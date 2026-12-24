@@ -28,9 +28,10 @@ import numpy as np
 from pydantic import BaseModel, Field, model_validator
 
 from juggletrack.analyze import AnalyzeConfig, _events_from_arcs, analyze_detections
-from juggletrack.arcs.fit import StepMemory, SupportedArc, record_members, step_memory
+from juggletrack.arcs.fit import SupportedArc, record_members
 from juggletrack.events import EVENT_RULES, FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
+from juggletrack.step_memory import StepMemory, step_memory
 from juggletrack.types import Arc, CatchEvent, Detection, DropEvent, SessionResult, ThrowEvent
 
 # window_s, window_s - edge_pad, freeze_s and RUN_CLOSE_DEBOUNCE_S are whole

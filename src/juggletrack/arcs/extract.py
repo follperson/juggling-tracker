@@ -14,11 +14,12 @@ from typing import Literal, NamedTuple
 import numpy as np
 
 from juggletrack.arcs.fit import (
-    UNKNOWN, fit_arc, points_array, record_members, step_memory, values_of, x_residuals, y_residuals,
+    fit_arc, points_array, record_members, values_of, x_residuals, y_residuals,
 )
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.events.handline import estimate_hand_line
+from juggletrack.step_memory import UNKNOWN, step_memory
 from juggletrack.types import Arc, Detection
 
 MergeRecoveryMode = Literal["whole-recording", "streaming", "off"]
@@ -1247,8 +1248,10 @@ def _merge_preserves_arc(union: Arc, arc: Arc, resid_tol: float) -> bool:
     )
 
 
-def _ruled_out(arr: np.ndarray, arcs: list[Arc], pairs: list[tuple[int, int]], lo: np.ndarray, hi: np.ndarray,
-               resid_tol: float, margin: float) -> np.ndarray:
+def _ruled_out(
+    arr: np.ndarray, arcs: list[Arc], pairs: list[tuple[int, int]],
+    lo: np.ndarray, hi: np.ndarray, resid_tol: float, margin: float,
+) -> np.ndarray:
     """Which ``pairs`` of arcs cannot be one flight: their union has fewer than
     three points, or its closed-form fit misses an acceptance bound of
     `_fit_union` by more than ``margin``. Arc k spans the rows ``lo[k]:hi[k]``."""
@@ -1265,7 +1268,8 @@ def _ruled_out(arr: np.ndarray, arcs: list[Arc], pairs: list[tuple[int, int]], l
     members = []
     for i, j in pairs:
         start, end = first[i], max(last[i], last[j])
-        keep = near[i][start - reach[i][0] : end - reach[i][0]] | near[j][start - reach[j][0] : end - reach[j][0]]
+        near_i, near_j = (near[k][start - reach[k][0] : end - reach[k][0]] for k in (i, j))
+        keep = near_i | near_j
         if last[i] < first[j]:
             keep[last[i] - start : first[j] - start] = False  # between the two spans
         members.append(np.flatnonzero(keep) + start)
@@ -1353,7 +1357,8 @@ def _merge_pass(
     Requires ``arr`` sorted by t (extract_arcs sorts it), so a union's rows
     come from two index ranges. A union whose closed-form fit misses either
     acceptance bound by more than ``margin`` (`_exact_margin` of ``arr``) is
-    rejected without fit_arc; every other union takes fit_arc's acceptance test unchanged.
+    rejected without fit_arc; every other union takes fit_arc's acceptance test
+    unchanged.
     """
     arcs = sorted(arcs, key=lambda a: a.t_start)
     margin = _exact_margin(arr) if margin is None else margin
@@ -1389,8 +1394,9 @@ def _merge_pass(
             candidates[i].append(j)
     for block in range(0, len(new), _BLOCK):
         some = new[block : block + _BLOCK]
-        for (i, j), ruled_out in zip(some, _ruled_out(arr, arcs, some, lo, hi, resid_tol, margin).tolist()):
-            if not ruled_out:
+        ruled_out = _ruled_out(arr, arcs, some, lo, hi, resid_tol, margin)
+        for (i, j), impossible in zip(some, ruled_out.tolist()):
+            if not impossible:
                 candidates[i].append(j)
             elif memory is not None:
                 memory.keep((settings, names[i], names[j]), None)
