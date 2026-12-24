@@ -11,7 +11,7 @@ from typing import Literal, NamedTuple
 
 import numpy as np
 
-from juggletrack.arcs.fit import fit_arc, points_array, x_residuals, y_residuals
+from juggletrack.arcs.fit import fit_arc, points_array, record_members, step_memory, x_residuals, y_residuals
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.events.handline import estimate_hand_line
@@ -193,7 +193,7 @@ def extract_arcs(
     arr = arr[order]
 
     fragments = _link_fragments(arr, link_max_dt, link_max_dist, smooth_velocity=smooth_velocity)
-    cuts = [_seed_pieces(arr, frag, resid_tol) for frag in fragments]
+    cuts = [_cut_fragment(arr, frag, resid_tol) for frag in fragments]
     # One fragment's flights are too few and too noisy to say what gravity
     # is, so the fall test reads the median over every grown flight.
     gravities = [g for cut in cuts for g in cut.gravities]
@@ -201,7 +201,7 @@ def extract_arcs(
     g_range = fit_gravity_range(g_range, gravities, [s for cut in cuts for s in cut.seconds])
     if len(gravities) >= 4:  # the quorum `_gravity_prune` needs for its median
         cuts = [
-            _seed_pieces(arr, frag, resid_tol, gravity)
+            _cut_fragment(arr, frag, resid_tol, gravity)
             if any(abs(g - gravity) > _GRAVITY_BAND * gravity for g in cut.gravities) else cut
             for frag, cut in zip(fragments, cuts)
         ]
@@ -360,41 +360,37 @@ def _link_fragments(
     arr: np.ndarray, max_dt: float, max_dist: float, *, smooth_velocity: bool = False,
 ) -> list[list[int]]:
     """Greedy constant-velocity linker: detection cloud -> candidate fragments."""
-    open_frags: list[dict] = []
+    rows = arr[:, :3].tolist()
+    # (indices, t, x, y, vx, vy) of each fragment that may still grow
+    open_frags: list[tuple[list[int], float, float, float, float, float]] = []
     done: list[list[int]] = []
-    for i in range(len(arr)):
-        t, x, y = arr[i, 0], arr[i, 1], arr[i, 2]
-        still = []
-        for fr in open_frags:
-            if t - fr["t"] > max_dt:
-                done.append(fr["idxs"])
-            else:
-                still.append(fr)
-        open_frags = still
+    now = -math.inf
+    for i, (t, x, y) in enumerate(rows):
+        if t != now:
+            now = t
+            done.extend(fr[0] for fr in open_frags if t - fr[1] > max_dt)
+            open_frags = [fr for fr in open_frags if not t - fr[1] > max_dt]
         best, best_d = None, max_dist
-        for fr in open_frags:
-            dt = t - fr["t"]
+        for k, (_, last_t, last_x, last_y, vx, vy) in enumerate(open_frags):
+            dt = t - last_t
             if dt <= 0:
                 continue
-            d = math.hypot(x - (fr["x"] + fr["vx"] * dt), y - (fr["y"] + fr["vy"] * dt))
+            d = math.hypot(x - (last_x + vx * dt), y - (last_y + vy * dt))
             if d < best_d:
-                best, best_d = fr, d
+                best, best_d = k, d
         if best is None:
-            open_frags.append({"idxs": [i], "t": t, "x": x, "y": y, "vx": 0.0, "vy": 0.0})
+            open_frags.append(([i], t, x, y, 0.0, 0.0))
         else:
             # A jittery last step can swap balls at a crossing. The optional
             # second pass estimates velocity over up to four sample intervals.
             # Predict from the latest center and fit the original points.
-            t0, x0, y0 = best["t"], best["x"], best["y"]
+            indices, t0, x0, y0, _, _ = open_frags[best]
             if smooth_velocity:
-                indices = best["idxs"]
-                start = indices[max(0, len(indices) - 4)]
-                t0, x0, y0 = arr[start, :3]
+                t0, x0, y0 = rows[indices[max(0, len(indices) - 4)]]
             dt = t - t0
-            best["vx"], best["vy"] = (x - x0) / dt, (y - y0) / dt
-            best["t"], best["x"], best["y"] = t, x, y
-            best["idxs"].append(i)
-    done.extend(fr["idxs"] for fr in open_frags)
+            indices.append(i)
+            open_frags[best] = indices, t, x, y, (x - x0) / dt, (y - y0) / dt
+    done.extend(fr[0] for fr in open_frags)
     return [f for f in done if len(f) >= 4]
 
 
@@ -519,6 +515,34 @@ class _Cut(NamedTuple):
     gravities: list[float]  # ay of every flight grown here, seeds or not
     seconds: list[float]  # how long each of those flights lasts
     enclosed: tuple[_EnclosedFlight, ...] = ()
+
+    def at(self, idxs: list[int]) -> _Cut:
+        """This cut of a fragment's own rows, with every position replaced by the
+        point it stands for in ``idxs``."""
+        def points(lists: list[list[int]]) -> list[list[int]]:
+            return [[idxs[i] for i in positions] for positions in lists]
+
+        return self._replace(
+            flights=points(self.flights), pieces=points(self.pieces),
+            in_hand=points(self.in_hand), after=[idxs[i] for i in self.after],
+            enclosed=tuple(_EnclosedFlight(*points([e.piece, e.flight]), e.ay)
+                           for e in self.enclosed),
+        )
+
+
+def _cut_fragment(
+    arr: np.ndarray, idxs: list[int], resid_tol: float, gravity: float | None = None,
+) -> _Cut:
+    """`_seed_pieces`, remembered between live windows. A fragment keeps its rows
+    from one window to the next, but not their positions in ``arr``."""
+    memory = step_memory.get()
+    if memory is None:
+        return _seed_pieces(arr, idxs, resid_tol, gravity)
+    rows = arr[idxs]
+    return memory.recall(
+        ("cut", resid_tol, gravity, rows.tobytes()),
+        lambda: _seed_pieces(rows, list(range(len(idxs))), resid_tol, gravity),
+    ).at(idxs)
 
 
 def _seed_pieces(
@@ -1142,6 +1166,46 @@ def _merge_preserves_arc(union: Arc, arc: Arc, resid_tol: float) -> bool:
     )
 
 
+def _union_fit(a: Arc, b: Arc, pts: np.ndarray, resid_tol: float, margin: float) -> Arc | None:
+    """The one flight that ``a`` and ``b`` are pieces of, or None. ``pts`` are the
+    points of both spans, and ``margin`` is `_exact_margin` for them."""
+    memory = step_memory.get()
+    if memory is None:
+        return _fit_union(a, b, pts, resid_tol, margin)
+    key = ("union", a.t_start, a.ay, a.by, a.cy, b.t_start, b.ay, b.by, b.cy,
+           resid_tol, margin, record_members.get(), pts.tobytes())
+    union = memory.recall(key, lambda: _fit_union(a, b, pts, resid_tol, margin))
+    return None if union is None else union.model_copy()
+
+
+def _fit_union(a: Arc, b: Arc, pts: np.ndarray, resid_tol: float, margin: float) -> Arc | None:
+    keep_a = y_residuals(a, pts) < 2 * resid_tol
+    keep_b = y_residuals(b, pts) < 2 * resid_tol
+    pts = pts[keep_a | keep_b]
+    if len(pts) < 3:
+        return None
+    fast = _Moments.of(pts).fit_residuals(pts)
+    if fast is not None:
+        y_rmse, x_res = fast
+        if (y_rmse > resid_tol + margin
+                or math.sqrt(float(np.mean(x_res**2))) > 2 * resid_tol + margin):
+            return None
+    try:
+        union = fit_arc(pts)
+    except ValueError:
+        return None  # degenerate union (e.g. all-same-timestamp cluster)
+    if union.rmse > resid_tol:
+        return None
+    # x-gate: even when the union's y-fit looks fine, a fused pair of
+    # crossing balls will not lie on one consistent x(t) line. Reject
+    # unions whose x-residuals against their own linear x-fit are too
+    # large to be one ball.
+    dt = pts[:, 0] - union.t_start
+    x_pred = union.bx * dt + union.cx
+    x_rmse = float(np.sqrt(np.mean((x_pred - pts[:, 1]) ** 2)))
+    return None if x_rmse > 2 * resid_tol else union
+
+
 def _merge_pass(
     arr: np.ndarray, arcs: list[Arc], resid_tol: float, *,
     merged_flights: list[tuple[Arc, Arc]] | None = None,
@@ -1212,33 +1276,8 @@ def _merge_pass(
                 pts = arr[lo[i] : max(hi[i], hi[j])]
             else:
                 pts = np.concatenate((arr[lo[i] : hi[i]], arr[lo[j] : hi[j]]))
-            keep_a = y_residuals(a, pts) < 2 * resid_tol
-            keep_b = y_residuals(b, pts) < 2 * resid_tol
-            pts = pts[keep_a | keep_b]
-            if len(pts) < 3:
-                continue
-            fast = _Moments.of(pts).fit_residuals(pts)
-            if fast is not None:
-                y_rmse, x_res = fast
-                if (y_rmse > resid_tol + margin
-                        or math.sqrt(float(np.mean(x_res**2))) > 2 * resid_tol + margin):
-                    continue
-            try:
-                union = fit_arc(pts)
-            except ValueError:
-                continue  # degenerate union (e.g. all-same-timestamp cluster)
-            if union.rmse > resid_tol:
-                continue
-            # x-gate: even when the union's y-fit looks fine, a fused pair of
-            # crossing balls will not lie on one consistent x(t) line. Reject
-            # unions whose x-residuals against their own linear x-fit are too
-            # large to be one ball.
-            dt = pts[:, 0] - union.t_start
-            x_pred = union.bx * dt + union.cx
-            x_rmse = float(np.sqrt(np.mean((x_pred - pts[:, 1]) ** 2)))
-            if x_rmse > 2 * resid_tol:
-                continue
-            if best_union is None or union.rmse < best_union.rmse:
+            union = _union_fit(a, b, pts, resid_tol, margin)
+            if union is not None and (best_union is None or union.rmse < best_union.rmse):
                 best_j, best_union = j, union
         if best_j is not None:
             used[i] = used[best_j] = True

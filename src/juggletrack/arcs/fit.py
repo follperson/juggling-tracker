@@ -1,13 +1,44 @@
 """Weighted least-squares parabola fitting for ballistic arcs."""
 from __future__ import annotations
 
+from collections.abc import Callable, Hashable
 from contextvars import ContextVar
+from typing import TypeVar
 
 import numpy as np
 
 from juggletrack.types import Arc, Detection
 
 record_members = ContextVar("record_members", default=False)
+
+
+_Result = TypeVar("_Result")
+
+
+class StepMemory:
+    """Results of the steps that two overlapping windows have in common.
+
+    A live window repeats almost all of the one before it. A step may be
+    remembered if its result depends on nothing but its key, down to the last
+    bit. What neither this window nor the one before asked for is dropped, so
+    the memory does not grow with the length of a session. Results are shared:
+    copy one before you hand it to code that may change it or compare identity.
+    """
+
+    def __init__(self) -> None:
+        self._window: dict[Hashable, object] = {}
+        self._previous: dict[Hashable, object] = {}
+
+    def next_window(self) -> None:
+        self._previous, self._window = self._window, {}
+
+    def recall(self, key: Hashable, step: Callable[[], _Result]) -> _Result:
+        if key not in self._window:
+            self._window[key] = self._previous[key] if key in self._previous else step()
+        return self._window[key]
+
+
+step_memory: ContextVar[StepMemory | None] = ContextVar("step_memory", default=None)
 
 
 class SupportedArc(Arc):
@@ -27,6 +58,14 @@ def points_array(dets: list[Detection]) -> np.ndarray:
 def fit_arc(arr: np.ndarray, arc_id: int = -1) -> Arc:
     if len(arr) < 3:
         raise ValueError(f"fit_arc needs >= 3 points, got {len(arr)}")
+    memory = step_memory.get()
+    if memory is None:
+        return _fit(arr, arc_id)
+    arc = memory.recall(("fit", record_members.get(), arr.tobytes()), lambda: _fit(arr, -1))
+    return arc.model_copy(update=None if arc_id == -1 else {"id": arc_id})
+
+
+def _fit(arr: np.ndarray, arc_id: int) -> Arc:
     arr = arr[np.argsort(arr[:, 0])]
     t0 = arr[0, 0]
     dt = arr[:, 0] - t0

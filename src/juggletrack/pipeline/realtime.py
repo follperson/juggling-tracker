@@ -28,7 +28,7 @@ import numpy as np
 from pydantic import BaseModel, Field, model_validator
 
 from juggletrack.analyze import AnalyzeConfig, _events_from_arcs, analyze_detections
-from juggletrack.arcs.fit import SupportedArc, record_members
+from juggletrack.arcs.fit import StepMemory, SupportedArc, record_members, step_memory
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.types import Arc, CatchEvent, Detection, DropEvent, SessionResult, ThrowEvent
@@ -253,6 +253,7 @@ class RealtimeAnalyzer:
         self.on_catch_confirmed: Callable[[CatchEvent, Arc, float], None] | None = None
         self.drop_candidate_snapshot: dict | None = None
         self._analysis_sequence = 0
+        self._memory = StepMemory()
 
     @property
     def confirmed_drop_times(self) -> tuple[float, ...]:
@@ -373,6 +374,8 @@ class RealtimeAnalyzer:
         t0 = time.perf_counter()
         use_members = self.cfg.catch_matching in ("shared", "carry", "paired")
         token = record_members.set(use_members)
+        self._memory.next_window()
+        remembered = step_memory.set(self._memory)
         try:
             rejected: list[Arc] = []
             options = {"rejected_parallel": rejected} if self.check_parallel else {}
@@ -380,6 +383,7 @@ class RealtimeAnalyzer:
                 list(self._buffer), self.cfg.analyze, whole_recording=False, **options,
             )
         finally:
+            step_memory.reset(remembered)
             record_members.reset(token)
 
         # Left-edge guard: any arc whose t_start is within edge_pad of the

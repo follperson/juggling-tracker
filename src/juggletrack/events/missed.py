@@ -80,29 +80,42 @@ class _Fall:
         )
 
 
-def _path_from(boxes: np.ndarray, first: int, gravity: float, tol: float) -> np.ndarray:
-    """Rows on the best supported descending path of known gravity from ``first``."""
-    dt = boxes[:, 0] - boxes[first, 0]
+def _path_from(boxes: np.ndarray, frame_starts: np.ndarray, first: int, gravity: float,
+               tol: float, frames: int) -> tuple[np.ndarray, int] | None:
+    """The best supported descending path of known gravity from ``first``: its
+    rows, and the number of frames that show it. None unless that is more than
+    ``frames``. Each frame's rows begin at one of ``frame_starts``."""
+    starts = frame_starts[np.searchsorted(frame_starts, first, side="right") - 1:]
+    if len(starts) <= frames:
+        return None
+    begin = starts[0]
+    starts = starts - begin
+    t, x, y = boxes[begin:, 0], boxes[begin:, 1], boxes[begin:, 2]
+    dt = t - boxes[first, 0]
     second = np.flatnonzero((dt > _SEED_SPAN_S[0]) & (dt <= _SEED_SPAN_S[1]))
-    vx = (boxes[second, 1] - boxes[first, 1]) / dt[second]
-    vy = (boxes[second, 2] - boxes[first, 2]) / dt[second] - gravity * dt[second]
+    vx = (x[second] - boxes[first, 1]) / dt[second]
+    vy = (y[second] - boxes[first, 2]) / dt[second] - gravity * dt[second]
     descends = vy > -0.15
     vx, vy = vx[descends, None], vy[descends, None]
-    near = ((dt >= 0) & (np.abs(boxes[first, 1] + vx * dt - boxes[:, 1]) < tol)
-            & (np.abs(boxes[first, 2] + vy * dt + gravity * dt**2 - boxes[:, 2]) < tol))
-    best, frames = np.empty(0, dtype=int), 0
-    for on_path in near[np.argsort(-near.sum(axis=1), kind="stable")]:
-        rows = np.flatnonzero(on_path)
-        if len(rows) <= frames:
-            break
-        times = np.unique(boxes[rows, 0])
-        dropouts = np.flatnonzero(np.diff(times) > _MAX_DROPOUT_S)
+    near = ((np.abs(boxes[first, 1] + vx * dt - x) < tol)
+            & (np.abs(boxes[first, 2] + vy * dt + gravity * dt**2 - y) < tol))
+    seen = np.logical_or.reduceat(near, starts, axis=1)
+    support = seen.sum(axis=1)
+    if not (support > frames).any():
+        return None
+    best = None
+    for path in np.argsort(-near.sum(axis=1), kind="stable"):
+        if support[path] <= frames:
+            continue
+        shown = np.flatnonzero(seen[path])
+        dropouts = np.flatnonzero(np.diff(t[starts[shown]]) > _MAX_DROPOUT_S)
         if len(dropouts):
-            times = times[:dropouts[0] + 1]
-            rows = rows[boxes[rows, 0] <= times[-1]]
-        if len(times) > frames:
-            best, frames = rows, len(times)
-    return best
+            shown = shown[:dropouts[0] + 1]
+        if len(shown) > frames:
+            frames = len(shown)
+            end = np.searchsorted(t, t[starts[shown[-1]]], side="right")
+            best = begin + np.flatnonzero(near[path, :end])
+    return None if best is None else (best, frames)
 
 
 def _fall_after(arc: Arc, arcs: list[Arc], boxes: np.ndarray, gravity: float,
@@ -127,13 +140,13 @@ def _fall_after(arc: Arc, arcs: list[Arc], boxes: np.ndarray, gravity: float,
     lead = after[:, 2] - y_end - arc.vy_at(arc.t_end) * dt - gravity * dt**2
     offset = np.hypot(after[:, 1] - x_end, np.maximum(0.0, lead))
 
-    best, start, frames = np.empty(0, dtype=int), 0, _MIN_FRAMES - 1
+    best, start, frames = None, 0, _MIN_FRAMES - 1
+    frame_starts = np.flatnonzero(np.diff(after[:, 0], prepend=-np.inf))
     for first in np.flatnonzero((dt <= _START_WINDOW_S) & (offset <= _START_REACH)):
-        rows = _path_from(after, first, gravity, tol)
-        seen = len(np.unique(after[rows, 0]))
-        if seen > frames:
-            best, start, frames = rows, first, seen
-    if not len(best):
+        path = _path_from(after, frame_starts, first, gravity, tol, frames)
+        if path is not None:
+            (best, frames), start = path, first
+    if best is None:
         return None
     t, x, y, confidence = after[best].T
     dt = t - t[0]
