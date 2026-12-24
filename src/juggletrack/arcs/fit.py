@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable
 from contextvars import ContextVar
+from itertools import chain
 from operator import attrgetter
 from typing import TypeVar
 
@@ -63,11 +64,15 @@ class SupportedArc(Arc):
     _members: frozenset[tuple[float, float, float]] = frozenset()
 
 
+def values_of(dets: list[Detection], *names: str) -> np.ndarray:
+    """One row a detection, one column a name (two or more)."""
+    values = chain.from_iterable(map(attrgetter(*names), dets))
+    return np.fromiter(values, float, len(dets) * len(names)).reshape(-1, len(names))
+
+
 def points_array(dets: list[Detection]) -> np.ndarray:
     """(N, 4) array of [t, x, y, confidence], sorted by t."""
-    arr = np.array(list(map(attrgetter("t", "x", "y", "confidence"), dets)), dtype=float)
-    if arr.size == 0:
-        return arr.reshape(0, 4)
+    arr = values_of(dets, "t", "x", "y", "confidence")
     return arr[np.argsort(arr[:, 0])]
 
 

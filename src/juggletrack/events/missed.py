@@ -18,7 +18,7 @@ from statistics import median
 
 import numpy as np
 
-from juggletrack.arcs.fit import step_memory
+from juggletrack.arcs.fit import step_memory, values_of
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import hand_line_crossings
 from juggletrack.types import Arc, Detection
@@ -233,7 +233,8 @@ def mark_missed_flights(dets: list[Detection], arcs: list[Arc], hand: float,
         return arcs
     gravity = median(a.ay for a in whole)
     stop_window = _STOP_WINDOW_S * max(1.0, median(a.t_end - a.t_start for a in whole))
-    boxes = np.array(sorted((d.t, d.x, d.y, d.confidence) for d in dets))
+    boxes = values_of(dets, "t", "x", "y", "confidence")
+    boxes = boxes[np.lexsort(boxes.T[::-1])]
     found = []
     for arc in arcs:
         if _ends_at_hand(arc, hand):

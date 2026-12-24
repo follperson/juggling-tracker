@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterator
-from operator import attrgetter
+from itertools import compress
 from typing import Literal, NamedTuple
 
 import numpy as np
 
 from juggletrack.arcs.fit import (
-    UNKNOWN, fit_arc, points_array, record_members, step_memory, x_residuals, y_residuals,
+    UNKNOWN, fit_arc, points_array, record_members, step_memory, values_of, x_residuals, y_residuals,
 )
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
@@ -106,29 +106,29 @@ def filter_static_detections(
     timing pattern within one split bin could let a few of its points slip
     through. Not handled here.
     """
-    bins: dict[tuple[int, int], list[float]] = {}
-    keys: list[tuple[int, int]] = []
-    for d in dets:
-        k = (math.floor(d.x / cell), math.floor(d.y / cell))
-        keys.append(k)
-        bins.setdefault(k, []).append(d.t)
+    static = _is_static(values_of(dets, "t", "x", "y"), cell, max_span_s)
+    return list(compress(dets, (~static).tolist()))
 
-    static_bin: dict[tuple[int, int], bool] = {}
-    for k, ts in bins.items():
-        ts = sorted(ts)
-        run_start = ts[0]
-        prev = ts[0]
-        is_static = False
-        for t in ts[1:]:
-            if t - prev > _STATIC_RUN_GAP_S:
-                run_start = t  # gap breaks the run: start a fresh one
-            elif t - run_start > max_span_s:
-                is_static = True
-                break
-            prev = t
-        static_bin[k] = is_static
 
-    return [d for d, k in zip(dets, keys) if not static_bin[k]]
+def _is_static(txy: np.ndarray, cell: float, max_span_s: float) -> np.ndarray:
+    """Which rows `filter_static_detections` drops."""
+    if not len(txy):
+        return np.zeros(0, dtype=bool)
+    col, row = np.floor(txy[:, 1:] / cell).T
+    if not (np.isfinite(col).all() and np.isfinite(row).all()):
+        raise ValueError("a detection's position is not finite")
+    order = np.lexsort((txy[:, 0], row, col))
+    t, col, row = txy[order, 0], col[order], row[order]
+    # Each cell's rows are now one stretch, and each occupancy run in it another.
+    new_cell = np.append(True, (np.diff(col) != 0) | (np.diff(row) != 0))
+    new_run = new_cell | np.append(False, np.diff(t) > _STATIC_RUN_GAP_S)
+    run_start = t[new_run][np.cumsum(new_run) - 1]
+    cell_of = np.cumsum(new_cell) - 1
+    parked = np.zeros(cell_of[-1] + 1, dtype=bool)
+    parked[cell_of[t - run_start > max_span_s]] = True
+    static = np.empty(len(txy), dtype=bool)
+    static[order] = parked[cell_of]
+    return static
 
 
 def extract_arcs(
@@ -182,12 +182,14 @@ def extract_arcs(
         raise ValueError(f"unknown fragment recovery mode: {recovery_mode}")
     # Fits weight points by confidence, and a fit with no weight has no solution.
     dets = [d for d in dets if d.confidence > 0]
-    dets = filter_static_detections(dets, cell=static_cell, max_span_s=static_max_span_s)
-    arr = points_array(dets)
-    if len(arr) < min_points:
+    values = values_of(dets, "t", "x", "y", "confidence", "w", "h")
+    moving = ~_is_static(values[:, :3], static_cell, static_max_span_s)
+    dets, values = list(compress(dets, moving.tolist())), values[moving]
+    if len(dets) < min_points:
         return []
-    shape = picture_shape(dets)
-    # points_array only sorts by t; break ties deterministically on content
+    shape = _shape_of(values[:, 4:])
+    arr = values[:, :4].copy()
+    # Sort by t; break ties deterministically on content
     # (x, y, confidence) so results never depend on input ordering/identity.
     # This only guarantees order-independence for rows that differ in
     # (x, y, confidence); fully-identical rows are interchangeable anyway,
@@ -343,7 +345,11 @@ def picture_shape(dets: list[Detection]) -> float:
     shape in picture widths and heights. Every caller has the boxes, and a saved
     detection file does not say what the picture measured.
     """
-    w, h = np.array(list(map(attrgetter("w", "h"), dets)), dtype=float).reshape(-1, 2).T
+    return _shape_of(values_of(dets, "w", "h"))
+
+
+def _shape_of(boxes: np.ndarray) -> float:
+    w, h = boxes.T
     boxed = (w > 0) & (h > 0)
     return float(np.median(h[boxed] / w[boxed])) if boxed.any() else _USUAL_SHAPE
 
