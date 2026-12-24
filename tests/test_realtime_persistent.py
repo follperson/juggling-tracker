@@ -232,3 +232,48 @@ def test_truncated_refit_is_not_new_negative_evidence():
     assert not rt._retained_flight_contradicted(
         retained, [continued], [DropEvent(t=7., x=.3, arc_id=1, signals=['floor_descent'])],
     )
+
+
+def mark_slip(rt, arc, now):
+    from juggletrack.types import DropEvent
+
+    rt._now = now
+    rt._source_frame += 1
+    lost = arc.model_copy(update=dict(id=42, missed_fall_t=arc.t_end+.3,
+                                     missed_fall_x=arc.cx, missed_fall_y=.94))
+    drop = DropEvent(t=arc.t_end, x=arc.cx, arc_id=lost.id,
+                     signals=["tracked_descent", "free_fall"])
+    return rt._confirm_persistent_catches([], [lost], .7, now-rt.cfg.freeze_s, drops=[drop])
+
+
+def test_free_fall_survives_a_window_that_loses_the_tail_but_not_the_fit():
+    rt = established()
+    e, a = observation(7., .3)
+    assert mark_slip(rt, a, 8.6) == []
+    rt.preview_catches = True
+    assert cycle(rt, 8.7, [(e, a)], horizon=6.9) == []
+    assert cycle(rt, 8.8, [(e, a)], horizon=6.9) == []
+    assert rt.pending_catch_times == ()
+    assert cycle(rt, 8.9, [(e, a)]) == []
+    neighbor = observation(7., .7, arc_id=42)
+    issued = cycle(rt, 9., [(e, a), neighbor])
+    assert [o.arc for o in issued] == [neighbor[1]]
+    cycle(rt, 16.)
+    assert not rt._slipped_fits
+
+
+def test_early_descent_cannot_override_a_later_catch():
+    rt = established()
+    e, a = observation(7., .3)
+    assert mark_slip(rt, a, 7.9) == []
+    assert [o.arc for o in cycle(rt, 8.7, [(e, a)])] == [a]
+
+
+def test_verified_low_save_overrides_a_slip_under_video_rules(monkeypatch):
+    # Live uses rule 2. A return is authoritative only under video rules.
+    monkeypatch.setattr("juggletrack.pipeline.realtime.EVENT_RULES", 3)
+    rt = established()
+    e, a = observation(7., .3)
+    assert mark_slip(rt, a, 8.6) == []
+    saved = a.model_copy(update=dict(returned_to_hand_t=7.5))
+    assert [o.arc for o in cycle(rt, 8.7, [(e, saved)])] == [saved]

@@ -338,7 +338,7 @@ def _recover_restarts(
 
 def analyze_detections(
     dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True,
-    recover_merged_flights: bool = True,
+    recover_merged_flights: bool = True, rejected_parallel: list[Arc] | None = None,
 ) -> SessionResult:
     """Count a recording, or analyze a rolling window with causal fragment recovery."""
     cfg = config or AnalyzeConfig()
@@ -368,6 +368,9 @@ def analyze_detections(
     dedup = partial(dedup_parallel_arcs, overlap_frac=cfg.arc_dedup_overlap_frac,
                     traj_tol=cfg.arc_dedup_traj_tol)
     arcs = dedup(initial, ball=ball_box(dets))
+    if rejected_parallel is not None and len(arcs) < len(initial):
+        kept_ids = {a.id for a in arcs}
+        rejected_parallel.extend(a for a in initial if a.id not in kept_ids)
     t_last = max(d.t for d in dets)
     # One flight of two that are close together shows the hands. The second can be
     # cut in the air by the edge of a live window, and its end would move the line.
