@@ -36,9 +36,9 @@ _TOPS_ABOVE_EYE_LEVEL = 1.4
 _TOPS_BELOW_EYE_LEVEL = 0.7
 # Neighboring throws to opposite sides that a side difference needs.
 _MIN_PAIRS = 10
-# Share of the neighboring throws with clear sides that must go to opposite sides.
-# In 423 it is half, because the 2 is held and leaves no flight. In filmed cascades
-# it was 0.84 or more.
+# Share of the neighboring throws with clear sides that must go to opposite sides,
+# and of the throws two beats apart that must go to one side. Filmed cascades had at
+# least 0.84 and 0.82. In 423 they are 0.5 and 0: the 2 is held and leaves no flight.
 _MIN_TURNS = 0.7
 # Two detectors on the same stretch of juggling disagree by up to 6 cm.
 _MIN_MARGIN_CM = 8.0
@@ -105,9 +105,12 @@ def _measure(run: Run, arcs: dict[int, Arc], pattern: RunPattern) -> StreakStats
     turns = side[1:] * side[:-1]
     opposite = one & (turns < 0)
     clear = one & (turns != 0)
-    take_turns = opposite.sum() >= max(_MIN_PAIRS, _MIN_TURNS * clear.sum())
+    two_beats = one[1:] & one[:-1]
+    returns = (side[2:] * side[:-2])[two_beats]
+    take_turns = (opposite.sum() >= max(_MIN_PAIRS, _MIN_TURNS * clear.sum())
+                  and np.sum(returns > 0) >= _MIN_TURNS * np.sum(returns != 0))
     # When the sides take turns, throws two beats apart go to the same side.
-    change = float(np.median(np.abs(y[2:] - y[:-2])[one[1:] & one[:-1]]))
+    change = float(np.median(np.abs(y[2:] - y[:-2])[two_beats]))
     if not take_turns:
         # Those throws can be alike while each side gets high and low ones in turn.
         change = max(change, float(np.median(np.abs(np.diff(y))[one])))

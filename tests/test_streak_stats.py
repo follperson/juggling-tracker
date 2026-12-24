@@ -61,9 +61,10 @@ def test_side_difference_survives_a_climb(left, right, word):
     assert f" cm higher to the {word} of the picture" in describe(stats)
 
 
-def test_side_difference_is_not_a_climb():
-    # Each third holds an odd number of throws, so one side has the majority in it.
-    stats = measure([flight(i, 75 if i % 2 else 60) for i in range(32)])
+@pytest.mark.parametrize("count", [29, 32])
+def test_side_difference_is_not_a_climb(count):
+    # One side has the majority of the throws in a third.
+    stats = measure([flight(i, 75 if i % 2 else 60) for i in range(count)])
     assert stats.climb_cm == pytest.approx(0, abs=1e-6)
     assert describe(stats).startswith("15 cm higher to the left of the picture, ")
 
@@ -103,6 +104,23 @@ def test_high_and_low_throws_in_turn_to_each_side_are_not_a_side_difference(coun
     assert stats.left_minus_right_cm is None
     assert stats.climb_cm == pytest.approx(0, abs=1e-6)
     assert describe(stats).startswith("heights vary by about 55 cm, ")
+
+
+def test_cascade_that_turns_into_423_does_not_look_even():
+    arcs = [flight(i, 60) for i in range(18)] + [flight(i, 45 if i % 2 else 100) for i in range(18, 36)]
+    for i, arc in enumerate(arcs[18:]):
+        arc.bx = abs(arc.bx) * (1, -1, -1, 1)[i % 4]
+    stats = measure(arcs)
+    assert stats.left_minus_right_cm is None
+    assert stats.height_change_cm > 25
+
+
+def test_side_difference_needs_ten_neighboring_throws_to_opposite_sides():
+    # Ten clear landings in a row give nine pairs. The other clear ones are three beats apart.
+    clear, missed = {*range(10), 14, 17, 22, 25}, {15, 16, 23, 24}
+    arcs = [flight(i, 75 if i % 2 else 60, sideways=0.3 if i in clear else 0)
+            for i in range(32) if i not in missed]
+    assert measure(arcs).left_minus_right_cm is None
 
 
 def test_a_few_throws_to_the_wrong_side_keep_the_side_difference():
@@ -205,8 +223,13 @@ def test_slow_motion_reports_nothing(picture_m, measured):
 
 
 @pytest.mark.parametrize("gone", [{42, 45, 48, 51, 54, 57}, {2, 5, 8, 11, 14, 17}])
-def test_no_climb_when_the_last_or_the_first_third_misses_throws(gone):
-    stats = measure([flight(i, 60) for i in range(60) if i not in gone])
+@pytest.mark.parametrize("false_flights", [0, 2])
+def test_no_climb_when_the_last_or_the_first_third_misses_throws(gone, false_flights):
+    arcs = [flight(i, 60) for i in range(60) if i not in gone]
+    # A false flight beside a throw does not replace a missed one.
+    arcs += [flight(100 + i, 60, t=1 + (i + 1.1) * BEAT) for i in sorted(gone)[:false_flights]]
+    stats = measure(arcs)
+    assert stats.throws_expected == 60
     assert stats.climb_cm is stats.climb_margin_cm is None
     assert stats.left_minus_right_cm is not None
 
