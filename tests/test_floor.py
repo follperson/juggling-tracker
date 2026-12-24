@@ -15,9 +15,10 @@ from juggletrack.types import Detection, SessionResult
 FLOOR_Y = 0.94
 
 
-def _finish(video, ending, fps=30):
+def _finish(video, ending, fps=30, *, peer_hand_y=None):
     """Toss 12 is detected through hand height; the ending is visible only on video."""
     p = CascadeParams(g=2.2, floor_y=FLOOR_Y)
+    peers = p if peer_hand_y is None else p.model_copy(update={"hand_y": peer_hand_y})
     flights = [scheduled_flight(p, i, 0.5 + i * p.period_s, caught=True) for i in range(14)]
     target = flights[11]
     contact = target.t0 + target.dur
@@ -64,10 +65,25 @@ def _finish(video, ending, fps=30):
                 if t < flight.t0 or (flight is not target and t > flight.t0 + flight.dur):
                     continue
                 past_hand = flight is target and t > contact + 1e-9
-                x, y = after_hand(t) if past_hand else flight.pos(t, p)
+                params = p if flight is target else peers
+                x, y = after_hand(t) if past_hand else flight.pos(t, params)
                 color = (37, 154, 243) if flight is target else (223, 136, 46)
                 if not (past_hand and ending == "obscured"):
                     cv2.circle(frame, (round(x * width), round(y * height)), radius, color, -1)
+                if flight is target and ending in {"held-exchange", "low-exchange"}:
+                    # A matching prop waits beside the receiving hand.
+                    # The marked ball stays there as the other one falls.
+                    swap = contact + (0.10 if ending == "low-exchange" else 0)
+                    hx, hy = target.pos(swap, p)
+                    held = (round(hx * width) + 2 * radius, round(hy * height))
+                    cv2.circle(frame, held, radius, color, -1)
+                    mark = held if t > swap else (round(x * width), round(y * height))
+                    cv2.circle(frame, mark, 2, (250, 250, 250), -1)
+                if ending == "late-low-exchange" and past_hand and t - contact >= 0.43:
+                    # The original ball reappears below the higher hand crop
+                    # only after the other ball has reached the floor.
+                    hx, hy = target.pos(contact + 0.10, p)
+                    cv2.circle(frame, (round(hx * width), round(hy * height)), radius, color, -1)
                 if ending == "substitution" and past_hand and t - contact >= 0.43:
                     # A second ball fell along the same projected path.
                     # The original is visible again in the receiving hand.
@@ -178,6 +194,40 @@ def test_check_floor_removes_one_catch_and_round_trips(tmp_path):
     assert detect_drops(saved.arcs, saved.runs, saved.hand_line_y) == (saved.drops, saved.runs)
 
 
+@pytest.mark.parametrize("fps", [24, 30, 60])
+def test_floor_check_watches_a_toss_above_the_other_hands(tmp_path, fps):
+    video = tmp_path / "high.mp4"
+    dets, contact = _finish(video, "soft-drop", fps, peer_hand_y=0.78)
+    baseline = run_offline(video, dets, recover_color_runs=False).session
+    target = min(reported_catches(baseline), key=lambda c: abs(c.crossing_t - contact))
+    assert target.crossing_t > contact
+    assert not baseline.drops
+
+    checked = run_offline(video, dets, check_floor_y=FLOOR_Y, recover_color_runs=False).session
+    drop, = checked.drops
+    assert drop.arc_id == target.arc_id
+    assert drop.t == pytest.approx(target.crossing_t)
+    arc = next(a for a in checked.arcs if a.id == target.arc_id)
+    assert arc.floor_rest_t > drop.t
+    assert reported_catches(checked) == [c for c in reported_catches(baseline) if c != target]
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "near-floor-save", "rethrow", "quick-exchange", "held-exchange",
+        "low-exchange", "late-low-exchange", "blue-rethrow",
+    ],
+)
+def test_high_toss_requires_an_uninterrupted_descent(tmp_path, ending):
+    video = tmp_path / "high.mp4"
+    dets, _ = _finish(video, ending, peer_hand_y=0.78)
+    baseline = run_offline(video, dets, recover_color_runs=False).session
+    assert run_offline(
+        video, dets, check_floor_y=FLOOR_Y, recover_color_runs=False,
+    ).session == baseline
+
+
 @pytest.mark.parametrize(
     "ending", ["near-floor-save", "rethrow", "obscured", "substitution", "quick-exchange"]
 )
@@ -286,6 +336,100 @@ def test_one_ground_contact_cannot_resolve_two_fits(tmp_path):
         }
     )
     assert check_floor(video, dets, ambiguous, FLOOR_Y, AnalyzeConfig()) == ambiguous
+
+
+def _with_a_counted_miss(
+    session, arc, contact, *, earlier=0.0, beside=0.0, fall_beside=0.0, landing=None, ahead=0
+):
+    """Add a flight beside ``arc`` whose ball the boxes have already shown falling past the hand.
+
+    That ball can fall ``ahead`` frames before the ball of ``arc``.
+    """
+    k = int(contact * 30) + 5
+    y = arc.y_at(k / 30)
+    if landing:
+        # The last box comes as the ball reaches this floor, and reads a little high.
+        k = next(k for k in range(k, k + 30) if arc.y_at(k / 30) >= landing - 16 / 480)
+        y = landing - 18 / 480
+    t = k / 30
+    earlier += ahead / 30
+    other = arc.model_copy(
+        update={
+            "id": max(a.id for a in session.arcs) + 1,
+            "t_start": arc.t_start - earlier,
+            "t_end": arc.t_end - earlier,
+            "cx": arc.cx + beside,
+            "missed_fall_t": (k - ahead) / 30,
+            "missed_fall_x": arc.x_at(t) + fall_beside,
+            "missed_fall_y": y,
+        }
+    )
+    (run,) = session.runs
+    run = run.model_copy(update={"arc_ids": [*run.arc_ids, other.id], "throws": run.throws + 1})
+    arcs = [*session.arcs, other]
+    drops, runs = detect_drops(arcs, [run], session.hand_line_y)
+    assert [d.arc_id for d in drops] == [other.id]
+    return session.model_copy(update={"arcs": arcs, "runs": runs, "drops": drops, "catches": None})
+
+
+@pytest.mark.parametrize(
+    "neighbor",
+    [
+        pytest.param({}, id="second fit of the ball"),
+        pytest.param({"earlier": 0.04, "beside": 0.05}, id="ball caught just before"),
+        # A slightly higher level, so that no frame falls on the edge of the floor zone.
+        pytest.param({"landing": FLOOR_Y - 3 / 480}, id="last seen on landing"),
+    ],
+)
+def test_a_fall_that_already_counts_is_not_a_second_drop(tmp_path, neighbor):
+    from juggletrack.analyze import AnalyzeConfig
+    from juggletrack.pipeline.floor import check_floor
+
+    video = tmp_path / "counted.mp4"
+    dets, contact = _finish(video, "soft-drop")
+    original = run_offline(video, dets, recover_color_runs=False).session
+    target = _target_catch(original, contact)
+    arc = next(a for a in original.arcs if a.id == target.arc_id)
+    counted = _with_a_counted_miss(original, arc, contact, **neighbor)
+    floor = neighbor.get("landing", FLOOR_Y)
+    assert check_floor(video, dets, counted, floor, AnalyzeConfig()) == counted
+
+
+@pytest.mark.parametrize(
+    "neighbor",
+    [
+        # The balls fall 26 pixels apart. Their radius is 8 pixels.
+        pytest.param({"beside": 0.05, "fall_beside": 0.04}, id="at the same moment"),
+        pytest.param({"ahead": 2}, id="one behind the other"),
+    ],
+)
+def test_two_balls_that_are_both_lost_are_two_drops(tmp_path, neighbor):
+    from juggletrack.analyze import AnalyzeConfig
+    from juggletrack.pipeline.floor import check_floor
+
+    video = tmp_path / "both.mp4"
+    dets, contact = _finish(video, "soft-drop")
+    original = run_offline(video, dets, recover_color_runs=False).session
+    target = _target_catch(original, contact)
+    arc = next(a for a in original.arcs if a.id == target.arc_id)
+    counted = _with_a_counted_miss(original, arc, contact, **neighbor)
+    checked = check_floor(video, dets, counted, FLOOR_Y, AnalyzeConfig())
+    assert {d.arc_id for d in checked.drops} == {arc.id, counted.drops[0].arc_id}
+
+
+def test_a_marked_flight_outside_every_run_hides_no_loss(tmp_path):
+    from juggletrack.analyze import AnalyzeConfig
+    from juggletrack.pipeline.floor import check_floor
+
+    video = tmp_path / "outside.mp4"
+    dets, contact = _finish(video, "soft-drop")
+    original = run_offline(video, dets, recover_color_runs=False).session
+    target = _target_catch(original, contact)
+    arc = next(a for a in original.arcs if a.id == target.arc_id)
+    arcs = _with_a_counted_miss(original, arc, contact).arcs
+    uncounted = original.model_copy(update={"arcs": arcs})
+    checked = check_floor(video, dets, uncounted, FLOOR_Y, AnalyzeConfig())
+    assert [d.arc_id for d in checked.drops] == [arc.id]
 
 
 def test_manual_end_before_floor_rest_cannot_reclassify_the_landing(tmp_path):

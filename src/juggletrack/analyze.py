@@ -20,6 +20,7 @@ from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.events.carry import trim_hand_carry
 from juggletrack.events.drops import detect_drops
 from juggletrack.events.handline import estimate_hand_line
+from juggletrack.events.missed import mark_missed_flights
 from juggletrack.events.runs import segment_runs
 from juggletrack.events.validate import is_drift_cohort
 from juggletrack.types import Arc, Detection, Run, SessionResult
@@ -414,6 +415,12 @@ def analyze_detections(
             if witnessed_cascade(result, candidate, dets, cfg):
                 result = candidate
                 result.meta["crossing_flights_recovered"] = 1
+    # Last, on the final flights. The passes above skip a recording that has a drop.
+    marked = mark_missed_flights(dets, result.arcs, result.hand_line_y, cfg.resid_tol)
+    if any(a.missed_fall_t is not None for a in marked):
+        meta = result.meta
+        result = _events_from_arcs(marked, t_last, cfg, hand_line_override=result.hand_line_y)
+        result.meta.update(meta)
     if whole_recording and cfg.estimate_contact_times and result.runs and result.catches is None:
         from juggletrack.events.contact_motion import timed_catches
 

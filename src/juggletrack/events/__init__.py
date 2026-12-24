@@ -7,7 +7,8 @@ other (catch: ``<= hand_line + FLOOR_MARGIN``; drop candidacy: ``>
 hand_line + FLOOR_MARGIN``) so that every arc falls into exactly one
 bucket and no arc lands in a dead band that yields neither a catch nor a
 drop candidate. Opt-in video evidence of a low save (rule 3) or a fall to
-rest on the floor (rule 4) supersedes the depth gate in both places.
+rest on the floor (rule 4) supersedes the depth gate in both places. So do
+boxes that show the ball falling freely past the hand (``events/missed.py``).
 """
 from __future__ import annotations
 
