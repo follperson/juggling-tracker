@@ -228,11 +228,11 @@ def test_pale_ball_of_the_enrolled_hue_is_not_proposed():
 
 @pytest.mark.parametrize('hue', [0., 3.7, 90., 178.6])
 def test_color_table_accepts_the_same_pixels_as_the_profile(hue):
-    profile = BallProfile(hue=hue, hue_halfwidth=7.3, saturation_min=99.5, value_min=80.,
+    profile = BallProfile(hue=hue, hue_halfwidth=7.3, saturation_min=100., value_min=80.,
                           radius_fraction=.1)
     level = np.arange(256)
     accepted = _color_table(profile)[0] == 255
     assert np.array_equal(accepted[:180, 0], [
         min(abs(h - hue), 180 - abs(h - hue)) <= 7.3 for h in range(180)])
-    assert np.array_equal(accepted[:, 1], level >= 99.5)
+    assert np.array_equal(accepted[:, 1], level >= 100)
     assert np.array_equal(accepted[:, 2], level >= 80)

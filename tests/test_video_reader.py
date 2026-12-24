@@ -82,8 +82,10 @@ def test_frame_timestamps_prefer_decode_pts_over_container_fps(
 
     with VideoReader(video_path) as reader:
         monkeypatch.setattr(reader, "_cap", _DriftingPtsCap(reader._cap))
-        frames = list(reader.frames())
+        asked = []
+        frames = list(reader.frames(wanted=lambda idx, t: asked.append((idx, t)) is None))
 
+    assert asked == [f[:2] for f in frames]
     for idx, t, _ in frames:
         assert t == pytest.approx(idx / 24.0, abs=1e-9)
         assert t != pytest.approx(idx / 30.0, abs=1e-9) or idx == 0

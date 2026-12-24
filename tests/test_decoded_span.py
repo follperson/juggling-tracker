@@ -260,8 +260,8 @@ def test_colors_are_learned_only_from_practice_frames_with_a_detection(tmp_path,
     video = tmp_path / 'late.mp4'
     write_test_video(video, n_frames=150, fps=30.)
     base = add_color_runs(SessionResult(), flights(), [(0., 3.)], AnalyzeConfig())
-    base = base.model_copy(update={'meta': {'analysis_from_s': .5, 'analysis_to_s': 4.}})
     boxes = [d for d in flights() if d.frame_idx % 3]
+    boxes += [boxes[0].model_copy(update={'frame_idx': i, 't': i/30}) for i in (119, 120, 121)]
     seen = []
 
     def enrollment(frames, *args, **kwargs):
@@ -272,11 +272,30 @@ def test_colors_are_learned_only_from_practice_frames_with_a_detection(tmp_path,
     with VideoReader(video) as reader:
         times = {i: t for i, t, _ in reader.frames()}
         info, span = reader.info, reader.decoded_span
+    indices = sorted({d.frame_idx for d in boxes})
+    base = base.model_copy(update={
+        'meta': {'analysis_from_s': times[indices[5]], 'analysis_to_s': times[120]}})
     result = supplement_color_runs(video, info, boxes, base, AnalyzeConfig())
-    indices = {d.frame_idx for d in boxes}
-    assert seen == [(i, t) for i, t in times.items() if i in indices and .5 <= t < 4.]
-    assert 0 < len(seen) < len(indices)
+    assert seen == [(i, times[i]) for i in indices[5:-2]]
     assert result.meta['decoded_end_exclusive_t'] == span.end_exclusive_t
+
+
+def test_first_search_that_finds_no_gap_left_ends_recovery_without_error(tmp_path, monkeypatch):
+    from juggletrack.detect.registered import BallProfile
+    from juggletrack.pipeline import color_recovery
+
+    video = tmp_path / 'short.mp4'
+    write_test_video(video, n_frames=75, fps=30.)
+    base = add_color_runs(SessionResult(), flights(), [(0., 3.)], AnalyzeConfig())
+    # The recorded end leaves room for a run after the last frame, which the first search corrects.
+    base = base.model_copy(update={'meta': {**base.meta, 'decoded_end_exclusive_t': 6.}})
+    monkeypatch.setattr(color_recovery, 'discover_profiles', lambda *args, **kwargs: [
+        BallProfile(hue=h, saturation_min=100., value_min=100., radius_fraction=.02)
+        for h in (0., 60.)])
+    with VideoReader(video) as reader:
+        result = supplement_color_runs(video, reader.info, flights(), base, AnalyzeConfig())
+    assert result.runs == base.runs
+    assert result.meta['frames_decoded'] == 75
 
 
 def test_partial_enrollment_finishes_same_pass_and_skips_absent_tail(tmp_path, monkeypatch):

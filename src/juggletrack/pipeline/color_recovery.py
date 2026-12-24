@@ -69,7 +69,7 @@ def _record_span(base: SessionResult, reader: VideoReader) -> SessionResult:
 
 def _gap_frames(reader: VideoReader, gaps: list[tuple[float, float]]):
     """Frames inside the gaps, stopping the pass at the first one after the last gap."""
-    end = max(hi for _, hi in gaps)
+    end = max((hi for _, hi in gaps), default=-inf)
 
     def in_gap_or_after(index: int, t: float) -> bool:
         return t >= end or any(lo <= t < hi for lo, hi in gaps)
