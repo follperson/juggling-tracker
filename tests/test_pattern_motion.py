@@ -1,5 +1,7 @@
 """Opposing motion in a replay can support a description without another catch."""
 
+from math import ceil, floor
+
 import pytest
 from typer.testing import CliRunner
 
@@ -13,11 +15,11 @@ from juggletrack.types import Detection
 from tests.helpers import write_test_video
 
 
-def sequence(*, mirror=False, returns=range(9), missing_center=False, fast=False):
-    """30 Hz with a short low return after each high throw."""
+def sequence(*, mirror=False, returns=range(9), missing_center=False, fast=False, fps=30, lead=14):
+    """Sample a throw schedule given in 30 Hz ticks at the requested camera rate."""
     points = []
     for i in range(9):
-        start = 14 + (18 if fast else 19) * i
+        start = lead + (18 if fast else 19) * i
         high_frames, dwell, low_frames = (29, 6, 13)
         if fast:
             high_frames, dwell, low_frames = [(29, 5, 13), (30, 6, 14), (28, 7, 12)][i % 3]
@@ -25,13 +27,13 @@ def sequence(*, mirror=False, returns=range(9), missing_center=False, fast=False
         for high, first, duration in [(True, start, high_frames), (False, low_start, low_frames)]:
             if not high and i not in returns:
                 continue
-            for k in range(duration + 1):
+            for frame in range(ceil(first * fps / 30), floor((first + duration) * fps / 30) + 1):
+                k = frame * 30 / fps - first
                 if not high and missing_center and k == 6:
                     continue
-                frame = first + k
                 x = 0.32 + 0.36 * k / duration
                 y = 0.69 - 1.35 * (k / 30) * ((duration - k) / 30)
-                points.append(Detection(frame_idx=frame, t=frame / 30, y=y,
+                points.append(Detection(frame_idx=frame, t=frame / fps, y=y,
                                         x=x if high != mirror else 1 - x, w=0.018, h=0.025))
     return sorted(points, key=lambda p: p.t)
 
@@ -55,6 +57,35 @@ def test_fast_returns_keep_one_highlight_across_the_ascent_cutoff(mirror):
     cue, = cues(sequence(mirror=mirror, fast=True))[1]
     assert cue.high_right is not mirror
     assert (cue.start_t, cue.end_t) == pytest.approx((57 / 30, 165 / 30))
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+def test_low_return_passes_directly_under_falling_ball_at_24_fps(mirror):
+    points = sequence(fast=True, mirror=mirror, fps=24, lead=13.5)
+    # At frame 57 the two centers differ by only .016 in x, but .146
+    # in y. One frame later they flank the return as it enters the middle.
+    cue, = cues(points)[1]
+    assert cue.high_right is not mirror
+    assert (cue.start_t, cue.end_t) == (45 / 24, 132 / 24)
+
+
+@pytest.mark.parametrize("frame", [57, 58])
+def test_underpass_needs_the_falling_ball_on_approach_and_entry(frame):
+    points = sequence(fast=True, fps=24, lead=13.5)
+    points = [p for p in points if not (p.frame_idx == frame and p.x > .59)]
+    cue, = cues(points)[1]
+    assert (cue.start_t, cue.end_t) == (74 / 24, 132 / 24)
+
+
+def test_flat_transfer_below_falling_ball_does_not_extend_the_highlight():
+    points = sequence(fast=True, fps=24, lead=13.5, returns=[0, *range(2, 9)])
+    # Replace the second low toss with the same horizontal motion at
+    # constant height. It passes below the descending ball at frame 57.
+    for frame in range(54, 66):
+        x = .68 - .36 * (frame - 54) * 30 / (24 * 14)
+        points.append(Detection(frame_idx=frame, t=frame / 24, x=x, y=.67))
+    cue, = cues(sorted(points, key=lambda p: p.t))[1]
+    assert (cue.start_t, cue.end_t) == (74 / 24, 132 / 24)
 
 
 @pytest.mark.parametrize("offset", [0, 1])

@@ -1,4 +1,4 @@
-# Practice counter results through December 23, 2026
+# Practice counter results through December 24, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -694,10 +694,20 @@ from 7.53 to 11.13 seconds. It began 1.43 seconds after the switch, down
 from 2.63. Two other switches still took 1.47 seconds. No highlight crossed
 a pickup or appeared during an isolated correction or idle hand motion.
 
-The starting frame still matters. In 50 additional versions of that same
-fast switch, varying the frame rate, sampling offset and direction, the
-highlight stayed continuous in 26 cases, up from zero. The other 24 still
-had gaps. These times describe where to seek in a finished replay. They
+The camera can catch the low ball directly below the falling ball as it
+approaches the middle. Requiring space between them horizontally broke
+the highlight even when both were clearly visible. At 24 fps in one
+simulation, using the vertical separation joined two short highlights
+into one from 1.88 to 5.50 seconds. Hiding the falling ball at that
+crossing kept the first highlight from starting until 3.08 seconds.
+
+Across 50 versions of the same fast switch with different frame rates,
+offsets and directions, the number with a single highlight rose from 26 to
+38. Requiring that highlight to last at least three seconds gave 22 before
+and 38 after. Across 40 further versions, 20 met the three-second mark
+before and 34 after. The intervals stayed the same on 160 simulated
+hand transfers. A carry can still show the same directions as a toss.
+These results describe a finished replay of scripted movement. They
 do not measure live latency or accuracy on new jugglers.
 
 ## Keeping edge marks visible after zooming
