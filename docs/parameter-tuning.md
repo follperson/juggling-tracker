@@ -510,11 +510,13 @@ values mark 10 misses and no other flight.
 | End of the flight before the hand line (s) | 0.25 | 0.15, 0.2, 0.3, 1.0 | 9, 10, 10, 10 | 0, 0, 0, 1 |
 | Start of the fall after the flight (s) | 0.18 | 0.1, 0.3 | 9, 10 | 0 |
 | Distance of the fall from the flight | 0.12 | 0.08, 0.2 | 10, 10 | 0 |
-| Progress that shows a held ball, below | 0.6 | no check, 0.4, 0.8 | 10, 10, 9 | 4, 0, 0 |
+| Progress that shows a held ball, below | 0.6 | no check, 0.4, 0.8 | 11, 10, 9 | 3, 0, 0 |
 | Wait for a held ball (s) | 0.14 | 0.07, 0.2 | 10, 9 | 0 |
 
 The limit on the speed after the touch comes from the live recording above, which these offline runs do
-not show. Four frames would mark one more miss, but three already mark two other flights.
+not show. Four frames would mark one more miss, but three already mark two other flights. Without the
+check for a held ball, one more miss is marked, and three catches are marked with it. In that miss the
+ball falls through a robot's hand and lies on a wire for 0.7 s before it falls on.
 
 What it does not decide:
 
