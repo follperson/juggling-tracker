@@ -375,32 +375,37 @@ def _link_fragments(
     # (indices, t, x, y, vx, vy) of each fragment that may still grow
     open_frags: list[tuple[list[int], float, float, float, float, float]] = []
     done: list[list[int]] = []
+    # (position in open_frags, x, y) of each at the time of the current frame,
+    # but for those that already have a point in it
+    ahead: list[tuple[int, float, float]] = []
     now = -math.inf
     for i, (t, x, y) in enumerate(rows):
         if t != now:
             now = t
             done.extend(fr[0] for fr in open_frags if t - fr[1] > max_dt)
             open_frags = [fr for fr in open_frags if not t - fr[1] > max_dt]
+            ahead = [(k, last_x + vx * (t - last_t), last_y + vy * (t - last_t))
+                     for k, (_, last_t, last_x, last_y, vx, vy) in enumerate(open_frags)]
         best, best_d = None, max_dist
-        for k, (_, last_t, last_x, last_y, vx, vy) in enumerate(open_frags):
-            dt = t - last_t
-            if dt <= 0:
-                continue
-            d = math.hypot(x - (last_x + vx * dt), y - (last_y + vy * dt))
-            if d < best_d:
-                best, best_d = k, d
+        for candidate in ahead:
+            dx = x - candidate[1]
+            if -best_d <= dx <= best_d:
+                d = math.hypot(dx, y - candidate[2])
+                if d < best_d:
+                    best, best_d = candidate, d
         if best is None:
             open_frags.append(([i], t, x, y, 0.0, 0.0))
         else:
             # A jittery last step can swap balls at a crossing. The optional
             # second pass estimates velocity over up to four sample intervals.
             # Predict from the latest center and fit the original points.
-            indices, t0, x0, y0, _, _ = open_frags[best]
+            ahead.remove(best)
+            indices, t0, x0, y0, _, _ = open_frags[best[0]]
             if smooth_velocity:
                 t0, x0, y0 = rows[indices[max(0, len(indices) - 4)]]
             dt = t - t0
             indices.append(i)
-            open_frags[best] = indices, t, x, y, (x - x0) / dt, (y - y0) / dt
+            open_frags[best[0]] = indices, t, x, y, (x - x0) / dt, (y - y0) / dt
     done.extend(fr[0] for fr in open_frags)
     return [f for f in done if len(f) >= 4]
 
@@ -1241,32 +1246,35 @@ def _merge_preserves_arc(union: Arc, arc: Arc, resid_tol: float) -> bool:
     )
 
 
-def _ruled_out(arr: np.ndarray, arcs: list[Arc], pairs: np.ndarray, lo: np.ndarray, hi: np.ndarray,
+def _ruled_out(arr: np.ndarray, arcs: list[Arc], pairs: list[tuple[int, int]], lo: np.ndarray, hi: np.ndarray,
                resid_tol: float, margin: float) -> np.ndarray:
     """Which ``pairs`` of arcs cannot be one flight: their union has fewer than
     three points, or its closed-form fit misses an acceptance bound of
     `_fit_union` by more than ``margin``. Arc k spans the rows ``lo[k]:hi[k]``."""
-    a, b = pairs.T
-    # a's rows, then those of b's that a does not span
-    first = np.column_stack((lo[a], np.maximum(lo[b], hi[a]))).ravel()
-    stop = np.column_stack((hi[a], np.maximum(hi[a], hi[b]))).ravel()
-    span, rows = _ranges(first, stop)
-    pair = span // 2
-    t, y = arr[rows, 0], arr[rows, 2]
-    fits = np.array([(arc.t_start, arc.ay, arc.by, arc.cy) for arc in arcs]).T
-
-    def near(side: np.ndarray) -> np.ndarray:
-        t_start, ay, by, cy = fits[:, side]
-        dt = t - t_start[pair]
-        return np.abs(ay[pair] * dt * dt + by[pair] * dt + cy[pair] - y) < 2 * resid_tol
-
-    keep = near(a) | near(b)
-    count = np.bincount(pair[keep], minlength=len(pairs))
+    first, last = lo.tolist(), hi.tolist()
+    # The rows that the pairs of each arc span, and which of them lie near its parabola.
+    reach: dict[int, tuple[int, int]] = {}
+    for i, j in pairs:
+        end = max(last[i], last[j])
+        for k in (i, j):
+            start, stop = reach.get(k, (first[i], end))
+            reach[k] = min(start, first[i]), max(stop, end)
+    near = {k: y_residuals(arcs[k], arr[start:stop]) < 2 * resid_tol
+            for k, (start, stop) in reach.items()}
+    members = []
+    for i, j in pairs:
+        start, end = first[i], max(last[i], last[j])
+        keep = near[i][start - reach[i][0] : end - reach[i][0]] | near[j][start - reach[j][0] : end - reach[j][0]]
+        if last[i] < first[j]:
+            keep[last[i] - start : first[j] - start] = False  # between the two spans
+        members.append(np.flatnonzero(keep) + start)
+    count = np.array([len(rows) for rows in members])
     ruled_out = count < 3
-    keep &= ~ruled_out[pair]
-    pair, rows, count = pair[keep], rows[keep], count[~ruled_out]
+    if ruled_out.all():
+        return ruled_out
+    t, x, y, w = arr[np.concatenate([rows for rows in members if len(rows) >= 3])].T
+    count = count[~ruled_out]
     starts = np.cumsum(count) - count
-    t, x, y, w = arr[rows].T
 
     def total(values: np.ndarray) -> np.ndarray:
         return np.add.reduceat(values, starts)
@@ -1380,7 +1388,7 @@ def _merge_pass(
             candidates[i].append(j)
     for block in range(0, len(new), _BLOCK):
         some = new[block : block + _BLOCK]
-        for (i, j), ruled_out in zip(some, _ruled_out(arr, arcs, np.array(some), lo, hi, resid_tol, margin).tolist()):
+        for (i, j), ruled_out in zip(some, _ruled_out(arr, arcs, some, lo, hi, resid_tol, margin).tolist()):
             if not ruled_out:
                 candidates[i].append(j)
             elif memory is not None:
