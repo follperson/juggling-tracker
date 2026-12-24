@@ -1026,8 +1026,8 @@ def _split_ballistic(arr: np.ndarray, idxs: list[int], resid_tol: float) -> list
     check gates on the MAX x-residual (stricter), while `_merge_pass` gates on
     x-RMSE (looser) — deliberate, because rmse dilutes the tail-point signal.
 
-    Most steps skip fit_arc: running moments give the piece's least-squares
-    fit in closed form, and that fit may decide "keep extending" when both
+    Most steps skip fit_arc: running sums give the least-squares fit of every
+    prefix in closed form, and that fit may decide "keep extending" when both
     statistics clear their thresholds by ``_exact_margin``. Every other step,
     including every split, runs fit_arc as before, so the pieces are exactly
     those of a fit_arc call per step. An imperfect solve can only overstate
