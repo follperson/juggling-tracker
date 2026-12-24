@@ -79,6 +79,11 @@ def _finish(video, ending, fps=30, *, peer_hand_y=None):
                     cv2.circle(frame, held, radius, color, -1)
                     mark = held if t > swap else (round(x * width), round(y * height))
                     cv2.circle(frame, mark, 2, (250, 250, 250), -1)
+                if ending == "late-low-exchange" and past_hand and t - contact >= 0.43:
+                    # The original ball reappears below the higher hand crop
+                    # only after the other ball has reached the floor.
+                    hx, hy = target.pos(contact + 0.10, p)
+                    cv2.circle(frame, (round(hx * width), round(hy * height)), radius, color, -1)
                 if ending == "substitution" and past_hand and t - contact >= 0.43:
                     # A second ball fell along the same projected path.
                     # The original is visible again in the receiving hand.
@@ -209,7 +214,10 @@ def test_floor_check_watches_a_toss_above_the_other_hands(tmp_path, fps):
 
 @pytest.mark.parametrize(
     "ending",
-    ["near-floor-save", "rethrow", "quick-exchange", "held-exchange", "low-exchange", "blue-rethrow"],
+    [
+        "near-floor-save", "rethrow", "quick-exchange", "held-exchange",
+        "low-exchange", "late-low-exchange", "blue-rethrow",
+    ],
 )
 def test_high_toss_requires_an_uninterrupted_descent(tmp_path, ending):
     video = tmp_path / "high.mp4"

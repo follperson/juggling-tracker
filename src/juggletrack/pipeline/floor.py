@@ -101,7 +101,9 @@ class _ProjectedLanding:
         # A second prop can already be waiting in the reference image.
         # Subtracting the background here would hide an exchange.
         mask = (_distance(frame[self.region], color) < _CORE_COLOR_ERROR).astype(np.uint8)
-        depth = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
+        # The crop edge alone must not turn a sliver of clothing into
+        # a full core. Count only the visible support inside the region.
+        depth = cv2.distanceTransform(np.pad(mask, 1), cv2.DIST_L2, 5)[1:-1, 1:-1]
         y, x = np.nonzero(depth >= radius * 0.6)
         dx = x + self.region[1].start - pos[0]
         dy = y + self.region[0].start - pos[1]
@@ -309,22 +311,24 @@ class _Descent:
             if match is None or match.center is None:
                 return False
         pos, depth = match.center, match.depth
+        if self.t < self.crossing:
+            # The detector may cover only the center of a dark or blurred prop.
+            self.radius = max(self.radius, round(depth))
+        # A caught ball can reappear at either height while the other
+        # one settles. Keep checking until the last frame of confirmation.
+        if self.projected_landing is not None:
+            if self.projected_landing.competing_prop(frame, pos, self.color, self.radius):
+                return False
         if self.impact is not None:
             self.t = t
             if abs(pos[1] - floor) > 2 * self.radius:
                 return False
             return t - self.impact < _SETTLING_TIME or self._at_rest(frame, pos, floor)
 
-        if self.t < self.crossing:
-            # The detector may cover only the center of a dark or blurred prop.
-            self.radius = max(self.radius, round(depth))
         velocity = (pos - self.position) / dt
         if velocity[1] < 0.5 * self.velocity[1]:
             return False
-        if self.projected_landing is not None:
-            if self.projected_landing.competing_prop(frame, pos, self.color, self.radius):
-                return False
-        elif t < self.crossing:
+        if t < self.crossing and self.projected_landing is None:
             self.incoming_error = max(self.incoming_error, self._color_error(frame, pos))
             # A second matching prop can enter the hand before contact,
             # then take the place of the original under the covering prop.
@@ -474,8 +478,7 @@ def _trace(
                 if not 0 <= cx < w or not 0 <= cy < h:
                     continue
                 hand = (slice(max(0, cy - side), cy + side), slice(max(0, cx - side), cx + side))
-                # Watch for exchanges all the way to the projected hand
-                # line. After impact, check the receiving hand for a hold.
+                # Include both possible hand heights in the exchange check.
                 landing = None
                 if projected is not None:
                     ex, ey = round(arc.x_at(projected) * w), round(arc.y_at(projected) * h)

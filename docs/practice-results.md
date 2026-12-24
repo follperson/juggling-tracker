@@ -61,7 +61,7 @@ are the same performance. There is no result yet on independent jugglers.
 Selecting a short attempt can put the estimated hand line near the floor.
 If a toss returns to its launch height well above that line, the option
 can follow the descent from that height. It needs a visible path to rest
-and checks for another matching ball between the two heights. A similar
+and checks both possible hand heights until rest is confirmed. A similar
 background can make it abstain. The original crossing time can still be late.
 
 In one simulated cascade with a higher toss, the check previously credited
