@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from juggletrack.analyze import AnalyzeConfig, _events_from_arcs, analyze_detections
 from juggletrack.arcs.fit import SupportedArc, record_members
-from juggletrack.events import FLOOR_MARGIN
+from juggletrack.events import EVENT_RULES, FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.types import Arc, CatchEvent, Detection, DropEvent, SessionResult, ThrowEvent
 
@@ -49,6 +49,12 @@ _SAME_PLACE = 0.1
 # shorter half flight. In a seven-ball cascade seen from the side, the next
 # ball's apex can come within a quarter of a half flight at the same place.
 _SAME_APEX_TIME = 0.125
+
+
+def _fit_key(arc: Arc) -> tuple[float, ...]:
+    """An unchanged fitted path across windows, independent of local ID and verdict."""
+    return (arc.t_start, arc.t_end, arc.ay, arc.by, arc.cy,
+            arc.bx, arc.cx, arc.n_points, arc.rmse)
 
 
 class _CatchObservation(NamedTuple):
@@ -231,6 +237,7 @@ class RealtimeAnalyzer:
         self._confirmed_catch_fits: set[tuple[float, ...]] = set()
         self._issued_arcs: list[Arc] = []
         self._issued_flights: dict[str, list[_CatchObservation]] = {"throw": [], "catch": []}
+        self._slipped_fits: set[tuple[float, ...]] = set()
         self._pending_catches: list[_CatchObservation] = []
         self._persistent_known: list[_CatchObservation] = []
         self._persistent_recent: list[_CatchObservation] = []
@@ -755,8 +762,7 @@ class RealtimeAnalyzer:
             arc = by_id.get(drop.arc_id) if drop.arc_id is not None else None
             key = None
             if arc is not None:
-                key = (arc.t_start, arc.t_end, arc.ay, arc.by, arc.cy,
-                       arc.bx, arc.cx, arc.n_points, arc.rmse)
+                key = _fit_key(arc)
                 if key in self._confirmed_drop_fits:
                     continue
             candidates.append((drop.t, key))
@@ -972,6 +978,36 @@ class RealtimeAnalyzer:
                     return True
         return False
 
+    def _persistent_slips(
+        self, by_id: dict[int, Arc], drops: list[DropEvent],
+    ) -> set[tuple[float, ...]]:
+        """Retire a cached landing when the same flight fell on after contact.
+
+        The free fall starts *after* the incoming fit. Unlike a floor-bound
+        extension, it can contradict a pending catch without changing t_end.
+        Only remember the verdict across windows if it still holds at the
+        normal catch horizon. A brief early descent can end in a low save.
+        """
+        self._slipped_fits = {
+            key for key in self._slipped_fits if key[1] >= self._now - self.cfg.window_s
+        }
+        for arc in by_id.values():
+            if arc.has_controlled_return(EVENT_RULES):
+                self._slipped_fits.discard(_fit_key(arc))
+
+        falling = set()
+        for drop in drops:
+            if drop.arc_id is None or "free_fall" not in drop.signals:
+                continue
+            arc = by_id.get(drop.arc_id)
+            if arc is None or not arc.fell_past_hand(EVENT_RULES):
+                continue
+            key = _fit_key(arc)
+            falling.add(key)
+            if drop.t <= self._now - self.cfg.freeze_s + _CLOCK_EPS_S:
+                self._slipped_fits.add(key)
+        return falling | self._slipped_fits
+
     def _confirm_persistent_catches(
         self, events: list[CatchEvent], arcs: list[Arc], hand_line: float, horizon: float,
         *, drops: list[DropEvent] | None = None,
@@ -986,10 +1022,12 @@ class RealtimeAnalyzer:
         fit and hand line travel with each event, independent of reused IDs.
         """
         by_id = {a.id: a for a in arcs}
-        current = [_CatchObservation(e, by_id[e.arc_id], hand_line,
-                                    self._source_frame, self._now) for e in events]
+        slips = self._persistent_slips(by_id, drops or [])
+        current = [_CatchObservation(e, by_id[e.arc_id], hand_line, self._source_frame, self._now)
+                   for e in events if _fit_key(by_id[e.arc_id]) not in slips]
         old = [o for o in self._pending_catches
-               if o.last_seen >= self._now - self.cfg.window_s - _CLOCK_EPS_S]
+               if o.last_seen >= self._now - self.cfg.window_s - _CLOCK_EPS_S
+               and _fit_key(o.arc) not in slips]
         old = [o._replace(contradicted=o.contradicted or
                           self._retained_flight_contradicted(o, arcs, drops or [])) for o in old]
         used = set()
