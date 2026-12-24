@@ -12,7 +12,7 @@ from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, _Cat
 from juggletrack.types import Arc, CatchEvent, Detection
 
 
-def _replay(monkeypatch, scene, *, mode="paired", fps=25, seconds=5):
+def _replay(monkeypatch, scene, *, mode="paired", fps=25, seconds=5, rounded=False):
     # At these rates the final flight borrows one point from the third
     # throw. The resulting fit is initially classified as a duplicate.
     flights = [(.68, .2, .45), (1.18, .8, .45), (2., .5, .45), (2.13, .475, .396)]
@@ -32,6 +32,11 @@ def _replay(monkeypatch, scene, *, mode="paired", fps=25, seconds=5):
             color = (50, 195, 250) if j == 3 and scene != "reflection" else (110, 222, 105)
             if dt > half and not (j == 3 and scene == "fall"):
                 x, y = cx + .1 * half - .12 * min(dt - half, .25), .65
+            if j == 3 and dt > half and scene == "deflected":
+                # A sideways brush, then an unbroken fall under gravity.
+                elapsed = dt - half
+                x = cx + .1 * half - .12 * elapsed
+                y = .65 + .025 * elapsed + .5 * elapsed**2
             if j == 3 and dt > half and scene == "speck":
                 image[187, 254] = color
             elif j != 3 or scene != "interrupted" or not 2.88 <= t <= 2.94:
@@ -45,8 +50,9 @@ def _replay(monkeypatch, scene, *, mode="paired", fps=25, seconds=5):
             return True
 
         def get(self, key):
+            ms = self.idx * 1000 / fps
             return {cv2.CAP_PROP_FPS: fps, cv2.CAP_PROP_FRAME_COUNT: len(frames),
-                    cv2.CAP_PROP_POS_MSEC: self.idx * 1000 / fps}.get(key, 0)
+                    cv2.CAP_PROP_POS_MSEC: round(ms) if rounded else ms}.get(key, 0)
 
         def read(self):
             self.idx += 1
@@ -112,3 +118,12 @@ def test_refit_during_idle_does_not_repeat_the_recovered_landing(monkeypatch, fp
     assert len(events) == 4
     assert events[-1]["evidence_source"] == "paired_landing"
     assert events[-1]["state_t"] < 5
+
+
+@pytest.mark.parametrize("fps", [24, 25])
+def test_sideways_deflection_that_keeps_falling_is_not_a_save(monkeypatch, fps):
+    assert len(_replay(monkeypatch, "deflected", fps=fps)) == 3
+
+
+def test_replay_can_round_the_source_clock_to_milliseconds(monkeypatch):
+    assert len(_replay(monkeypatch, "held", fps=24, rounded=True)) == 4

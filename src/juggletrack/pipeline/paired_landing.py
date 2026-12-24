@@ -135,41 +135,59 @@ class PairedLanding:
         cfg = self.config.analyze
         x, y = flight.x_at(flight.t_end), flight.y_at(flight.t_end)
         radius = cfg.resid_tol
+        # Containers such as Matroska may round frame times to milliseconds
+        # while replay rows preserve the original fractional frame clock.
+        end = min((t for t, _ in self.history), key=lambda t: abs(t - flight.t_end))
+        if abs(end - flight.t_end) > .001:
+            return False
         positions = []
+        held = False
         for t, image in self.history:
-            if t < flight.t_end - cfg.min_duration:
+            if t < end - cfg.min_duration:
                 continue
             h, w = image.shape
-            left, right = round((x - radius) * w), round((x + radius) * w)
-            top, bottom = round((y - radius) * h), round((y + radius) * h)
+            px, py = positions[-1][1:] if positions else (x, y)
+            left, right = round((px - radius) * w), round((px + radius) * w)
+            top, bottom = round((py - radius) * h), round((py + radius) * h)
             if left < 0 or top < 0 or right > w or bottom > h:
                 return False
             patch = image[top:bottom, left:right].astype(int)
             delta = abs(patch - hue)
             mask = (patch != _UNKNOWN) & (np.minimum(delta, 180 - delta) <= _BAND)
-            if t < flight.t_end - cfg.min_duration / 2 and mask.any():
+            if t < end - cfg.min_duration / 2 and mask.any():
                 return False
-            if t < flight.t_end - 1e-6:
+            if t < end:
                 continue
             # Follow one connected patch, including the final measured
             # frame. A stray pixel or a jump to a spare cannot anchor it.
-            if mask.sum() < 3:
+            if not mask.size:
                 return False
-            count, _, _, centers = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
-            if count != 2:
+            _, _, stats, centers = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+            # Apply the same support requirement to every component. A
+            # one-pixel speck neither establishes nor splits a track.
+            visible = centers[1:][stats[1:, cv2.CC_STAT_AREA] >= 3]
+            if held and not len(visible):
+                break
+            if len(visible) != 1:
                 return False
-            u, v = centers[1]
+            u, v = visible[0]
             cx, cy = (left + u + .5) / w, (top + v + .5) / h
+            # A brush can look like a lateral hold before the ball falls.
+            # Follow the visible component beyond that first change of
+            # direction and veto a continued descent below the contact.
+            if cy > y + radius:
+                return False
             if positions:
-                last, px, py = positions[-1]
-                if (t - last > cfg.link_max_dt or abs(cx - px) > radius / 2
+                if (t - positions[-1][0] > cfg.link_max_dt or abs(cx - px) > radius / 2
                         or abs(cy - py) > radius):
                     return False
-            elif abs(t - flight.t_end) > 1e-6 or abs(cx - x) + abs(cy - y) > radius / 2:
+            elif t != end or abs(cx - x) + abs(cy - y) > radius / 2:
                 return False
             positions.append((t, cx, cy))
-            if t >= flight.t_end + cfg.min_duration:
+            if not held and t >= end + cfg.min_duration:
                 dx = cx - positions[0][1]
-                return (len(positions) >= 4 and dx * flight.bx < 0
-                        and abs(dx) >= radius / 2 and abs(cx - positions[1][1]) >= radius / 4)
-        return False
+                if (len(positions) < 4 or dx * flight.bx >= 0
+                        or abs(dx) < radius / 2 or abs(cx - positions[1][1]) < radius / 4):
+                    return False
+                held = True
+        return held

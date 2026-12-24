@@ -471,18 +471,20 @@ is still a hand-line crossing. Throws, drop decisions and run boundaries
 stay with the original tracker.
 
 In 12 scripted 24 and 25 fps clips with known fourth catches, the count
-went from 2 to 7 correct fourths. The five additions were estimated 29–32 ms
-early and appeared 1.90–1.99 s after contact. All 80 earlier confirmations
+went from 2 to 8 correct fourths. The six additions were estimated 28–33 ms
+early and appeared 1.90–2.03 s after contact. All 80 earlier confirmations
 kept their fits and timing. There were no extras on 12 negative clips and
 no additions on two hidden endings. The check missed both occluded
-receptions, both low saves and one noisy flight. In 30 further clips with
+receptions and both low saves. In 30 further clips with
 a delayed start or earlier throws, every result stayed the same, including
 ten false confirmations on cold starts.
 
 On four longer positive replays, the earlier matcher reported the last
 landing about 9.4 seconds into the video, after the streak had closed.
 Paired issued it at closure around 4.8 seconds and counted it once.
-The subsequent streak retained its catches.
+The subsequent streak retained its catches. Two additional scenes
+showed the ball reversing sideways before it fell. Following that motion
+beyond the initial turn avoided giving credit for either deflection.
 
 These are rendered scenes with scripted detections. There is no measured
 gain on new jugglers. The option needs matching source frames even when
