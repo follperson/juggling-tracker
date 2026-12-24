@@ -98,6 +98,8 @@ def test_analyze_warns_when_stride_exceeds_link_limit(workspace, monkeypatch, re
     assert result.exit_code == 0, result.output
     assert "--stride 1" in result.stderr
     assert "0.18" in result.stderr and "0.200" in result.stderr
+    assert "--from-s" in result.stderr and "--to-s" in result.stderr
+    assert "--out retry" in result.stderr
 
 
 @pytest.mark.parametrize("stride", [1, 3])
@@ -125,6 +127,9 @@ def test_zero_catches_after_skipping_frames_suggests_retry(workspace):
     ])
     assert result.exit_code == 0, result.output
     assert "no catches" in result.stderr and "--stride 1" in result.stderr
+    assert "--from-s" in result.stderr and "--to-s" in result.stderr
+    assert "--out retry" in result.stderr
+    assert "Omit --detections" in result.stderr and "--save-intermediates" in result.stderr
     assert "nominal gap" not in result.stderr
 
 
