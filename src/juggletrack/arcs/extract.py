@@ -12,7 +12,9 @@ from typing import Literal, NamedTuple
 
 import numpy as np
 
-from juggletrack.arcs.fit import fit_arc, points_array, record_members, step_memory, x_residuals, y_residuals
+from juggletrack.arcs.fit import (
+    UNKNOWN, fit_arc, points_array, record_members, step_memory, x_residuals, y_residuals,
+)
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.events.handline import estimate_hand_line
@@ -425,6 +427,35 @@ def _exact_margin(pts: np.ndarray) -> float:
     return _EXACT_MARGIN * float(np.abs(pts[:, 1:3]).max(initial=1.0))
 
 
+def _minors(s0, s1, s2, s3, s4):
+    """What the closed-form solve needs of the sums `_Moments.s`, the determinant
+    last. Floats or arrays, as in the two functions below."""
+    c11 = s2 * s0 - s1 * s1  # also the determinant of the x system
+    c12 = s2 * s1 - s3 * s0
+    c13 = s3 * s1 - s2 * s2
+    return c11, c12, c13, s4 * c11 + s3 * c12 + s2 * c13
+
+
+def _least_determinant(s0, s1, s2, s3, s4):
+    return _MIN_REL_DET * s4 * s2 * s0
+
+
+def _coefficients(s, sy, sx, minors):
+    """ay, by, cy, bx, cx of the fit with the power sums of `_Moments`."""
+    s0, s1, s2, s3, s4 = s
+    c11, c12, c13, det = minors
+    c22 = s4 * s0 - s2 * s2
+    c23 = s3 * s2 - s4 * s1
+    c33 = s4 * s2 - s3 * s3
+    r0, r1, r2 = sy
+    ay = (c11 * r2 + c12 * r1 + c13 * r0) / det
+    by = (c12 * r2 + c22 * r1 + c23 * r0) / det
+    cy = (c13 * r2 + c23 * r1 + c33 * r0) / det
+    bx = (s0 * sx[1] - s1 * sx[0]) / c11
+    cx = (s2 * sx[0] - s1 * sx[1]) / c11
+    return ay, by, cy, bx, cx
+
+
 class _Moments:
     """Weighted power sums ``s[k] = sum(w^2 dt^k)`` (k = 0..4),
     ``sy[k] = sum(w^2 dt^k y)`` (k = 0..2) and ``sx[k] = sum(w^2 dt^k x)``
@@ -470,23 +501,10 @@ class _Moments:
 
     def solve(self) -> tuple[float, float, float, float, float] | None:
         """Weighted parabola and horizontal-line coefficients at ``t0``."""
-        s0, s1, s2, s3, s4 = self.s
-        c11 = s2 * s0 - s1 * s1  # also the determinant of the x system
-        c12 = s2 * s1 - s3 * s0
-        c13 = s3 * s1 - s2 * s2
-        det = s4 * c11 + s3 * c12 + s2 * c13
-        if not (math.isfinite(det) and det > _MIN_REL_DET * s4 * s2 * s0):
+        minors = _minors(*self.s)
+        if not (math.isfinite(minors[-1]) and minors[-1] > _least_determinant(*self.s)):
             return None
-        c22 = s4 * s0 - s2 * s2
-        c23 = s3 * s2 - s4 * s1
-        c33 = s4 * s2 - s3 * s3
-        r0, r1, r2 = self.sy
-        ay = (c11 * r2 + c12 * r1 + c13 * r0) / det
-        by = (c12 * r2 + c22 * r1 + c23 * r0) / det
-        cy = (c13 * r2 + c23 * r1 + c33 * r0) / det
-        bx = (s0 * self.sx[1] - s1 * self.sx[0]) / c11
-        cx = (s2 * self.sx[0] - s1 * self.sx[1]) / c11
-        return ay, by, cy, bx, cx
+        return _coefficients(self.s, self.sy, self.sx, minors)
 
     def fit_residuals(self, pts: np.ndarray) -> tuple[float, np.ndarray] | None:
         """Fit residuals from the running sums, or None for an unstable solve."""
@@ -1038,6 +1056,18 @@ def _is_one_piece(pts: np.ndarray, mom: _Moments, resid_tol: float, margin: floa
     return not (arc.rmse > resid_tol or np.max(x_residuals(arc, pts)) > 2 * resid_tol)
 
 
+# Arcs, or pairs of arcs, handled in one array operation. A live window fits in
+# one block. A long recording takes many, so that its memory stays bounded.
+_BLOCK = 512
+
+
+def _ranges(first: np.ndarray, stop: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The numbers of each range ``first[k]:stop[k]`` one after the other, and the k of each."""
+    size = stop - first
+    owner = np.repeat(np.arange(len(size)), size)
+    return owner, np.arange(len(owner)) + np.repeat(first - (np.cumsum(size) - size), size)
+
+
 def _em_assign_refit(
     arr: np.ndarray, arcs: list[Arc], resid_tol: float, *, lineage: list[Arc] | None = None,
 ) -> list[Arc]:
@@ -1051,22 +1081,25 @@ def _em_assign_refit(
             lineage.clear()
         return []
     t, x, y = arr[:, 0], arr[:, 1], arr[:, 2]
-    first = t.searchsorted([arc.t_start - _EM_TIME_MARGIN for arc in arcs], side="left")
-    size = t.searchsorted([arc.t_end + _EM_TIME_MARGIN for arc in arcs], side="right") - first
-    # One row for each arc and point in its window: arc 0's points, then arc 1's.
-    claimant = np.repeat(np.arange(len(arcs)), size)
-    point = np.arange(len(claimant)) + np.repeat(first - (np.cumsum(size) - size), size)
-    fits = np.array([(a.t_start, a.ay, a.by, a.cy, a.bx, a.cx) for a in arcs])
-    t_start, ay, by, cy, bx, cx = fits[claimant].T
-    dt = t[point] - t_start
-    res = np.maximum(np.abs(ay * dt * dt + by * dt + cy - y[point]),
-                     np.abs(bx * dt + cx - x[point]))
+    fits = np.array([(a.t_start, a.t_end, a.ay, a.by, a.cy, a.bx, a.cx) for a in arcs]).T
     best_res = np.full(len(arr), np.inf)
-    np.minimum.at(best_res, point, res)
-    # The first of equally good arcs takes the point. len(arcs) stands for none.
-    claims = (res == best_res[point]) & (res <= 2 * resid_tol)
-    best_arc = np.full(len(arr), len(arcs))
-    np.minimum.at(best_arc, point[claims], claimant[claims])
+    best_arc = np.full(len(arr), len(arcs))  # len(arcs) stands for no arc
+    for block in range(0, len(arcs), _BLOCK):
+        t_start, t_end, ay, by, cy, bx, cx = fits[:, block : block + _BLOCK]
+        arc, point = _ranges(t.searchsorted(t_start - _EM_TIME_MARGIN, side="left"),
+                             t.searchsorted(t_end + _EM_TIME_MARGIN, side="right"))
+        dt = t[point] - t_start[arc]
+        res = np.abs(ay[arc] * dt * dt + by[arc] * dt + cy[arc] - y[point])
+        near = res <= 2 * resid_tol
+        arc, point, dt, res = arc[near], point[near], dt[near], res[near]
+        res = np.maximum(res, np.abs(bx[arc] * dt + cx[arc] - x[point]))
+        claims = (res <= 2 * resid_tol) & (res < best_res[point])
+        arc, point, res = arc[claims], point[claims], res[claims]
+        np.minimum.at(best_res, point, res)
+        best = res == best_res[point]
+        # The first of equally good arcs takes the point.
+        best_arc[point[best]] = len(arcs)
+        np.minimum.at(best_arc, point[best], block + arc[best])
 
     # stable, so each arc's members reach fit_arc in ascending row order, as
     # np.where gave them; fit_arc's own sort is unstable on tied timestamps
@@ -1185,30 +1218,58 @@ def _merge_preserves_arc(union: Arc, arc: Arc, resid_tol: float) -> bool:
     )
 
 
-def _union_fit(a: Arc, b: Arc, pts: np.ndarray, resid_tol: float, margin: float) -> Arc | None:
+def _ruled_out(arr: np.ndarray, arcs: list[Arc], pairs: np.ndarray, lo: np.ndarray, hi: np.ndarray,
+               resid_tol: float, margin: float) -> np.ndarray:
+    """Which ``pairs`` of arcs cannot be one flight: their union has fewer than
+    three points, or its closed-form fit misses an acceptance bound of
+    `_fit_union` by more than ``margin``. Arc k spans the rows ``lo[k]:hi[k]``."""
+    a, b = pairs.T
+    # a's rows, then those of b's that a does not span
+    first = np.column_stack((lo[a], np.maximum(lo[b], hi[a]))).ravel()
+    stop = np.column_stack((hi[a], np.maximum(hi[a], hi[b]))).ravel()
+    span, rows = _ranges(first, stop)
+    pair = span // 2
+    t, y = arr[rows, 0], arr[rows, 2]
+    fits = np.array([(arc.t_start, arc.ay, arc.by, arc.cy) for arc in arcs]).T
+
+    def near(side: np.ndarray) -> np.ndarray:
+        t_start, ay, by, cy = fits[:, side]
+        dt = t - t_start[pair]
+        return np.abs(ay[pair] * dt * dt + by[pair] * dt + cy[pair] - y) < 2 * resid_tol
+
+    def total(values: np.ndarray) -> np.ndarray:
+        return np.bincount(pair, values, minlength=len(pairs))
+
+    keep = near(a) | near(b)
+    pair, t, y = pair[keep], t[keep], y[keep]
+    x, w = arr[rows[keep], 1], arr[rows[keep], 3]
+    count = np.bincount(pair, minlength=len(pairs))
+    t0 = np.full(len(pairs), np.inf)
+    np.minimum.at(t0, pair, t)
+    dt = t - t0[pair]
+    powers = [w * w]
+    for _ in range(4):
+        powers.append(powers[-1] * dt)
+    s = [total(p) for p in powers]
+    # A pair whose sums cannot be solved divides by zero here and is not ruled out.
+    with np.errstate(all="ignore"):
+        minors = _minors(*s)
+        solved = np.isfinite(minors[-1]) & (minors[-1] > _least_determinant(*s))
+        ay, by, cy, bx, cx = _coefficients(
+            s, [total(p * y) for p in powers[:3]], [total(p * x) for p in powers[:2]], minors)
+        y_res = ((ay[pair] * dt + by[pair]) * dt + cy[pair] - y) * w
+        x_res = bx[pair] * dt + cx[pair] - x
+        misses = ((np.sqrt(total(y_res * y_res) / s[0]) > resid_tol + margin)
+                  | (np.sqrt(total(x_res * x_res) / count) > 2 * resid_tol + margin))
+    return (count < 3) | (solved & misses)
+
+
+def _fit_union(a: Arc, b: Arc, pts: np.ndarray, resid_tol: float) -> Arc | None:
     """The one flight that ``a`` and ``b`` are pieces of, or None. ``pts`` are the
-    points of both spans, and ``margin`` is `_exact_margin` for them."""
-    memory = step_memory.get()
-    if memory is None:
-        return _fit_union(a, b, pts, resid_tol, margin)
-    key = ("union", a.t_start, a.ay, a.by, a.cy, b.t_start, b.ay, b.by, b.cy,
-           resid_tol, margin, record_members.get(), pts.tobytes())
-    union = memory.recall(key, lambda: _fit_union(a, b, pts, resid_tol, margin))
-    return None if union is None else union.model_copy()
-
-
-def _fit_union(a: Arc, b: Arc, pts: np.ndarray, resid_tol: float, margin: float) -> Arc | None:
+    points of both spans."""
     keep_a = y_residuals(a, pts) < 2 * resid_tol
     keep_b = y_residuals(b, pts) < 2 * resid_tol
     pts = pts[keep_a | keep_b]
-    if len(pts) < 3:
-        return None
-    fast = _Moments.of(pts).fit_residuals(pts)
-    if fast is not None:
-        y_rmse, x_res = fast
-        if (y_rmse > resid_tol + margin
-                or math.sqrt(float(np.mean(x_res**2))) > 2 * resid_tol + margin):
-            return None
     try:
         union = fit_arc(pts)
     except ValueError:
@@ -1267,9 +1328,42 @@ def _merge_pass(
     arcs = sorted(arcs, key=lambda a: a.t_start)
     margin = _exact_margin(arr) if margin is None else margin
     t = arr[:, 0]
-    lo = np.searchsorted(t, [a.t_start for a in arcs], side="left").tolist()
-    hi = np.searchsorted(t, [a.t_end for a in arcs], side="right").tolist()
+    lo = np.searchsorted(t, [a.t_start for a in arcs], side="left")
+    hi = np.searchsorted(t, [a.t_end for a in arcs], side="right")
     n = len(arcs)
+    pairs = []
+    for i, a in enumerate(arcs):
+        for j in range(i + 1, n):
+            b = arcs[j]
+            if b.t_start - a.t_end >= 0.2:
+                break  # candidates sorted by t_start: gap only grows from here
+            # Crossing-balls signature: opposite-signed, non-negligible
+            # x-velocities. A single ball's x-velocity can't flip sign like
+            # this over such a short window, so reject before even fitting
+            # the union.
+            if not (a.bx * b.bx < 0 and abs(a.bx) > 0.02 and abs(b.bx) > 0.02):
+                pairs.append((i, j))
+    memory = step_memory.get()
+    if memory is not None:
+        # A union depends on these two of its arcs, and on the settings.
+        names = [np.array((a.t_start, a.t_end, a.ay, a.by, a.cy)).tobytes() + arr[i:j].tobytes()
+                 for a, i, j in zip(arcs, lo.tolist(), hi.tolist())]
+        settings = "union", resid_tol, record_members.get()
+    candidates: list[list[int]] = [[] for _ in arcs]
+    new = []
+    for i, j in pairs:
+        known = UNKNOWN if memory is None else memory.find((settings, names[i], names[j]))
+        if known is UNKNOWN:
+            new.append((i, j))
+        elif known is not None:
+            candidates[i].append(j)
+    for block in range(0, len(new), _BLOCK):
+        some = new[block : block + _BLOCK]
+        for (i, j), ruled_out in zip(some, _ruled_out(arr, arcs, np.array(some), lo, hi, resid_tol, margin).tolist()):
+            if not ruled_out:
+                candidates[i].append(j)
+            elif memory is not None:
+                memory.keep((settings, names[i], names[j]), None)
     used = [False] * n
     merged: list[Arc] = []
     next_lineage: list[Arc] = []
@@ -1278,28 +1372,27 @@ def _merge_pass(
             continue
         a = arcs[i]
         best_j, best_union = None, None
-        for j in range(i + 1, n):
+        for j in sorted(candidates[i]):
             if used[j]:
                 continue
-            b = arcs[j]
-            if b.t_start - a.t_end >= 0.2:
-                break  # candidates sorted by t_start: gap only grows from here
-            # Crossing-balls signature: opposite-signed, non-negligible
-            # x-velocities. A single ball's x-velocity can't flip sign like
-            # this over such a short window, so reject before even fitting
-            # the union.
-            if a.bx * b.bx < 0 and abs(a.bx) > 0.02 and abs(b.bx) > 0.02:
-                continue
-            # sorted by t_start, so lo[i] <= lo[j]: overlapping or touching
-            # spans are one slice, disjoint ones two
-            if lo[j] <= hi[i]:
-                pts = arr[lo[i] : max(hi[i], hi[j])]
+
+            def fit_union() -> Arc | None:
+                # sorted by t_start, so lo[i] <= lo[j]: overlapping or touching
+                # spans are one slice, disjoint ones two
+                if lo[j] <= hi[i]:
+                    pts = arr[lo[i] : max(hi[i], hi[j])]
+                else:
+                    pts = np.concatenate((arr[lo[i] : hi[i]], arr[lo[j] : hi[j]]))
+                return _fit_union(a, arcs[j], pts, resid_tol)
+
+            if memory is None:
+                union = fit_union()
             else:
-                pts = np.concatenate((arr[lo[i] : hi[i]], arr[lo[j] : hi[j]]))
-            union = _union_fit(a, b, pts, resid_tol, margin)
+                union = memory.recall((settings, names[i], names[j]), fit_union)
             if union is not None and (best_union is None or union.rmse < best_union.rmse):
                 best_j, best_union = j, union
         if best_j is not None:
+            best_union = best_union.model_copy()
             used[i] = used[best_j] = True
             merged.append(best_union)
             ancestors = [arc for arc in (a, arcs[best_j])
