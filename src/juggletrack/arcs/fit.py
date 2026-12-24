@@ -90,8 +90,9 @@ def parabola_and_line(
     scale = np.sqrt((columns * columns).sum(axis=0))
     columns /= scale
     rcond = len(dt) * np.finfo(float).eps
-    parabola = np.linalg.lstsq(columns, y * w, rcond)[0]
-    line = np.linalg.lstsq(columns[:, 1:], x * w, rcond)[0]
+    # Like polyfit, add 0.0 so that a coordinate of -0.0 counts as 0.0.
+    parabola = np.linalg.lstsq(columns, (y + 0.0) * w, rcond)[0]
+    line = np.linalg.lstsq(columns[:, 1:], (x + 0.0) * w, rcond)[0]
     return parabola / scale, line / scale[1:]
 
 

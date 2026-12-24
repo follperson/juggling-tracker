@@ -155,7 +155,10 @@ def test_both_fits_match_polyfit_to_the_last_bit():
     for _ in range(500):
         n = int(rng.integers(3, 40))
         dt = np.sort(rng.integers(0, rng.integers(2, 50), n)) / rng.choice([24.0, 29.97, 60.0])
+        dt[-1] += 0.1  # fit_arc wants two distinct times
         x, y = rng.uniform(0, 1, (2, n))
+        if rng.random() < 0.2:
+            x[:], y[rng.random(n) < 0.5] = -0.0, -0.0
         w = 10 ** rng.uniform(-9, 0, n) if rng.random() < 0.3 else rng.uniform(0.05, 1, n)
         parabola, line = parabola_and_line(dt, x, y, w)
         with warnings.catch_warnings():

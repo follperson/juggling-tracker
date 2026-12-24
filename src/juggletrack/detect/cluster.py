@@ -150,6 +150,8 @@ def cluster_detections(dets: list[Detection], *, merge_dist: float) -> list[Dete
         if memory is None:
             out.extend(_cluster_frame(frame, merge_dist))
         else:
+            # The key takes 0.0 and -0.0 for the same number. No box turns from
+            # one into the other, because a box stays as it was detected.
             out.extend(memory.recall(("cluster", merge_dist, *map(_values, frame)),
                                      lambda: _cluster_frame(frame, merge_dist)))
     return out

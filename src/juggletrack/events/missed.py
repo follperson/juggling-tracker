@@ -140,8 +140,9 @@ def _fall_after(arc: Arc, arcs: list[Arc], boxes: np.ndarray, gravity: float,
     if memory is None:
         fall = _find_fall(arc, others, after, gravity, tol)
     else:
-        paths = tuple((a.t_start, a.t_end, a.ay, a.by, a.cy, a.bx, a.cx) for a in [arc, *others])
-        fall = memory.recall(("fall", paths, gravity, tol, after.tobytes()),
+        paths = np.array([(a.t_start, a.t_end, a.ay, a.by, a.cy, a.bx, a.cx)
+                          for a in [arc, *others]])
+        fall = memory.recall(("fall", paths.tobytes(), gravity, tol, after.tobytes()),
                              lambda: _find_fall(arc, others, after, gravity, tol))
     return None if fall is None else replace(fall, rows=tuple(int(lo) + r for r in fall.rows))
 

@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from juggletrack.analyze import AnalyzeConfig, analyze_detections
 from juggletrack.arcs import extract, fit
 from juggletrack.arcs.fit import record_members
+from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import missed
 from juggletrack.pipeline import realtime
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig
@@ -189,6 +190,22 @@ def _assert_same_results(calls):
         assert _bits(first) == _bits(second) == _bits(computed)
         results.add(str(_bits(computed)))
     return len(results)
+
+
+def test_a_frame_is_remembered_for_its_own_boxes():
+    frame = [Detection(frame_idx=4, t=0.2, x=0.5 + 0.01 * i, y=0.4, w=0.05, h=0.06, confidence=0.9 - 0.2 * i)
+             for i in range(3)]
+    frames = [frame, frame[::-1], frame[1:], [*frame, frame[0].model_copy(update={"y": 0.7})]]
+    for name in ("frame_idx", "t", "x", "y", "w", "h", "confidence"):
+        step = 1 if name == "frame_idx" else 0.003
+        other = [d.model_copy(update={name: getattr(d, name) + step}) for d in frame]
+        frames += [other, frame[:2] + other[2:]]
+
+    def cluster(boxes, merge_dist):
+        return cluster_detections(boxes, merge_dist=merge_dist)
+
+    calls = [(cluster, boxes, merge_dist) for boxes in frames for merge_dist in (0.012, 0.03)]
+    assert _assert_same_results(calls) > 20
 
 
 def test_a_cut_is_remembered_for_its_own_input(cloud):
