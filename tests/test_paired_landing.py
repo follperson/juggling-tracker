@@ -1,0 +1,104 @@
+"""A second prop can vanish from the boxes even while plainly visible on the rise."""
+from math import sqrt
+
+import cv2
+import numpy as np
+import pytest
+
+from juggletrack.detect.fake import FakeDetector
+from juggletrack.pipeline.live import run_live
+from juggletrack.pipeline.paired_landing import PairedLanding
+from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, _CatchObservation
+from juggletrack.types import Arc, CatchEvent, Detection
+
+
+def _replay(monkeypatch, scene, *, mode="paired", fps=25):
+    # At these rates the final flight borrows one point from the third
+    # throw. The resulting fit is initially classified as a duplicate.
+    flights = [(.68, .2, .45), (1.18, .8, .45), (2., .5, .45), (2.13, .475, .396)]
+    frames, boxes = [], []
+    for i in range(5 * fps):
+        t = i / fps
+        image = np.zeros((288, 480, 3), np.uint8)
+        for j, (peak, cx, cy) in enumerate(flights):
+            dt, half = t - peak, sqrt(2 * (.65 - cy))
+            if dt < -half:
+                continue
+            x, y = cx + .1 * dt, cy + .5 * dt**2
+            if dt <= half and not (j == 2 and t > 2.54 or j == 3 and t < 2.02):
+                boxes.append(Detection(frame_idx=i, t=t, x=x, y=y, w=.012, h=.012, confidence=1.))
+            if j == 3 and (scene == "absent" or (scene == "late" and t < 2.02)):
+                continue
+            color = (50, 195, 250) if j == 3 and scene != "reflection" else (110, 222, 105)
+            if dt > half and not (j == 3 and scene == "fall"):
+                x, y = cx + .1 * half - .12 * min(dt - half, .25), .65
+            if j == 3 and dt > half and scene == "speck":
+                image[187, 254] = color
+            elif j != 3 or scene != "interrupted" or not 2.88 <= t <= 2.94:
+                cv2.circle(image, (round(x * 480), round(y * 288)), 3, color, -1)
+        frames.append(image)
+
+    class Capture:
+        idx = -1
+
+        def isOpened(self):
+            return True
+
+        def get(self, key):
+            return {cv2.CAP_PROP_FPS: fps, cv2.CAP_PROP_FRAME_COUNT: len(frames),
+                    cv2.CAP_PROP_POS_MSEC: self.idx * 1000 / fps}.get(key, 0)
+
+        def read(self):
+            self.idx += 1
+            return (True, frames[self.idx]) if self.idx < len(frames) else (False, None)
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _: Capture())
+    events = []
+    run_live("pair.mp4", FakeDetector(boxes), config=RealtimeConfig(catch_matching=mode),
+             display=False, catch_events=events)
+    return events
+
+
+@pytest.mark.parametrize("fps", [24, 25])
+def test_extra_visible_throw_keeps_the_original_fits_and_confirmation_frames(monkeypatch, fps):
+    original = _replay(monkeypatch, "held", mode="carry", fps=fps)
+    paired = _replay(monkeypatch, "held", fps=fps)
+    assert len(original) == 3
+    assert original == paired[:3]
+    assert len(paired) == 4
+    assert paired[3]["evidence_source"] == "paired_landing"
+    assert paired[3]["estimated_event_t"] == pytest.approx(2.84, abs=.04)
+
+
+@pytest.mark.parametrize("scene", ["absent", "reflection", "late", "fall", "speck", "interrupted"])
+def test_identical_boxes_without_a_separate_rise_and_hold_do_not_add_a_catch(monkeypatch, scene):
+    assert len(_replay(monkeypatch, scene)) == 3
+
+
+def test_pixel_history_is_bounded_and_discarded_at_a_clock_or_shape_change():
+    paired = PairedLanding(RealtimeConfig())
+    frame = np.zeros((490, 490, 3), np.uint8)
+    for i in range(200):
+        paired.observe(frame, i / 60)
+    assert sum(im.nbytes for _, im in paired.history) <= 32 * 1024**2
+    paired.observe(frame, 0)
+    assert len(paired.history) == 1
+    paired.observe(frame[:100], .1)
+    assert len(paired.history) == 1
+
+
+def test_extra_confirmation_cannot_suppress_a_later_primary_landing():
+    engine = RealtimeAnalyzer(RealtimeConfig(catch_matching="paired"))
+    engine._run_start = .1
+    engine._confirmed["catch"] = [2.6]
+    fit = Arc(id=2, t_start=2.04, t_end=2.84, ay=.5, by=-.09, cy=.40005, bx=.1,
+              cx=.466, n_points=21, rmse=0.)
+    engine._check_last_landing(fit, .63)
+    assert engine.current_streak == 2
+    later = fit.model_copy(update={"id": 6, "cx": .511, "t_start": 2.165, "t_end": 2.965})
+    event = CatchEvent(t=2.939, x=later.x_at(2.939), arc_id=6)
+    other = _CatchObservation(event, later, .63, 114, 4.56)
+    assert engine._confirm_flights("catch", [other], 3.) == [0]
