@@ -138,7 +138,7 @@ def extract_arcs(
     # crop shrinks ay below the old 0.25 ay-floor and zeroed out extraction on
     # ground-truth footage). KNOWN GAP accepted with this change: a cohort of
     # SELF-consistent slow-drift junk (ay in [0.05, 0.25)) now survives — the
-    # median-relative _gravity_prune only rejects outliers within a cohort, it
+    # cohort-relative _gravity_prune only rejects outliers within a cohort, it
     # cannot invalidate a junk-consistent cohort, and the old absolute floor
     # was the only arc-level defense. Pinned by
     # test_slow_drift_junk_cohort_known_gap.
@@ -274,6 +274,7 @@ def extract_arcs(
             observed_band=observed_band,
             prior_band=prior_gravity_band if stationary_lineage is not None else None,
             linked_flights=linked_flights if stationary_lineage is not None else None,
+            whole_recording=recovery_mode == "whole-recording",
         )
         if (observed_band and stationary_lineage is not None
                 and (prior_gravity_band is not None or any(
@@ -1334,6 +1335,29 @@ def _prune(
     ]
 
 
+def _shared_gravity(ays: list[float], band: float = _GRAVITY_BAND) -> float:
+    """The gravity (as ``ay``) that the fits of a whole recording share.
+
+    The median is a throw's only while the throws are the majority. False
+    detections and hand lifts can outnumber them in a long recording, and two
+    camera distances can split them. If fewer than half of the fits lie within
+    ``band`` of the median, a value that more fits agree on replaces it.
+    """
+    v = np.sort(ays)
+
+    def agreeing(gravity: float) -> int:
+        return np.count_nonzero(np.abs(v - gravity) <= band * gravity)
+
+    median = float(np.median(v))
+    if 2 * agreeing(median) >= len(v):
+        return median
+    first = np.searchsorted(v, (1.0 - band) * v, side="left")
+    last = np.searchsorted(v, (1.0 + band) * v, side="right")
+    largest = np.argmax(last - first)
+    shared = float(np.median(v[first[largest]:last[largest]]))
+    return shared if agreeing(shared) > agreeing(median) else median
+
+
 def _gravity_prune(
     arcs: list[Arc], band: float = _GRAVITY_BAND, *,
     merged_flights: list[tuple[Arc, Arc]] | None = None,
@@ -1341,13 +1365,15 @@ def _gravity_prune(
     observed_band: list[tuple[float, float]] | None = None,
     prior_band: tuple[float, float] | None = None,
     linked_flights: list[tuple[Arc, Arc]] | None = None,
+    whole_recording: bool = True,
 ) -> list[Arc]:
     """Self-consistency: all real arcs share one gravity, so curvature outliers
     (cross-ball chimeras fit ay far above the cohort) are spurious. Needs a
-    quorum of >=4 arcs so the median is trustworthy. A streaming caller may
+    quorum of >=4 arcs to say what it is. A streaming caller may
     supply a prior cohort's band for linked two-apex replacements only; that
     fallback never filters unrelated small-cohort arcs. Expose the actual
-    current band so extraction can retain it without recomputing the median.
+    current band so extraction can retain it without recomputing it. A live
+    window takes the plain median (see docs/parameter-tuning.md).
     """
     if len(arcs) < 4:
         kept = list(arcs)
@@ -1363,8 +1389,9 @@ def _gravity_prune(
                     if restored_flights is not None:
                         restored_flights.append(flight)
         return kept
-    med = float(np.median([a.ay for a in arcs]))
-    lo, hi = (1.0 - band) * med, (1.0 + band) * med
+    ays = [a.ay for a in arcs]
+    gravity = _shared_gravity(ays, band) if whole_recording else float(np.median(ays))
+    lo, hi = (1.0 - band) * gravity, (1.0 + band) * gravity
     if observed_band is not None:
         observed_band.append((lo, hi))
     kept = [a for a in arcs if lo <= a.ay <= hi]
