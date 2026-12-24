@@ -15,12 +15,20 @@ from juggletrack.types import Detection, SessionResult
 FLOOR_Y = 0.94
 
 
-def _finish(video, ending):
+def _finish(video, ending, fps=30):
     """Toss 12 is detected through hand height; the ending is visible only on video."""
     p = CascadeParams(g=2.2, floor_y=FLOOR_Y)
     flights = [scheduled_flight(p, i, 0.5 + i * p.period_s, caught=True) for i in range(14)]
     target = flights[11]
     contact = target.t0 + target.dur
+
+    def rethrow(dt, *, cushion=0.066, sweep=0.0):
+        q = min(dt, cushion)
+        x, y = target.pos(contact, p)
+        x += sweep * (q / cushion) ** 2
+        y += p.v0 * q * (1 - q / (2 * cushion))
+        flight = min(max(0.0, dt - q), 0.8)
+        return x + 0.18 * flight, y + 0.5 * p.g * flight * (flight - 0.8)
 
     def after_hand(t):
         dt = t - contact
@@ -38,16 +46,12 @@ def _finish(video, ending):
                 1 - q / (2 * brake_duration)
             ) - 0.26 * lift**2
         if ending == "rethrow":
-            q = min(dt, 0.066)
-            x, y = target.pos(contact, p)
-            y += p.v0 * q * (1 - q / 0.132)
-            flight = min(max(0.0, dt - q), 0.8)
-            return x + 0.18 * flight, y + 0.5 * p.g * flight * (flight - 0.8)
+            return rethrow(dt)
         impact_dt = (sqrt(p.v0**2 + 2 * p.g * (FLOOR_Y - p.hand_y)) - p.v0) / p.g
         # A soft prop stops on floor contact and remains there.
         return target.pos(contact + min(dt, impact_dt), p)
 
-    fps, width, height, radius = 30, 640, 480, 8
+    width, height, radius = 640, 480, 8
     writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
     assert writer.isOpened()
     dets = []
@@ -69,6 +73,37 @@ def _finish(video, ending):
                     # The original is visible again in the receiving hand.
                     hx, hy = target.pos(contact, p)
                     cv2.circle(frame, (round(hx * width), round(hy * height)), radius, color, -1)
+                if past_hand and ending in {"quick-exchange", "near-pass", "other-shade", "flash"}:
+                    # The detector stops at contact. Two visible balls separate
+                    # before the one on the floor comes to rest.
+                    dt = t - contact
+                    hx, hy = rethrow(dt, cushion=0.086, sweep=0.025)
+                    shade = color
+                    if ending == "near-pass":
+                        # A separate prop moves across the hand after contact.
+                        hx += 0.04 - 0.58 * dt
+                    elif ending == "other-shade":
+                        shade = (57, 124, 230)
+                    if ending != "flash" or 0.07 < dt < 0.10:
+                        center = (round(hx * width), round(hy * height))
+                        cv2.circle(frame, center, radius, shade, -1)
+                if flight is target and ending == "two-orange" and -0.10 < t - contact <= 0:
+                    # A second orange ball approaches before the blue prop
+                    # covers the hand. The falling orange ball could be either.
+                    other = (round(x * width) + 3 * radius, round(y * height))
+                    cv2.circle(frame, other, radius, color, -1)
+                if past_hand and ending in {
+                    "blue-rethrow", "blue-flash", "blue-stop", "two-blue", "two-orange"
+                }:
+                    # The blue prop covers the orange one as it crosses the hand.
+                    dt = t - contact
+                    hx, hy = rethrow(min(dt, 0.06) if ending == "blue-stop" else dt)
+                    blue = (202, 61, 34)
+                    if ending != "blue-flash" or dt < 0.04:
+                        cv2.circle(frame, (round(hx * width), round(hy * height)), radius, blue, -1)
+                    if ending == "two-blue":
+                        cv2.circle(frame, (round(hx * width) + 3 * radius, round(hy * height)),
+                                   radius, blue, -1)
                 if not past_hand:
                     dets.append(
                         Detection(
@@ -143,7 +178,9 @@ def test_check_floor_removes_one_catch_and_round_trips(tmp_path):
     assert detect_drops(saved.arcs, saved.runs, saved.hand_line_y) == (saved.drops, saved.runs)
 
 
-@pytest.mark.parametrize("ending", ["near-floor-save", "rethrow", "obscured", "substitution"])
+@pytest.mark.parametrize(
+    "ending", ["near-floor-save", "rethrow", "obscured", "substitution", "quick-exchange"]
+)
 def test_check_floor_preserves_a_catch_without_verified_floor_rest(tmp_path, ending):
     video = tmp_path / f"{ending}.mp4"
     dets, contact = _finish(video, ending)
@@ -151,6 +188,60 @@ def test_check_floor_preserves_a_catch_without_verified_floor_rest(tmp_path, end
     _target_catch(baseline, contact)
     checked = run_offline(video, dets, check_floor_y=FLOOR_Y, recover_color_runs=False).session
     assert checked == baseline
+
+
+@pytest.mark.parametrize("ending", ["near-pass", "other-shade", "flash"])
+def test_other_motion_at_the_hand_does_not_hide_the_loss(tmp_path, ending):
+    video = tmp_path / "nearby.mp4"
+    dets, contact = _finish(video, ending)
+    baseline = run_offline(video, dets, recover_color_runs=False).session
+    target = _target_catch(baseline, contact)
+    checked = run_offline(video, dets, check_floor_y=FLOOR_Y, recover_color_runs=False).session
+    assert [drop.arc_id for drop in checked.drops] == [target.arc_id]
+    assert reported_catches(checked) == [c for c in reported_catches(baseline) if c != target]
+
+
+@pytest.mark.parametrize("fps", [30, 60])
+def test_floor_check_follows_a_loss_behind_a_different_rethrow(tmp_path, fps):
+    video = tmp_path / "covered.mp4"
+    dets, contact = _finish(video, "blue-rethrow", fps)
+    baseline = run_offline(video, dets, recover_color_runs=False).session
+    target = _target_catch(baseline, contact)
+    checked = run_offline(video, dets, check_floor_y=FLOOR_Y, recover_color_runs=False).session
+    assert [drop.arc_id for drop in checked.drops] == [target.arc_id]
+    assert reported_catches(checked) == [c for c in reported_catches(baseline) if c != target]
+    assert [a.model_copy(update={"floor_rest_t": None}) for a in checked.arcs] == baseline.arcs
+
+
+@pytest.mark.parametrize("ending", ["blue-flash", "blue-stop", "two-blue", "two-orange"])
+def test_floor_check_needs_one_visible_rethrow_to_resolve_an_overlap(tmp_path, ending):
+    video = tmp_path / "uncertain.mp4"
+    dets, contact = _finish(video, ending)
+    baseline = run_offline(video, dets, recover_color_runs=False).session
+    _target_catch(baseline, contact)
+    checked = run_offline(video, dets, check_floor_y=FLOOR_Y, recover_color_runs=False).session
+    assert checked == baseline
+
+
+def test_floor_check_rejects_competing_boxes_at_the_covered_center(tmp_path):
+    from juggletrack.analyze import AnalyzeConfig
+    from juggletrack.pipeline.floor import check_floor
+
+    video = tmp_path / "boxes.mp4"
+    dets, contact = _finish(video, "blue-rethrow")
+    original = run_offline(video, dets, recover_color_runs=False).session
+    target = _target_catch(original, contact)
+    arc = next(a for a in original.arcs if a.id == target.arc_id)
+    # The first covered frame has two proposals near the predicted center.
+    # Both have moved away from the last clear observation.
+    k = int(contact * 30) + 1
+    t = k / 30
+    extras = [
+        Detection(frame_idx=k, t=t, x=arc.x_at(t) + dx, y=arc.y_at(t),
+                  w=16 / 640, h=16 / 480)
+        for dx in (-0.016, 0.016)
+    ]
+    assert check_floor(video, dets + extras, original, FLOOR_Y, AnalyzeConfig()) == original
 
 
 def test_floor_check_rejects_unrelated_clock(tmp_path):

@@ -1,4 +1,4 @@
-# Practice counter results through December 22, 2026
+# Practice counter results through December 23, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -39,6 +39,20 @@ for competing detections and a ball remaining near the hand preserved all
 15 catches in that test. An identical ball hidden throughout a crossing
 can still fool this check. These simulations share a motion model.
 
+A throw from the same hand can briefly hide a falling ball. The check
+now looks for a different-colored ball covering the expected position.
+It must see that ball rise and the original ball resume its predicted
+descent before it can use the later floor rest. In 30 simulated exchanges
+at 24, 30 and 60 fps, the check corrected 13 of 15 losses, up from 10.
+It kept all 15 secure catches and the other 390 catch reports. A nearby
+ball still prevented two corrections.
+
+In a separate 20-scene simulation with different colors and camera rates,
+the check corrected five of nine losses, up from zero. All nine catches
+stood and two ambiguous exchanges stayed unchanged. Glare, shadows and
+partial cover still hid losses. These are scripted checks of the replay
+option. They do not measure accuracy on new jugglers.
+
 One familiar practice recording also had a missed reception corrected,
 both with full history and after skipping the start. The next two runs
 were unchanged. A separate earlier false drop remained. The two replays
@@ -48,6 +62,28 @@ A corrected run uses `event_rules: 4`. The miss time uses the original
 hand-line crossing. The arc retains its measured fit and records the later
 confirmation in `floor_rest_t`. The option is for replay and provides no
 live warning.
+
+### A quick rethrow while another ball falls
+
+The optional floor check used to look back at the hand only after the
+fallen ball settled. By then the juggler could have thrown the caught
+ball again. The check now looks for a second patch of matching color
+at the hand during the fall. Seeing it on two successive frames can
+prevent the check from removing the catch. A ball already separate at
+the crossing or a closer color match on the falling path can still
+support a loss.
+
+In 30 simulated replays at 24, 30 and 60 fps, the floor check wrongly
+removed 11 of 15 catches before this change and none afterward. Both
+versions corrected 10 of 15 losses. The five missed losses remained.
+The other catches kept the same paths and times. In a separate set of
+26 simulations created after the change was frozen, both versions kept
+all 12 catches and found 11 of 12 losses. Two exchanges had no unique
+visible identity and neither version removed the catch.
+
+A crowded hand can still hide a switch. The results cover the scripted
+exchanges. We have no evidence yet of a gain across jugglers. Default
+analysis and live counting are unchanged.
 
 ## Low saves at the end of a take
 
@@ -176,6 +212,22 @@ zero and also skipped the airborne portion of those gaps. It filled none
 of 36 missing airborne positions on noisy compressed controls. These
 results describe review on development material. Count accuracy and
 performance on new cameras remain unverified.
+
+A thin finger can move with a ball while most of the background stays
+still. The overlay now skips an estimate when it sees a connected strip
+of pixels traveling with the ball from its center into the surrounding
+background. An earlier estimate in the same gap can still appear. If the
+ball moves by a radius or less between frames, the overlapping images
+leave too little evidence for this check.
+
+In 264 simulated clips with three missing detections each, rings on held
+balls fell from 88 to 74 across 512 held positions. The overlay kept the
+same 74 of 280 airborne positions. All 14 removals came from uncompressed
+portrait clips. In a separate simulation with 360 paired throws and
+holds, held rings fell from 189 to 127 across 1,080 held positions.
+All 279 marked airborne positions out of 1,080 kept their centers.
+These tests cover the optional display only. They show no improvement
+in catch counts or evidence of transfer to new jugglers.
 
 ## Ending before a ball is parked
 
@@ -455,6 +507,24 @@ The previous version ignored the key. All 353 frames retained the same
 automatic counts and run history, and every confirmation kept its fit and
 issue time. This changes the session score only. The tracker still credits
 the dropped ball, and a subtraction does not identify an individual event.
+
+## Correcting a false drop between runs
+
+During a break, press `d` once for each extra drop. The practice score
+updates on the next frame. Press `u` to undo the last edit. The automatic
+total and drop timeline stay intact.
+
+In 80 simulated live replays, the second set of throws started higher
+in the picture. The counter reported 136 drops for 80 scripted losses.
+Previously, 38 of 80 sessions ended with the right total. The live window
+ignored `d`. With the shortcut, scripted keys corrected 28 sessions with
+one press and 14 with two. The other 38 needed no edit. Both versions
+issued the same 560 catch confirmations with the same fits and timing.
+
+The script knew which drops were false. This measures how much work
+it takes to correct a known error. Automatic drop detection is unchanged.
+A drop that first appears when the session ends cannot be corrected
+during that session.
 
 ## Counting a fitted flight once when the hand line moves
 

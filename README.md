@@ -57,6 +57,10 @@ clear the old hint and start fresh. If the hint sticks after you move
 the camera, press `r` to reset it. **Inconclusive** means you
 check your framing yourself. Poor contrast can look like clipping.
 
+The warm-up and replay show the same camera view with instructions
+underneath. The longer side of the preview is at most 640 pixels.
+The detector still sees the original camera frame.
+
 After a catch, press `p` to see the last two seconds of warm-up at half
 speed. Check for space above the ball and around your hands. Replay uses
 up to 121 preview frames held in memory. It cannot show anything outside
@@ -68,12 +72,13 @@ Press Space even during replay to start counting from the next fresh
 camera frame, or `q` to cancel. Warm-up throws stay out of the session
 and the frame limit. This requires a display and a webcam index.
 
-If a slip earned an extra catch, focus the live window during the break.
+To fix a score between runs, focus the live window.
 
 - Press `s` to subtract one from the last completed primary run and the
   practice total. The window shows the last five practice runs and your
   adjusted best. A run at zero stays at zero.
-- Press `-` instead if only the session total needs correcting.
+- Press `-` to remove one catch from the session total alone.
+- Press `d` to subtract one false drop from the practice total.
 - Press `u` to undo the latest correction, even during a later break.
 
 The closing summary includes the practice total and, after a streak edit,
@@ -82,6 +87,11 @@ and color cohorts stay unchanged. With `--out`, `live_session.json` saves
 `practice.catches_total` and `practice.manually_removed` while corrections
 remain. If a streak correction remains, `practice.primary_run_catches`
 lists adjusted counts in the same order as `primary_runs.records`.
+
+A drop correction adds `practice.drops_total` and
+`practice.manually_removed_drops`. The window shows the adjusted drop
+count during breaks. This changes only the total. A drop first reported
+when you quit has no break in which to correct it.
 
 Between runs, `history` shows the last five completed streaks. The live
 window totals older streaks under `catches in earlier runs`. If the automatic total
@@ -311,9 +321,12 @@ for a ball continuing down through a credited catch and settling at
 the specified level for about half a second. A quick pickup, a rolling
 ball or an obstructed view can leave the original credit in place.
 
-Check the replay for other balls crossing the same spot. If a correction
-is wrong, keep your first analysis. Use this version or newer to read a
-corrected run. Live counting and the default analysis are unchanged.
+The check can follow a falling ball briefly hidden by a different-colored
+ball you throw back up. Check the replay carefully if two balls of the
+same color crossed at your hand. The tracker can follow the wrong one.
+If a correction is wrong, keep your first analysis. Use this version or
+newer to read a corrected run. Live counting and the default analysis
+are unchanged.
 [Results and limits](docs/practice-results.md#checking-a-fall-to-the-floor)
 
 ### Check a low catch at the end of a take
