@@ -8,6 +8,7 @@ on recorded video or live from a webcam.
 downstream is physics. Detections only count when they lie on a fitted parabolic
 arc (gravity is the precision filter), catches/throws come from arcs crossing an
 estimated hand line, runs chain periodic arcs, and drops need agreeing signals.
+A ball that touches the hand and keeps falling freely past it is a drop too.
 Catches are counted per-arc, not per-tracked-ID, so identity switches don't
 corrupt counts.
 
