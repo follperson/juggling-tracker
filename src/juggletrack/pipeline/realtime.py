@@ -31,7 +31,7 @@ from juggletrack.analyze import AnalyzeConfig, _events_from_arcs, analyze_detect
 from juggletrack.arcs.fit import SupportedArc, record_members
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
-from juggletrack.types import Arc, CatchEvent, Detection, DropEvent, ThrowEvent
+from juggletrack.types import Arc, CatchEvent, Detection, DropEvent, SessionResult, ThrowEvent
 
 # window_s, window_s - edge_pad, freeze_s and RUN_CLOSE_DEBOUNCE_S are whole
 # numbers of frames at common frame rates, so a time lands exactly on a cut
@@ -77,7 +77,9 @@ class RealtimeConfig(BaseModel):
     # and can retain a repeated observation during a continuing regular cascade.
     # "carry" adds an experimental check for a spurious flight stitched from
     # another ball's launch and motion in the hand after a catch.
-    catch_matching: Literal["flight", "time", "persistent", "shared", "carry"] = "flight"
+    # "paired" starts with carry. The camera loop can additionally witness
+    # a separate reception in the source frames when a run closes.
+    catch_matching: Literal["flight", "time", "persistent", "shared", "carry", "paired"] = "flight"
     # Left-edge guard (symmetric with the freeze horizon's right-edge guard):
     # an arc whose t_start falls within `edge_pad` of the window's trailing
     # cut (`now - window_s`) had its early history trimmed by the sliding
@@ -246,6 +248,8 @@ class RealtimeAnalyzer:
         self.pending_catch_times: tuple[float, ...] = ()
         self._preview_previous: tuple[float, ...] = ()
         self.capture_drop_candidates = False
+        self._paired_landings: list[Arc] = []
+        self.check_parallel: Callable[[SessionResult, Arc], Arc | None] | None = None
         self.on_catch_confirmed: Callable[[CatchEvent, Arc, float], None] | None = None
         self.drop_candidate_snapshot: dict | None = None
         self._analysis_sequence = 0
@@ -367,10 +371,14 @@ class RealtimeAnalyzer:
 
     def _analyze(self, *, freeze: float, drop_freeze: float) -> None:
         t0 = time.perf_counter()
-        use_members = self.cfg.catch_matching in ("shared", "carry")
+        use_members = self.cfg.catch_matching in ("shared", "carry", "paired")
         token = record_members.set(use_members)
         try:
-            session = analyze_detections(list(self._buffer), self.cfg.analyze, whole_recording=False)
+            rejected: list[Arc] = []
+            options = {"rejected_parallel": rejected} if self.check_parallel else {}
+            session = analyze_detections(
+                list(self._buffer), self.cfg.analyze, whole_recording=False, **options,
+            )
         finally:
             record_members.reset(token)
 
@@ -494,17 +502,27 @@ class RealtimeAnalyzer:
             )
 
         self.pending_catch_times = ()
-        if self.cfg.catch_matching in ("flight", "carry"):
+        if self.cfg.catch_matching in ("flight", "carry", "paired"):
             by_id = {a.id: a for a in session.arcs}
             thrown, caught = ([_CatchObservation(e, by_id[e.arc_id], hand_line, self._source_frame,
                                                  self._now) for e in events]
                               for events in (throws, catches))
-            if self.cfg.catch_matching == "carry":
+            if self.cfg.catch_matching in ("carry", "paired"):
                 # IDs identify fits only inside this window. Exclude their
                 # pending events and previews. Earlier confirmations stand.
                 carries = self._carry_ids(thrown, caught)
                 thrown = [o for o in thrown if o.arc.id not in carries]
                 caught = [o for o in caught if o.arc.id not in carries]
+            if self._paired_landings:
+                # The detached point can age out first, exposing the same
+                # flight again. Match its observed samples, never proximity
+                # to another reception in the same hand.
+                self._paired_landings = [
+                    a for a in self._paired_landings if a.t_end >= left_edge - _CLOCK_EPS_S
+                ]
+                caught = [o for o in caught if not any(
+                    self._same_members(a, o.arc) for a in self._paired_landings
+                )]
             self._confirm_flights("throw", thrown, self._now - freeze)
             accepted = self._confirm_flights("catch", caught, self._now - freeze)
             if self.preview_catches:
@@ -627,6 +645,9 @@ class RealtimeAnalyzer:
             if self._pending_close_t is None:
                 self._pending_close_t = self._now
             elif self._now - self._pending_close_t > self.RUN_CLOSE_DEBOUNCE_S + _CLOCK_EPS_S:
+                if (self.check_parallel and len(rejected) == 1 and not truncated_ids
+                        and not self._unsaved_drops and self.cfg.catch_matching == "paired"):
+                    self._check_last_landing(self.check_parallel(ema_session, rejected[0]), hand_line)
                 self._close_run("close")
 
         self._last_state = RealtimeState(
@@ -644,6 +665,25 @@ class RealtimeAnalyzer:
             window_arcs=session.arcs,
             last_analysis_ms=(time.perf_counter() - t0) * 1000.0,
         )
+
+    def _check_last_landing(self, flight: Arc | None, hand: float) -> None:
+        # Only after the decision to close. Keep this separate from time
+        # and place matching, carry suppression, throw timing and liveness.
+        if flight is None or self._run_start is None or flight.t_start < self._run_start:
+            return
+        _, catches = derive_events([flight], hand)
+        if not catches:
+            return
+        event = catches[0]
+        observation = _CatchObservation(event, flight, hand, self._source_frame, self._now)
+        if (not self._confirmed["catch"] or event.t <= max(self._confirmed["catch"])
+                or any(self._same_members(a, flight) for a in self._paired_landings)
+                or any(self._same_event(observation, prior) for prior in self._issued_flights["catch"])):
+            return
+        self._paired_landings.append(flight.model_copy())
+        self._confirmed["catch"].append(event.t)
+        if self.on_catch_confirmed is not None:
+            self.on_catch_confirmed(event, flight, hand)
 
     def _same_members(self, old: Arc, new: Arc) -> bool:
         """Use the points that built each fit, including both sides of the apex."""
