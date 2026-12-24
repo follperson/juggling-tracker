@@ -439,6 +439,12 @@ these drops and now finds 92. Neither version reports a false one.
   live.
 - Live counting lost one of its matches on the labelled clips and gained another. The lost catch
   was in a run that reached the minimum of three throws only through a second box.
+- One real drop in a saved practice video is no longer found offline. Live counting still finds
+  it. The fitted gravity of this fall was less than 1% above the lower limit of `_gravity_prune`.
+  One more real flight in the recording raises the median, and with it the limit.
+- In the saved practice videos live counting gains five real catches and loses two. In one case
+  the new flights move the hand line of a window. In the other, the later of two flights is found
+  too late to count.
 - Balls that cross between hands less than about three ball widths apart still count as one.
 - Recordings without boxes gain only from the change of the period.
 
