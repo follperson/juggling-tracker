@@ -22,11 +22,12 @@ FRAME_RATES = [24.0, 30.0, 60.0]
 
 
 def _pairs(apart, *, cross=False, fps=30.0, echo=False, boxes=True, balls=(0, 1), seen=None,
-           hand=False):
+           hand=False, miss=False):
     """Both hands throw every BEAT seconds and carry the balls in between.
 
     ``seen`` limits ball 1 to that part of its flights. ``hand`` adds a box on the
     hand that threw ball 0. It swings up under the ball and is back sooner.
+    With ``miss`` ball 1 falls on after its last flight.
     """
     rng = random.Random(0)
     hands = (0.5 - apart / 2, 0.5 + apart / 2)
@@ -37,13 +38,14 @@ def _pairs(apart, *, cross=False, fps=30.0, echo=False, boxes=True, balls=(0, 1)
         for ball in (0, 1):
             here = hands[int(ball + n) % 2 if cross else ball]
             there = 1.0 - here if cross else here
-            if s <= FLIGHT:
+            missed = miss and ball == 1 and n == PAIRS - 1
+            if s <= FLIGHT or missed:
                 x, y = here + (there - here) * s / FLIGHT, HAND - G / 2 * s * (FLIGHT - s)
             else:
                 x, y = there, HAND + 0.03 * math.sin(math.pi * (s - FLIGHT) / (BEAT - FLIGHT))
             x, y = x + rng.gauss(0, 0.05 * BALL_W), y + rng.gauss(0, 0.05 * BALL_H)
             second = rng.random() < 0.8
-            if ball not in balls or (
+            if ball not in balls or y > 1 or (
                     ball == 1 and seen and not seen[0] <= s / FLIGHT <= seen[1]):
                 continue
             dets.append(Detection(frame_idx=i, t=i / fps, x=x, y=y, confidence=0.9, **box))
@@ -51,8 +53,8 @@ def _pairs(apart, *, cross=False, fps=30.0, echo=False, boxes=True, balls=(0, 1)
                 dets.append(Detection(frame_idx=i, t=i / fps, x=x + 0.6 * BALL_W,
                                       y=y + 0.5 * BALL_H, confidence=0.3, **box))
         if hand:
-            swing = 0.7 * FLIGHT
-            y = HAND + G / 2 * (s - swing) * (s if s <= swing else 0.4 * (BEAT - s))
+            swing = 0.65 * FLIGHT
+            y = HAND - 0.04 + G / 2 * (s - swing) * (s if s <= swing else 0.4 * (BEAT - s))
             dets.append(Detection(frame_idx=i, t=i / fps, x=hands[0] + rng.gauss(0, 0.05 * BALL_W),
                                   y=y + rng.gauss(0, 0.05 * BALL_H), confidence=0.5, **box))
     return dets
@@ -107,6 +109,14 @@ def test_a_second_box_on_each_of_two_balls_does_not_count(apart):
     assert (_offline(dets), _live(dets)) == (2 * PAIRS, (2 * PAIRS, 0))
 
 
+@pytest.mark.parametrize("apart", [0.07, 0.13])
+def test_a_miss_does_not_hide_the_ball_caught_beside_it(apart):
+    dets = _pairs(apart, miss=True)
+    session = analyze_detections(dets)
+    assert (len(landing_catches(session)), len(session.drops)) == (2 * PAIRS - 1, 1)
+    assert _live(dets) == (2 * PAIRS - 1, 1)
+
+
 def test_a_hand_that_swings_under_a_ball_does_not_count():
     dets = _pairs(0.2, balls=(0,), hand=True)
     assert (_offline(dets), _live(dets)) == (PAIRS, (PAIRS, 0))
@@ -145,18 +155,22 @@ def test_a_flight_that_ends_in_the_air_beside_a_whole_one_does_not_move_the_hand
     assert session.hand_line_y == pytest.approx(HAND, abs=0.02)
 
 
-@pytest.mark.parametrize("start, end, overlap, together", [
-    (0.1, 1.1, True, True),
-    (0.4, 1.4, False, False),
-    (0.0, 0.7, True, False),  # a shorter flight beside a whole one
+@pytest.mark.parametrize("start, end, back, overlap, together", [
+    (0.1, 1.1, 1.0, True, True),
+    (0.4, 1.4, 1.0, False, False),
+    (0.0, 0.7, 0.7, True, False),  # a hand that is back before the ball
+    (0.0, 1.6, 1.0, True, True),  # a missed ball that falls on
 ])
-def test_flights_side_by_side_share_most_of_their_time(start, end, overlap, together):
-    first, second = _flight(0, 0.4), _flight(1, 0.5)
+def test_flights_side_by_side_share_most_of_their_time(start, end, back, overlap, together):
+    """The second flight is back at the height of its throw after ``back`` flight times."""
+    first, second = _flight(0, 0.4), _flight(1, 0.4 + 2 * BALL_W)
     second.t_start, second.t_end = start * FLIGHT, end * FLIGHT
+    second.by = -G / 2 * back * FLIGHT
     ball = (BALL_W, BALL_H)
     assert side_by_side(first, second, ball) is overlap
     assert side_by_side(first, second, ball, together=True) is together
-    assert len(dedup_parallel_arcs([first, second], ball=ball)) == 2 - (overlap and not together)
+    kept = dedup_parallel_arcs([first, second], ball=ball)
+    assert len(kept) == 2 - (overlap and not together)
 
 
 def test_ball_box_ignores_detections_without_a_box():

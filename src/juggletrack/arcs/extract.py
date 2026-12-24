@@ -366,17 +366,24 @@ def side_by_side(a: Arc, b: Arc, ball: tuple[float, float] | None, samples: int 
     the time that both are seen, in ball widths across and ball heights down.
 
     Both flights must show their top. A shorter piece can belong to any flight
-    near it. They must also share most of the shorter flight, or most of both
-    with ``together``. A hand that swings under a ball makes a flight of its
-    own, but a shorter one, while balls thrown together land together.
+    near it. They must also share most of the shorter flight.
+
+    ``together`` asks for two balls thrown at the same time. The longer flight
+    must then come down to where the shorter one ends at about the same time.
+    A hand that swings up under a ball also looks like a flight, but it is back
+    while the ball is still in the air. A missed ball only falls on further.
 
     Without boxes (``ball`` is None) the answer is no.
     """
-    lo, hi = max(a.t_start, b.t_start), min(a.t_end, b.t_end)
-    needed = (max if together else min)(a.duration(), b.duration())
-    if ball is None or hi - lo <= ARC_DEDUP_OVERLAP_FRAC * needed:
+    if ball is None or not all(f.ay > 0 and f.t_start < f.apex_t() < f.t_end for f in (a, b)):
         return False
-    if not all(f.ay > 0 and f.t_start < f.apex_t() < f.t_end for f in (a, b)):
+    shorter, longer = sorted((a, b), key=Arc.duration)
+    needed = shorter.duration()
+    if together:
+        _, down = hand_line_crossings(longer, shorter.y_at(shorter.t_end))
+        needed = max(needed, down - longer.t_start)
+    lo, hi = max(a.t_start, b.t_start), min(a.t_end, b.t_end)
+    if hi - lo <= ARC_DEDUP_OVERLAP_FRAC * needed:
         return False
     w, h = ball
     return float(np.mean([
