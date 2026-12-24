@@ -104,7 +104,7 @@ def _fit(arr: np.ndarray, arc_id: int) -> Arc:
             f"points all at t={t0!r}"
         )
     w = arr[:, 3]
-    (ay, by, cy), (bx, cx) = _parabola_and_line(dt, arr[:, 1], arr[:, 2], w)
+    (ay, by, cy), (bx, cx) = parabola_and_line(dt, arr[:, 1], arr[:, 2], w)
     resid = (ay * dt * dt + by * dt + cy) - arr[:, 2]
     # polyfit minimizes sum((w*resid)^2), so the consistent diagnostic
     # averages resid^2 with weights w^2 (uniform-confidence data unaffected).
@@ -121,7 +121,7 @@ def _fit(arr: np.ndarray, arc_id: int) -> Arc:
     return result
 
 
-def _parabola_and_line(
+def parabola_and_line(
     dt: np.ndarray, x: np.ndarray, y: np.ndarray, w: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
     """``np.polyfit(dt, y, 2, w=w)`` and ``np.polyfit(dt, x, 1, w=w)``, to the last bit.

@@ -18,7 +18,7 @@ from statistics import median
 
 import numpy as np
 
-from juggletrack.arcs.fit import step_memory, values_of
+from juggletrack.arcs.fit import parabola_and_line, step_memory, values_of
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import hand_line_crossings
 from juggletrack.types import Arc, Detection
@@ -53,6 +53,9 @@ _STOP_SHARE = 0.6
 # Distance in x that tells the two hands apart. A hand stays within it while it stops a ball.
 _HAND_REACH = 0.1
 
+# Most boxes times paths compared in one array operation.
+_BLOCK_CELLS = 500_000
+
 
 @dataclass(frozen=True)
 class _Fall:
@@ -81,42 +84,46 @@ class _Fall:
         )
 
 
-def _path_from(boxes: np.ndarray, frame_starts: np.ndarray, first: int, gravity: float,
-               tol: float, frames: int) -> tuple[np.ndarray, int] | None:
-    """The best supported descending path of known gravity from ``first``: its
-    rows, and the number of frames that show it. None unless that is more than
-    ``frames``. Each frame's rows begin at one of ``frame_starts``."""
-    starts = frame_starts[np.searchsorted(frame_starts, first, side="right") - 1:]
-    if len(starts) <= frames:
-        return None
-    begin = starts[0]
-    starts = starts - begin
-    t, x, y = boxes[begin:, 0], boxes[begin:, 1], boxes[begin:, 2]
-    dt = t - boxes[first, 0]
-    second = np.flatnonzero((dt > _SEED_SPAN_S[0]) & (dt <= _SEED_SPAN_S[1]))
-    vx = (x[second] - boxes[first, 1]) / dt[second]
-    vy = (y[second] - boxes[first, 2]) / dt[second] - gravity * dt[second]
-    descends = vy > -0.15
-    vx, vy = vx[descends, None], vy[descends, None]
-    near = ((np.abs(boxes[first, 1] + vx * dt - x) < tol)
-            & (np.abs(boxes[first, 2] + vy * dt + gravity * dt**2 - y) < tol))
-    seen = np.logical_or.reduceat(near, starts, axis=1)
-    support = seen.sum(axis=1)
-    if not (support > frames).any():
-        return None
-    best = None
-    for path in np.argsort(-near.sum(axis=1), kind="stable"):
-        if support[path] <= frames:
-            continue
-        shown = np.flatnonzero(seen[path])
-        dropouts = np.flatnonzero(np.diff(t[starts[shown]]) > _MAX_DROPOUT_S)
-        if len(dropouts):
-            shown = shown[:dropouts[0] + 1]
-        if len(shown) > frames:
-            frames = len(shown)
-            end = np.searchsorted(t, t[starts[shown[-1]]], side="right")
-            best = begin + np.flatnonzero(near[path, :end])
-    return None if best is None else (best, frames)
+def _best_path(boxes: np.ndarray, firsts: np.ndarray, gravity: float,
+               tol: float) -> tuple[np.ndarray, int] | None:
+    """The best supported descending path of known gravity from one of ``firsts``:
+    its rows and its first box. The first of equally good ones, and None if fewer
+    than `_MIN_FRAMES` frames show it."""
+    t, x, y = boxes[:, 0], boxes[:, 1], boxes[:, 2]
+    frame_starts = np.flatnonzero(np.diff(t, prepend=-np.inf))
+    best, frames = None, _MIN_FRAMES - 1
+    # A first box has fewer second boxes than there are boxes.
+    block = max(1, _BLOCK_CELLS // max(1, len(boxes)) ** 2)
+    for begin in range(0, len(firsts), block):
+        first = firsts[begin : begin + block]
+        dt = t - t[first, None]
+        # A path for each first box and each second box
+        start, second = np.nonzero((dt > _SEED_SPAN_S[0]) & (dt <= _SEED_SPAN_S[1]))
+        step = dt[start, second]
+        first = first[start]
+        vx = (x[second] - x[first]) / step
+        vy = (y[second] - y[first]) / step - gravity * step
+        descends = vy > -0.15
+        first, vx, vy = first[descends, None], vx[descends, None], vy[descends, None]
+        dt = dt[start[descends]]
+        near = ((dt >= 0)
+                & (np.abs(x[first] + vx * dt - x) < tol)
+                & (np.abs(y[first] + vy * dt + gravity * dt**2 - y) < tol))
+        seen = np.logical_or.reduceat(near, frame_starts, axis=1)
+        support = seen.sum(axis=1)
+        order = np.lexsort((-near.sum(axis=1), first[:, 0]))
+        for path in order[support[order] > frames].tolist():
+            if support[path] <= frames:
+                continue
+            shown = np.flatnonzero(seen[path])
+            dropouts = np.flatnonzero(np.diff(t[frame_starts[shown]]) > _MAX_DROPOUT_S)
+            if len(dropouts):
+                shown = shown[:dropouts[0] + 1]
+            if len(shown) > frames:
+                frames = len(shown)
+                end = np.searchsorted(t, t[frame_starts[shown[-1]]], side="right")
+                best = np.flatnonzero(near[path, :end]), int(first[path, 0])
+    return best
 
 
 def _fall_after(arc: Arc, arcs: list[Arc], boxes: np.ndarray, gravity: float,
@@ -155,20 +162,18 @@ def _find_fall(arc: Arc, others: list[Arc], after: np.ndarray, gravity: float,
     lead = after[:, 2] - y_end - arc.vy_at(arc.t_end) * dt - gravity * dt**2
     offset = np.hypot(after[:, 1] - x_end, np.maximum(0.0, lead))
 
-    best, start, frames = None, 0, _MIN_FRAMES - 1
-    frame_starts = np.flatnonzero(np.diff(after[:, 0], prepend=-np.inf))
-    for first in np.flatnonzero((dt <= _START_WINDOW_S) & (offset <= _START_REACH)):
-        path = _path_from(after, frame_starts, first, gravity, tol, frames)
-        if path is not None:
-            (best, frames), start = path, first
-    if best is None:
+    path = _best_path(
+        after, np.flatnonzero((dt <= _START_WINDOW_S) & (offset <= _START_REACH)), gravity, tol)
+    if path is None:
         return None
+    best, start = path
     t, x, y, confidence = after[best].T
     dt = t - t[0]
     weight = np.maximum(confidence, 0.05)
+    parabola, line = parabola_and_line(dt, x, y, weight)
     return _Fall(
         rows=tuple(source[best].tolist()), times=tuple(np.unique(t).tolist()),
-        x=np.polyfit(dt, x, 1, w=weight), y=np.polyfit(dt, y, 2, w=weight),
+        x=line, y=parabola,
         start_vy=float(np.polyfit(dt, y - gravity * dt**2, 1, w=weight)[0]),
         offset=float(offset[start]),
     )
