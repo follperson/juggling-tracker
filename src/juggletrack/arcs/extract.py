@@ -6,7 +6,7 @@ switches upstream cannot corrupt results (spec section 4).
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from operator import attrgetter
 from typing import Literal, NamedTuple
 
@@ -456,6 +456,24 @@ def _coefficients(s, sy, sx, minors):
     return ay, by, cy, bx, cx
 
 
+def _solve_each(
+    total: Callable[[np.ndarray], np.ndarray],
+    dt: np.ndarray, x: np.ndarray, y: np.ndarray, w: np.ndarray,
+) -> tuple[np.ndarray, tuple[np.ndarray, ...]]:
+    """Closed-form fits to many sets of points at once. ``total`` adds up a value
+    per point over each set. Returns each set's sum of w^2 and its coefficients,
+    NaN where `_Moments.solve` would give None."""
+    powers = [w * w]
+    for _ in range(4):
+        powers.append(powers[-1] * dt)
+    s = [total(p) for p in powers]
+    *minors, det = _minors(*s)
+    det = np.where(np.isfinite(det) & (det > _least_determinant(*s)), det, np.nan)
+    c11 = np.where(np.isnan(det), np.nan, minors[0])
+    sy, sx = [total(p * y) for p in powers[:3]], [total(p * x) for p in powers[:2]]
+    return s[0], _coefficients(s, sy, sx, (c11, *minors[1:], det))
+
+
 class _Moments:
     """Weighted power sums ``s[k] = sum(w^2 dt^k)`` (k = 0..4),
     ``sy[k] = sum(w^2 dt^k y)`` (k = 0..2) and ``sx[k] = sum(w^2 dt^k x)``
@@ -506,15 +524,9 @@ class _Moments:
             return None
         return _coefficients(self.s, self.sy, self.sx, minors)
 
-    def fit_residuals(self, pts: np.ndarray) -> tuple[float, np.ndarray] | None:
-        """Fit residuals from the running sums, or None for an unstable solve."""
-        fit = self.solve()
-        if fit is None:
-            return None
-        ay, by, cy, bx, cx = fit
-        dt = pts[:, 0] - self.t0
-        ry = ((ay * dt + by) * dt + cy - pts[:, 2]) * pts[:, 3]
-        return math.sqrt(float(ry @ ry) / self.s[0]), bx * dt + cx - pts[:, 1]
+
+# Prefixes of a fragment tested in one array operation.
+_PREFIXES = 32
 
 
 class _EnclosedFlight(NamedTuple):
@@ -1017,39 +1029,44 @@ def _ballistic_pieces(
 ) -> Iterator[list[int]]:
     """`_split_ballistic`'s pieces in order, each as soon as it is cut. Every
     point of ``idxs`` is in exactly one, so some are shorter than four."""
-    cur: list[int] = []
     rows = arr[idxs]
     margin = _exact_margin(rows) if margin is None else margin
-    memory = step_memory.get()
-    for k, (i, row) in enumerate(zip(idxs, rows.tolist())):
-        if not cur:
-            mom = _Moments(row[0])
-        cur.append(i)
-        mom.add(*row)
-        if len(cur) >= 4:
-            # cur is always the run of idxs ending at k, so its rows are a slice
-            piece = rows[k + 1 - len(cur) : k + 1]
-            # A fragment that grows is scanned again from its start in every live window.
-            holds = _is_one_piece(piece, mom, resid_tol, margin) if memory is None else memory.recall(
-                ("piece", resid_tol, piece.tobytes()),
-                lambda: _is_one_piece(piece, mom, resid_tol, margin),
-            )
-            if not holds:
-                yield cur[:-1]
-                cur = [i]
-                mom = _Moments(row[0])
-                mom.add(*row)
-    if cur:
-        yield cur
+    start = 0
+    while len(rows) - start >= 4:
+        size = 4  # rows[start : start + size] is the piece to test next
+        holds = True
+        while holds and start + size <= len(rows):
+            tested = (size - 4) % _PREFIXES
+            if tested == 0:
+                y_rmse, x_max = _prefix_misses(rows[start : start + size + _PREFIXES - 1], size)
+                clear = (y_rmse <= resid_tol - margin) & (x_max <= 2 * resid_tol - margin)
+            holds = clear[tested] or _is_one_piece(rows[start : start + size], resid_tol)
+            if holds:
+                size += 1
+        if holds:
+            break
+        yield idxs[start : start + size - 1]
+        start += size - 1
+    if start < len(rows):
+        yield idxs[start:]
 
 
-def _is_one_piece(pts: np.ndarray, mom: _Moments, resid_tol: float, margin: float) -> bool:
-    """Whether one parabola and one x(t) line explain ``pts``, whose running sums are ``mom``."""
-    fast = mom.fit_residuals(pts)
-    if fast is not None:
-        y_rmse, x_res = fast
-        if y_rmse <= resid_tol - margin and np.abs(x_res).max() <= 2 * resid_tol - margin:
-            return True
+def _prefix_misses(rows: np.ndarray, shortest: int) -> tuple[np.ndarray, np.ndarray]:
+    """The closed-form fits to the first ``shortest`` rows, to one row more, and so
+    on to all of them: the weighted y-rmse and the largest x-residual of each. NaN
+    where the sums cannot be solved. ``rows`` ascend in time."""
+    t, x, y, w = rows.T
+    dt = t - t[0]
+    weight, (ay, by, cy, bx, cx) = _solve_each(lambda v: np.cumsum(v)[shortest - 1 :], dt, x, y, w)
+    inside = np.tri(len(weight), len(rows), shortest - 1)
+    with np.errstate(invalid="ignore"):
+        y_res = (np.outer(ay, dt * dt) + np.outer(by, dt) + cy[:, None] - y) * w * inside
+        x_res = np.abs(np.outer(bx, dt) + cx[:, None] - x) * inside
+        return np.sqrt((y_res * y_res).sum(axis=1) / weight), x_res.max(axis=1)
+
+
+def _is_one_piece(pts: np.ndarray, resid_tol: float) -> bool:
+    """Whether one parabola and one x(t) line explain ``pts``."""
     arc = fit_arc(pts)
     # Known gap: some crossing-ball fusions are invisible to both curvature
     # and the incremental x-line check here; next locus would be _link_fragments.
@@ -1252,21 +1269,13 @@ def _ruled_out(arr: np.ndarray, arcs: list[Arc], pairs: np.ndarray, lo: np.ndarr
         return np.repeat(per_pair, count)
 
     dt = t - each(t[starts])  # a pair's rows ascend in time
-    powers = [w * w]
-    for _ in range(4):
-        powers.append(powers[-1] * dt)
-    s = [total(p) for p in powers]
-    # A pair whose sums cannot be solved divides by zero here and is not ruled out.
-    with np.errstate(all="ignore"):
-        minors = _minors(*s)
-        solved = np.isfinite(minors[-1]) & (minors[-1] > _least_determinant(*s))
-        ay, by, cy, bx, cx = _coefficients(
-            s, [total(p * y) for p in powers[:3]], [total(p * x) for p in powers[:2]], minors)
-        y_res = ((each(ay) * dt + each(by)) * dt + each(cy) - y) * w
-        x_res = each(bx) * dt + each(cx) - x
-        misses = ((np.sqrt(total(y_res * y_res) / s[0]) > resid_tol + margin)
-                  | (np.sqrt(total(x_res * x_res) / count) > 2 * resid_tol + margin))
-    ruled_out[~ruled_out] = solved & misses
+    weight, (ay, by, cy, bx, cx) = _solve_each(total, dt, x, y, w)
+    y_res = ((each(ay) * dt + each(by)) * dt + each(cy) - y) * w
+    x_res = each(bx) * dt + each(cx) - x
+    # NaN misses nothing, so a pair whose sums cannot be solved is not ruled out.
+    misses = ((np.sqrt(total(y_res * y_res) / weight) > resid_tol + margin)
+              | (np.sqrt(total(x_res * x_res) / count) > 2 * resid_tol + margin))
+    ruled_out[~ruled_out] = misses
     return ruled_out
 
 

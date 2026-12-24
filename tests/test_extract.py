@@ -15,6 +15,7 @@ from juggletrack.arcs.extract import (
     _keeps_falling,
     _link_fragments,
     _merge_pass,
+    _prefix_misses,
     _merge_preserves_arc,
     _Moments,
     _seed_pieces,
@@ -1589,7 +1590,7 @@ def test_split_matches_reference_when_a_statistic_ties_its_threshold(stat):
 
 
 @pytest.mark.parametrize("seed", range(20))
-def test_running_moments_reproduce_fit_arc_on_every_prefix(seed):
+def test_prefix_misses_reproduce_fit_arc_on_every_prefix(seed):
     """A wrong x line can have a smaller max residual than fit_arc's, so the
     running sums must reproduce fit_arc's statistics, not merely bound them."""
     rng = np.random.default_rng(seed)
@@ -1599,17 +1600,12 @@ def test_running_moments_reproduce_fit_arc_on_every_prefix(seed):
     y = 0.7 - 1.8 * dt + 4.0 * dt**2 + rng.normal(0, 0.01, n)
     x = 0.3 + 0.2 * dt + 0.01 * rng.standard_t(2, n)
     rows = np.column_stack([t, x, y, rng.uniform(0.05, 1.0, n)])
-    mom = _Moments(rows[0, 0])
-    for k, row in enumerate(rows.tolist()):
-        mom.add(*row)
-        if k < 3:
-            continue
-        pts = rows[: k + 1]
-        fast = mom.fit_residuals(pts)
-        assert fast is not None, k
-        arc = fit_arc(pts)
-        assert fast[0] == pytest.approx(arc.rmse, rel=1e-9), k
-        np.testing.assert_allclose(np.abs(fast[1]), x_residuals(arc, pts), rtol=1e-9, atol=1e-12)
+    y_rmse, x_max = _prefix_misses(rows, 4)
+    assert len(y_rmse) == len(x_max) == n - 3
+    for k in range(4, n + 1):
+        arc = fit_arc(rows[:k])
+        assert y_rmse[k - 4] == pytest.approx(arc.rmse, rel=1e-9), k
+        assert x_max[k - 4] == pytest.approx(x_residuals(arc, rows[:k]).max(), rel=1e-9), k
 
 
 def _split_flight(seed, *, y_step, x_step, overlap):
