@@ -12,6 +12,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -82,22 +83,27 @@ class PracticeScore:
     """Keep practice adjustments separate from automatic confirmations."""
 
     primary_runs: tuple[RunRecord, ...] = ()
-    # None adjusts only the total. A run index stays put across late catches,
-    # another streak and a later undo.
-    _edits: list[int | None] = field(default_factory=list)
+    # Integers address a specific primary run. Total-only edits and streak
+    # edits share a single undo order, even across breaks.
+    _edits: list[int | Literal["catch", "drop"]] = field(default_factory=list)
 
     @property
     def removed(self) -> int:
-        return len(self._edits)
+        """Number of catches removed, including streak corrections."""
+        return len(self._edits) - self.removed_drops
+
+    @property
+    def removed_drops(self) -> int:
+        return self._edits.count("drop")
 
     @property
     def primary_run_catches(self) -> list[int] | None:
         """Practice counts in primary record order, only for streak edits."""
-        if not any(index is not None for index in self._edits):
+        if not any(isinstance(index, int) for index in self._edits):
             return None
         counts = [run.catches for run in self.primary_runs]
         for index in self._edits:
-            if index is not None:
+            if isinstance(index, int):
                 counts[index] -= 1
         return counts
 
@@ -111,16 +117,18 @@ class PracticeScore:
             return
         if key == ord("u") and self._edits:
             self._edits.pop()
+        elif key == ord("d") and self.removed_drops < state.drops_total:
+            self._edits.append("drop")
         elif self.removed < state.catches_total:
             if key == ord("-"):
-                self._edits.append(None)
+                self._edits.append("catch")
             elif key == ord("s") and self._can_adjust_last():
                 self._edits.append(len(self.primary_runs) - 1)
 
     def remove_hint(self) -> str:
         if self._can_adjust_last():
-            return "[-] total -1  [s] last primary run & total -1"
-        return "[-] total -1"
+            return "[-] catch -1  [s] last primary run & total -1"
+        return "[-] catch -1"
 
     def hint(self, state: RealtimeState) -> str:
         if state.run_active or not state.catches_total:
@@ -128,7 +136,24 @@ class PracticeScore:
         if not self.removed:
             return self.remove_hint()
         score = state.catches_total - self.removed
-        return f"Practice {score}  [u] undo"
+        return f"Practice {score} catches"
+
+    def hints(self, state: RealtimeState) -> list[str]:
+        if state.run_active:
+            return []
+        lines = []
+        if self._edits:
+            kind = "drop" if self._edits[-1] == "drop" else "catch"
+            lines.append(f"[u] undo {kind} edit")
+        if self.removed_drops:
+            lines.append(f"Practice drops {state.drops_total - self.removed_drops}")
+        if self.removed_drops < state.drops_total:
+            lines.append("[d] drop -1")
+        if catch_hint := self.hint(state):
+            lines.append(catch_hint)
+            if 0 < self.removed < state.catches_total:
+                lines.append(self.remove_hint())
+        return lines
 
 
 # Consecutive failed reads a webcam is allowed before it counts as gone: a
@@ -518,10 +543,7 @@ def run_live(
             if run_history and not state.run_active:
                 hud.append(f"Best primary run: {best_run} catches")
             if display and practice is not None:
-                if hint := practice.hint(state):
-                    hud.insert(1, hint)
-                    if 0 < practice.removed < state.catches_total:
-                        hud.insert(2, practice.remove_hint())
+                hud[1:1] = practice.hints(state)
                 if counts := practice.primary_run_catches:
                     recent = ", ".join(str(c) for c in counts[-5:])
                     hud.append(f"Practice runs: {recent}  best {max(counts)}")
