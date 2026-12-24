@@ -82,6 +82,11 @@ class YOLODetector:
         # Exported weights can be fixed to one image for each call.
         self.batch_size = GPU_BATCH if on_gpu and model_path.endswith(".pt") else 1
 
+    def can_skip_batch(self, first_idx: int) -> bool:
+        # Keep startup on the original first GPU batch. Otherwise startup
+        # time alone could trigger single-frame retries inside the selection.
+        return self.batch_size == 1 or first_idx != 0
+
     def detect(self, frame: np.ndarray, frame_idx: int, t: float) -> list[Detection]:
         return self.detect_batch([(frame_idx, t, frame)])
 
