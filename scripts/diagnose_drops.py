@@ -52,7 +52,8 @@ def main() -> None:
             ],
             "limitation": (
                 "Standard-run estimates use saved spans and the session hand height. "
-                "A saved drop may already truncate a span and its bounce search window. "
+                "A saved drop may already truncate a span. The bounce search covers all "
+                "flights of the run. "
                 "Recovered runs with local hand heights are not re-derived. "
                 "Recorded events are retained verbatim; estimates are not corrections."
             ),
