@@ -13,6 +13,9 @@ AUDITED = """[lab]
 audited = 2026-01-01
 [new]
 title = "nobody has looked at these labels"
+[bad]
+audited = 2026-01-01
+rejected = "every tenth box is wrong"
 """
 
 
@@ -53,6 +56,11 @@ def test_a_good_list_has_no_problems(build):
 def test_a_source_nobody_audited_is_named(build):
     [problem] = build(GOOD, ("train", "c", "new", ["", BALL]), ("val", "b", "other", [BALL]))
     assert "never audited: new, other" in problem
+
+
+def test_a_source_rejected_after_its_audit_is_named_with_the_reason(build):
+    [problem] = build(GOOD, ("train", "c", "bad", ["", BALL]), VAL)
+    assert "rejected after an audit: bad (every tenth box is wrong)" in problem
 
 
 def test_a_recording_in_both_splits_is_named(build):

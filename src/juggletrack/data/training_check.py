@@ -58,9 +58,7 @@ def check_training_data(
         return [f"{known_path} is missing, so no picture can be traced to its recording"]
     known = json.loads(known_path.read_text())
     prefixes = sorted(known, key=len, reverse=True)
-    audited = {
-        name for name, source in tomllib.loads(sources.read_text()).items() if source.get("audited")
-    }
+    audits = tomllib.loads(sources.read_text())
 
     # A build with one recording validates on its own training pictures. That is
     # a smoke test, and data/dataset.py documents it.
@@ -69,7 +67,7 @@ def check_training_data(
         splits["val"] = _pictures(root, config["val"])
 
     problems = []
-    unknown, unlabelled, unaudited, held_back = set(), set(), set(), set()
+    unknown, unlabelled, unaudited, rejected, held_back = (set() for _ in range(5))
     splits_of = defaultdict(set)
     ball_free = 0
     for split, pictures in splits.items():
@@ -80,8 +78,11 @@ def check_training_data(
             else:
                 origin = known[prefix]
                 splits_of[origin["recording"]].add(split)
-                if origin["source"] not in audited:
+                audit = audits.get(origin["source"], {})
+                if "audited" not in audit:
                     unaudited.add(origin["source"])
+                elif "rejected" in audit:
+                    rejected.add(f"{origin['source']} ({audit['rejected']})")
                 if origin.get("test"):
                     held_back.add(origin["recording"])
             label = _label(picture)
@@ -94,6 +95,8 @@ def check_training_data(
         problems.append(f"no recording known for {_some(unknown)}: add them to {known_path}")
     if unaudited:
         problems.append(f"labels never audited: {_some(unaudited)} (see docs/training-data.md)")
+    if rejected:
+        problems.append(f"rejected after an audit: {_some(rejected)}")
     if held_back:
         problems.append(f"test recordings in use: {_some(held_back)}")
     if both := {recording for recording, used in splits_of.items() if len(used) > 1}:

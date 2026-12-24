@@ -6,6 +6,7 @@
 # missing    share of the balls without a box
 # wrong      share of the boxes with no ball in them
 # shifted    share of the boxes that sit beside their ball
+# rejected   why the check refuses the source although it was audited
 
 [meschke]
 title = "Stephen Meschke Juggling Data Set, one man, mostly on one sports court"
@@ -24,3 +25,40 @@ pictures = 100
 missing = 0.017
 wrong = 0.012
 shifted = 0.0
+
+[universe]
+title = "Roboflow Universe project juggling-balls, about ten places, one person filming"
+labels = "boxes from the project, missing ones added"
+audited = 2026-12-24
+pictures = 60
+missing = 0.036
+wrong = 0.0
+shifted = 0.006
+
+[outdoor]
+title = "One garden clip with tennis balls"
+labels = "model proposals, corrected by a reader"
+audited = 2026-12-24
+pictures = 60
+missing = 0.006
+wrong = 0.006
+shifted = 0.006
+
+[tutorial]
+title = "One Creative Commons video tutorial"
+labels = "model proposals, corrected by a reader"
+audited = 2026-12-24
+pictures = 60
+missing = 0.0
+wrong = 0.0
+shifted = 0.0
+
+[one-cycle]
+title = "One clip of one throwing cycle"
+labels = "boxes from an online project"
+audited = 2026-12-24
+pictures = 60
+missing = 0.053
+wrong = 0.107
+shifted = 0.031
+rejected = "the worst labels of all sources, pictures squeezed, noise burnt in"
