@@ -379,6 +379,62 @@ phone clips gain one true catch and lose one false drop, offline and live.
 - Without boxes an upright recording gains almost nothing. Three balls thrown 0.34 m in 0.5 s
   still need a picture 1.4 m wide.
 
+## Two balls thrown at the same time
+
+Measured on 2026-12-23 and 2026-12-24. When both hands threw at once, one ball of many pairs was
+not counted. Three places caused this:
+
+- `dedup_parallel_arcs` drops one of two flights that stay less than 0.15 of the picture apart.
+  In a wide picture that is about 7 ball widths, so it also dropped real balls.
+- `_merge_pass` joined two balls from hands up to about 0.08 apart into one flight.
+- `estimate_period` took the median time between throws. When both hands throw at once, about
+  half of these times are 0. Then every pair was a run of its own, too short to count.
+
+Two flights at the same time are now two balls if both show their top and they are more than 1.5
+ball widths apart on average (`side_by_side`). The ball boxes give the width. Without boxes only
+the 0.15 decides, as before. Gaps of up to 0.1 s between throws do not count for the period.
+
+**Why 1.5 ball widths.** These are the pairs of flights that `dedup_parallel_arcs` dropped on
+the 36 labelled clips. The labels say which ball each flight follows. A live pair can appear in
+several windows.
+
+| Pair | Offline | More than 1.2 widths | More than 1.5 | Live | More than 1.2 | More than 1.5 |
+|---|---:|---:|---:|---:|---:|---:|
+| Two boxes on one ball | 105 | 0 | 0 | 713 | 0 | 0 |
+| Two balls | 6 | 5 | 5 | 363 | 347 | 342 |
+| A flight that follows no ball | 13 | 3 | 1 | 62 | 20 | 5 |
+
+Whether both boxes are there in every frame does not separate the two cases. Second boxes on
+one ball are there in about 83% of the frames.
+
+**Hand line.** It still comes from one flight of each close pair. A live window cuts flights in
+the air, and their ends would move the line. With both flights in the estimate, live counting
+lost 8 of 1,865 matches on the labelled clips.
+
+**What changes.** The table shows catches counted right, with false catches in brackets. The
+second boxes are drawn on top of each ball, as a detector does it.
+
+| Simulated recordings | Landings | Offline before | Offline now | Live before | Live now |
+|---|---:|---:|---:|---:|---:|
+| Double throws, one ball in each hand (302) | 10,872 | 4,707 (5) | 9,218 (4) | 7,759 (10) | 9,034 (17) |
+| Double throws with second boxes (80) | 2,880 | 1,942 (23) | 2,370 (54) | 1,994 (0) | 2,370 (15) |
+| Cascades and fountains with second boxes (120) | 4,320 | 3,577 (35) | 3,577 (36) | 3,653 (8) | 3,652 (10) |
+
+With one ball in each hand, 99 of the 302 recordings had no offline catch at all. Now 10 have
+none.
+
+The labelled clips are ordinary patterns, so they show what the change must not break. Of 2,213
+flights, offline analysis still matches 1,810 and live counting 1,865.
+
+**What it costs.**
+
+- With second boxes on double throws, false catches rise from 23 to 54 offline and from 0 to 15
+  live.
+- Live counting lost one of its matches on the labelled clips and gained another. The lost catch
+  was in a run that reached the minimum of three throws only through a second box.
+- Balls that cross between hands less than about three ball widths apart still count as one.
+- Recordings without boxes gain only from the change of the period.
+
 ## Historical parameter rationale
 
 Per-frame duplicate-box clustering radius (see detect/cluster.py's
