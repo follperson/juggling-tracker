@@ -280,10 +280,10 @@ run 1: 0.51s to 14.72s  catches 36  end=stop
   `from about 82 throws` when some of the tracked flights were not throws.
 
 The first two appear only when the difference is at least 8 cm and larger than
-chance. Walking toward or away from the camera moves the tops in the picture
-too, so the more you move, the larger a climb must be to appear. Keep the phone
-level: walking can still look like a climb when the phone leans to one side, or
-stands on the floor and is tilted up steeply.
+chance, and a climb only from 16 throws. Walking toward or away from the camera
+moves the tops in the picture too, so the more you move, the larger a climb must
+be to appear. Keep the phone level: walking can still look like a climb when the
+phone leans to one side, or stands on the floor and is tilted up steeply.
 
 When the throws do not follow each other evenly, as in 55514 or with one hand
 throwing much higher, the typical difference, the throws a second and the number

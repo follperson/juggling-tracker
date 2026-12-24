@@ -25,6 +25,9 @@ _MIN_STEADY = 0.8
 # Share of the throws in the first and in the last third that must be found.
 # High throws are missed most, so a gap there can hide a climb.
 _MIN_THIRD_SEEN = 0.75
+# Neighboring pairs of throws that each of these thirds needs for a climb. One wild
+# throw changes two of them.
+_MIN_LEVELS = 5
 # Real-time recordings showed 1.2 to 5.5 m at the balls. In slow motion the balls
 # fall slower, which reads as a taller picture: 8.7 m or more in the clips seen.
 _MAX_PICTURE_M = 7.0
@@ -68,12 +71,12 @@ def _margin(change: float, first: float, second: float) -> float:
 
 
 def _middle(values: np.ndarray) -> float:
-    """Mean of the middle half.
+    """Mean without the highest and the lowest quarter, rounded up.
 
     Where two heights are about equally common, a median jumps from one to the
     other, however many throws there are.
     """
-    cut = len(values) // 4
+    cut = (len(values) + 3) // 4
     return float(np.mean(np.sort(values)[cut:len(values) - cut]))
 
 
@@ -134,11 +137,12 @@ def _measure(run: Run, arcs: dict[int, Arc], pattern: RunPattern) -> StreakStats
     beat = np.concatenate([[0], np.cumsum(beats)])
     third = beat[-1] / 3
     first, last = beat <= third, beat >= 2 * third
-    if min(len(np.unique(beat[first])), len(np.unique(beat[last]))) >= _MIN_THIRD_SEEN * third:
-        # The mean of two neighbors has no side difference in it. A third with one
-        # more throw to the higher side would otherwise look like a climb.
-        level = (y[1:] + y[:-1]) / 2
-        early, late = level[one & first[1:]], level[one & last[:-1]]
+    # The mean of two neighbors has no side difference in it. A third with one
+    # more throw to the higher side would otherwise look like a climb.
+    level = (y[1:] + y[:-1]) / 2
+    early, late = level[one & first[1:]], level[one & last[:-1]]
+    if (min(len(np.unique(beat[first])), len(np.unique(beat[last]))) >= _MIN_THIRD_SEEN * third
+            and min(len(early), len(late)) >= _MIN_LEVELS):
         climb = _middle(late) - _middle(early)
         growth = float(np.median(heights_m[last]) / np.median(heights_m[first])) - 1
         # Walking closer makes the picture show fewer meters. It moves tops above

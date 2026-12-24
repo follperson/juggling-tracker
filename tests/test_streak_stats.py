@@ -70,7 +70,7 @@ def test_side_difference_is_not_a_climb(count):
     assert describe(stats).startswith("15 cm higher to the left of the picture, ")
 
 
-@pytest.mark.parametrize("count", [24, 109])
+@pytest.mark.parametrize("count", [30, 109])
 def test_high_and_low_throws_that_stay_the_same_are_not_a_climb(count):
     # 55514 without the 1, which is passed from hand to hand. High and low pairs are equally common.
     # The short streak needs the wide margin, the long one the mean of the middle half.
@@ -86,9 +86,27 @@ def test_high_and_low_throws_that_stay_the_same_are_not_a_climb(count):
     assert "at the end" not in describe(stats)
 
 
-def test_one_very_high_throw_is_not_a_climb():
-    stats = measure([flight(i, 200 if i == 30 else 60) for i in range(36)])
-    assert stats.climb_cm == pytest.approx(0, abs=1e-6)
+@pytest.mark.parametrize("count", [12, 15, 16, 18, 24, 36])
+@pytest.mark.parametrize("height", [20, 120, 200])
+def test_one_wild_throw_is_not_a_climb(count, height):
+    for wild in range(count):
+        stats = measure([flight(i, height if i == wild else 60) for i in range(count)])
+        assert "at the end" not in describe(stats), f"throw {wild}"
+
+
+@pytest.mark.parametrize("missed", [3, 14])
+def test_wild_throw_near_a_missed_one_is_not_a_climb(missed):
+    # The missed throw leaves three neighboring pairs in its third.
+    for wild in set(range(18)) - {missed}:
+        stats = measure([flight(i, 200 if i == wild else 60) for i in range(18) if i != missed])
+        assert "at the end" not in describe(stats), f"throw {wild}"
+
+
+@pytest.mark.parametrize("count, claimed", [(15, False), (16, True)])
+def test_climb_needs_16_throws(count, claimed):
+    stats = measure([flight(i, 60 + 20 * (i >= count / 2)) for i in range(count)])
+    assert (stats.climb_cm is not None) is claimed
+    assert ("20 cm higher at the end" in describe(stats)) is claimed
 
 
 @pytest.mark.parametrize("heights, climb, claimed", [
