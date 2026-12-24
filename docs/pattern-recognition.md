@@ -39,11 +39,14 @@ travel toward the right of the image and the lower motion travels left.
 Mirroring the video reverses the directions. A ball carried by hand can
 produce the same cue as a short toss.
 
-The tracker looks for two returns between overlapping high throws. It needs
-to see the low ball moving between a rising ball and a falling one. The cue
-spans the observed returns and can leave gaps. Starting mid-pattern or
-hiding a ball behind a hand can remove it. Later frames help establish the
-earlier motion, so use this to review a take after practice.
+The tracker looks for two returns between overlapping high throws. On the
+way into the middle, a fast low ball can pass directly below the falling
+ball. The tracker checks that it can see both of them and the rising high
+ball in that frame. The low ball must then move between the two high balls.
+
+The cue spans the observed returns and can leave gaps. Starting mid-pattern
+or hiding a ball behind a hand can remove it. Later frames help establish
+the earlier motion, so use this to review a take after practice.
 
 This option includes `--patterns`. During a highlight the directions take
 the place of the usual replay label. Add `--no-overlay` for just the times
