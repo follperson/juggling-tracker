@@ -4,6 +4,8 @@ torch-free.
 """
 from __future__ import annotations
 
+import time
+
 import numpy as np
 
 from juggletrack.detect.weights import resolve_model
@@ -11,6 +13,10 @@ from juggletrack.types import Detection
 
 SPORTS_BALL_CLASS = 32  # COCO 80-class index
 BALL_CLASS_NAMES = frozenset({"ball", "sports ball"})
+GPU_BATCH = 16
+# Ultralytics stops filtering boxes this long after it began, plus 0.05 s for
+# each frame. The frames it did not reach, always the last ones, get no boxes.
+_FILTER_LIMIT_S = 2.0
 
 
 def resolve_ball_classes(names: dict[int, str]) -> tuple[int, ...] | None:
@@ -65,23 +71,44 @@ class YOLODetector:
         if device is None:
             import torch
 
+            on_gpu = torch.cuda.is_available()
             # Ultralytics picks CUDA itself when device is None, but never MPS.
-            if not torch.cuda.is_available() and torch.backends.mps.is_available():
-                device = "mps"
+            if not on_gpu and torch.backends.mps.is_available():
+                device, on_gpu = "mps", True
+        else:
+            on_gpu = not str(device).lower().startswith("cpu")
         self.device = device
+        # Measured on the CPU, a batch is slower than its frames one by one.
+        # Exported weights can be fixed to one image for each call.
+        self.batch_size = GPU_BATCH if on_gpu and model_path.endswith(".pt") else 1
 
     def detect(self, frame: np.ndarray, frame_idx: int, t: float) -> list[Detection]:
-        result = self._model.predict(
-            frame,
+        return self.detect_batch([(frame_idx, t, frame)])
+
+    def detect_batch(self, frames: list[tuple[int, float, np.ndarray]]) -> list[Detection]:
+        images = [image for *_, image in frames]
+        started = time.time()
+        results = self._predict(images)
+        if len(images) > 1 and time.time() - started > _FILTER_LIMIT_S:
+            for i in reversed(range(len(images))):
+                if results[i].boxes:
+                    break
+                results[i] = self._predict([images[i]])[0]
+        return [
+            det
+            for (idx, t, _), result in zip(frames, results, strict=True)
+            if result.boxes
+            for det in detections_from_xywhn(
+                result.boxes.xywhn.cpu().numpy(), result.boxes.conf.cpu().numpy(), idx, t
+            )
+        ]
+
+    def _predict(self, images: list[np.ndarray]) -> list:
+        return self._model.predict(
+            images,
             conf=self.conf,
             imgsz=self.imgsz,
             classes=list(self.classes) if self.classes is not None else None,
             device=self.device,
             verbose=False,
-        )[0]
-        boxes = result.boxes
-        if boxes is None or len(boxes) == 0:
-            return []
-        return detections_from_xywhn(
-            boxes.xywhn.cpu().numpy(), boxes.conf.cpu().numpy(), frame_idx, t
         )
