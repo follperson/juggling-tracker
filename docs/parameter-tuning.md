@@ -398,12 +398,8 @@ have the same cause.
 | Five phone clips, boxes from .05 | 377 | 313 to 347 | 15 to 18 |
 | The same clips, 11 detectors, .05 and .25 | 8,294 | 3,758 to 4,185 | 94 to 133 |
 | 36 labelled clips, three detectors, .05 | 6,639 | 3,917 to 4,167 | 118 to 115 |
-| 1,854 simulated recordings | 32,700 | 21,675 to 22,300 | 425 to 430 |
-| 4,400 simulated scenes, most with shaking | 73,567 | 63,570 to 64,015 | 39,089 to 38,968 |
-
-The last two rows were measured before the agreeing fits were counted around the value that is
-used. Of these 6,254 recordings 3,874 were repeated with the final rule, and 7 differ, by 12
-catches in all.
+| 1,854 simulated recordings | 32,700 | 21,675 to 22,297 | 425 to 433 |
+| 4,400 simulated scenes, most with shaking | 73,567 | 63,570 to 64,019 | 39,089 to 38,960 |
 
 Of 113 saved sessions, eight change. Frames of three webcam recordings show that all 12 catches
 they gain are real. A 13-minute tutorial on three-ball tricks goes from 76 catches to 373, and
@@ -457,7 +453,7 @@ comparable with older ones. `label` uses the rule too. Its output was not compar
 ### Limits
 
 - False fits that agree with each other and outnumber the throws still win, such as a ball
-  shaken steadily in one hand. In 9 of the 4,400 scenes this loses a run that the median finds,
+  shaken steadily in one hand. In 8 of the 4,400 scenes this loses a run that the median finds,
   and 39 gain one. Two sessions of boxes from motion alone go from 25 catches to 19 and from 11
   to 6.
 - A recording without juggling can get more false catches if it is full of random false tracks.
