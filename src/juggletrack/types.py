@@ -53,8 +53,11 @@ class Arc(BaseModel):
     floor_rest_t: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
     # Set if the boxes showed the ball falling freely past the hand after this
-    # flight ended there: the last time they did. The flight is then a miss.
+    # flight ended there: the last time they did, and where the ball then was.
+    # The flight is then a miss.
     missed_fall_t: float | None = Field(default=None, allow_inf_nan=False)
+    missed_fall_x: float | None = Field(default=None, allow_inf_nan=False)
+    missed_fall_y: float | None = Field(default=None, allow_inf_nan=False)
 
     @model_serializer(mode="wrap")
     def _serialize_arc(self, handler: SerializerFunctionWrapHandler) -> dict:
@@ -62,7 +65,7 @@ class Arc(BaseModel):
         a saved arc holds is a number."""
         data = handler(self)
         for name in ("carry_fit_start_y", "carry_fit_end_y", "returned_to_hand_t", "floor_rest_t",
-                     "missed_fall_t"):
+                     "missed_fall_t", "missed_fall_x", "missed_fall_y"):
             if data.get(name, 0.0) is None:
                 del data[name]
         return data

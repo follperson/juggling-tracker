@@ -215,7 +215,7 @@ def mark_missed_flights(dets: list[Detection], arcs: list[Arc], hand: float,
                     and not _may_have_stopped(fall, boxes, gravity, stop_window)):
                 found.append((arc, fall))
 
-    missed: dict[int, float] = {}
+    missed: dict[int, dict[str, float]] = {}
     tails: set[int] = set()
     claimed: set[int] = set()
     # One fall ends one flight, the one it continues most closely.
@@ -223,7 +223,8 @@ def mark_missed_flights(dets: list[Detection], arcs: list[Arc], hand: float,
         if arc.id in tails or not claimed.isdisjoint(fall.rows):
             continue
         claimed.update(fall.rows)
-        missed[arc.id] = fall.times[-1]
+        missed[arc.id] = dict(zip(("missed_fall_t", "missed_fall_x", "missed_fall_y"),
+                                  boxes[fall.rows[-1]].tolist()))
         tails.update(a.id for a in arcs if a.id != arc.id and fall.is_fit_by(a, 2 * tol))
-    return [a.model_copy(update={"missed_fall_t": missed[a.id]}) if a.id in missed else a
+    return [a.model_copy(update=missed[a.id]) if a.id in missed else a
             for a in arcs if a.id not in tails]

@@ -6,6 +6,7 @@ from statistics import median
 
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import hand_line_crossings
+from juggletrack.events.runs import flight_span_end
 from juggletrack.types import Arc, DropEvent, Run
 
 
@@ -95,10 +96,12 @@ def detect_drops(
         # estimates): a bounce, by definition, follows shortly after a
         # candidate that itself belongs to this run. Scanning the full
         # global arc list here instead is unnecessary and, for long
-        # sessions with many runs, wastefully quadratic.
+        # sessions with many runs, wastefully quadratic. An earlier drop may
+        # already have ended the run, so take the span of its flights.
+        span_end = max(run.end_t, flight_span_end(run_arcs, hand_line))
         bounce_candidates = [
             b for b in arcs
-            if run.start_t - 1.0 <= b.t_start <= run.end_t + bounce_window + 1.0
+            if run.start_t - 1.0 <= b.t_start <= span_end + bounce_window + 1.0
         ]
         peer_heights = {a.id: a.peer_hand_heights() for a in run_arcs}
         fall_ends = [peer_heights[a.id][1] for a in run_arcs

@@ -324,20 +324,12 @@ class _Descent:
         return True
 
 
-def _missed_flights(result: SessionResult) -> set[int]:
-    return {a.id for a in result.arcs if a.missed_fall_t is not None}
-
-
 def _starts(
     result: SessionResult,
     dets: list[Detection],
     ground_y: float,
 ) -> dict[int, list[tuple[Arc, float, Detection]]]:
-    """Seed only distinct descending observations leading into a counted landing.
-
-    A flight that already counts as missed is followed too. It cannot become
-    a second drop, but its ball must not remove another flight's catch.
-    """
+    """Seed only distinct descending observations leading into a counted landing."""
     arcs = {a.id: a for a in result.arcs}
     primary = {
         i for run in result.runs if not isinstance(run, ColorRecoveredRun) for i in run.arc_ids
@@ -345,18 +337,17 @@ def _starts(
     starts = defaultdict(list)
     dets = sorted(dets, key=lambda d: d.t)
     times = [d.t for d in dets]
-    missed = _missed_flights(result)
-    for landing in [*landing_catches(result), *(d for d in result.drops if d.arc_id in missed)]:
-        arc = arcs[landing.arc_id]
+    for catch in landing_catches(result):
+        arc = arcs[catch.arc_id]
         if (
             arc.id not in primary
             or arc.returned_to_hand_t is not None
-            or not arc.t_start < arc.apex_t() < landing.t
+            or not arc.t_start < arc.apex_t() < catch.t
             or ground_y - result.hand_line_y < 2 * FLOOR_MARGIN
         ):
             continue
-        start = bisect_left(times, landing.t - CATCH_EXTRAPOLATION_MARGIN)
-        end = bisect_left(times, landing.t)
+        start = bisect_left(times, catch.t - CATCH_EXTRAPOLATION_MARGIN)
+        end = bisect_left(times, catch.t)
         anchors = [
             d
             for d in dets[start:end]
@@ -365,7 +356,7 @@ def _starts(
             and np.hypot(d.x - arc.x_at(d.t), d.y - arc.y_at(d.t)) <= 0.01
         ]
         if len(anchors) >= 3 and len({d.frame_idx for d in anchors}) == len(anchors):
-            starts[anchors[0].frame_idx].append((arc, landing.t, anchors[0]))
+            starts[anchors[0].frame_idx].append((arc, catch.t, anchors[0]))
     return starts
 
 
@@ -386,6 +377,9 @@ def _trace(
     # one resting spot to remove both credits.
     ambiguous = set()
     recent_landings = deque()
+    # The boxes already showed these balls fall past the hand. A path that
+    # meets one of them there follows a loss that counts for another flight.
+    missed = [a for a in result.arcs if a.missed_fall_t is not None]
     active: list[_Descent] = []
     with VideoReader(video) as reader:
         w, h = reader.info.width, reader.info.height
@@ -398,14 +392,21 @@ def _trace(
                 break
             if any(abs(d.t - t) > 1e-6 for d in by_frame.get(k, ())):
                 return {}
+            falling = [
+                np.array([a.missed_fall_x * w, a.missed_fall_y * h])
+                for a in missed
+                if abs(a.missed_fall_t - t) <= 1e-6
+            ]
             tracks = []
             for path in active:
                 if not path.follow(t, frame, recent[0], h * floor_y):
                     continue
+                # During an overlap the last measured position is stale.
+                center = path.center_at(t, h, h * floor_y)
+                if any(np.linalg.norm(center - ball) <= 2 * path.radius for ball in falling):
+                    continue
                 boxes = by_frame.get(k, ())
                 if path.impact is None and len(boxes) > 1:
-                    # During an overlap the last measured position is stale.
-                    center = path.center_at(t, h, h * floor_y)
                     nearby = sum(
                         np.linalg.norm(center - [d.x * w, d.y * h]) <= 2 * path.radius
                         for d in boxes
@@ -446,8 +447,7 @@ def _trace(
                     )
                 )
             recent.append(frame)
-    known = ambiguous | _missed_flights(result)
-    return {key: t for key, t in found.items() if key not in known}
+    return {key: t for key, t in found.items() if key not in ambiguous}
 
 
 def check_floor(
