@@ -124,6 +124,12 @@ def test_side_difference_needs_ten_neighboring_throws_to_opposite_sides():
     assert measure(arcs).left_minus_right_cm is None
 
 
+def test_missed_throws_keep_the_side_difference():
+    # Across a missed throw, the second flight after a throw lands on the other side.
+    stats = measure([flight(i, 75 if i % 2 else 60) for i in range(41) if i % 6 != 5])
+    assert describe(stats).startswith("15 cm higher to the left of the picture, heights to each side vary by about 0 cm")
+
+
 def test_a_few_throws_to_the_wrong_side_keep_the_side_difference():
     arcs = [flight(i, 75 if i % 2 else 60) for i in range(30)]
     for i in (8, 19):
