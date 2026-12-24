@@ -2350,6 +2350,18 @@ crossing may precede physical loss and actual confirmation by seconds.
 Use [source review](center-review.md) and the live confirmation ledger to
 separate estimated event time from when the counter issued it.
 
+A simulated cascade exposed a second failure. With detections every other
+frame and four seconds of idle time, persistent matching reported 11 catches
+and a drop for ten catches and a slip. The ball fell past the hand after
+contact, so the fit of the incoming flight never grew longer. Persistent
+matching now discards the pending catch on that exact fit. If the free fall
+is still evident at the usual catch deadline, the same fit cannot restore
+the catch when a later window loses sight of the fall. The simulation now
+reports ten catches and one drop. An early descent that clears before the
+catch deadline still allows a subsequent observed catch.
+This does not retract a catch already issued, match a changed fit, or change
+the default matcher.
+
 The opt-in `balls propose --ballistic-apex` command exports candidate ball
 positions around the top of a throw. Both camera motion and a carried prop can
 produce a plausible trajectory. The offline review command can use these
