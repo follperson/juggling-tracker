@@ -6,13 +6,18 @@ Phone videos carry rotation metadata; OpenCV >= 4.5 applies it automatically
 from __future__ import annotations
 
 import math
+from collections import deque
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
 from pydantic import BaseModel
+
+Frame = tuple[int, float, np.ndarray]
+READ_AHEAD = 4  # frames; one holds 6 MB at 1080p
 
 
 class VideoInfo(BaseModel):
@@ -69,10 +74,51 @@ class VideoReader:
             duration=frame_count / fps,
         )
         self._pass_started = False
+        self._decoder: ThreadPoolExecutor | None = None
         self.decoded_span: DecodedSpan | None = None
 
-    def frames(self) -> Iterator[tuple[int, float, np.ndarray]]:
+    def frames(self, *, ahead: int = READ_AHEAD) -> Iterator[Frame]:
         """Yield (frame_idx, timestamp_seconds, BGR frame) from the start.
+
+        A worker thread decodes up to ``ahead`` frames before they are asked
+        for, so the caller's work overlaps the decoding. An error in decoding
+        is raised here, after the frames that came before it.
+        ``decoded_span`` is set when the caller reaches the end, not when the
+        worker does.
+
+        A seek to frame 0 can land past the first GOP on MPEG-TS/M2TS input,
+        so a second pass reopens the file instead of seeking. The reader
+        remembers that a pass began, because not every backend reports its
+        position.
+        """
+        self._stop_decoder()
+        if self._pass_started:
+            self._cap.release()
+            self._cap = cv2.VideoCapture(self.info.path)
+        self._pass_started = True
+        self.decoded_span = None
+        self._decoder = decoder = ThreadPoolExecutor(1, thread_name_prefix="decode")
+        rows = self._decode()
+        pending = deque(decoder.submit(next, rows, None) for _ in range(ahead))
+        first_t = last_t = None
+        count = 0
+        while (frame := pending.popleft().result()) is not None:
+            pending.append(decoder.submit(next, rows, None))
+            last_t = frame[1]
+            if first_t is None:
+                first_t = last_t
+            count += 1
+            yield frame
+        self.decoded_span = DecodedSpan(count, first_t, last_t)
+
+    def _stop_decoder(self) -> None:
+        """Wait for a read in progress: releasing the capture under it crashes."""
+        if self._decoder is not None:
+            self._decoder.shutdown(cancel_futures=True)
+            self._decoder = None
+
+    def _decode(self) -> Iterator[Frame]:
+        """Read the open capture to its end, putting a time on each frame.
 
         Phone (VFR) footage has a container fps that is only an *average*;
         idx/fps drifts from the actual decode time and degrades downstream
@@ -108,18 +154,7 @@ class VideoReader:
         ``idx / fps`` for the remainder of the clip -- still far better than
         a non-monotonic jump, which downstream parabola fits can't tolerate
         at all.
-
-        A seek to frame 0 can land past the first GOP on MPEG-TS/M2TS input,
-        so a second pass reopens the file instead of seeking. The reader
-        remembers that a pass began, because not every backend reports its
-        position.
         """
-        if self._pass_started:
-            self._cap.release()
-            self._cap = cv2.VideoCapture(self.info.path)
-        self._pass_started = True
-        self.decoded_span = None
-        first_t = last_t = None
         idx = 0
         pts_ok = True
         first_msec = 0.0
@@ -129,7 +164,6 @@ class VideoReader:
         while True:
             ok, frame = self._cap.read()
             if not ok:
-                self.decoded_span = DecodedSpan(idx, first_t, last_t)
                 break
             if pts_ok:
                 msec = self._cap.get(cv2.CAP_PROP_POS_MSEC)
@@ -151,13 +185,11 @@ class VideoReader:
                     last_good_t, last_good_idx = t, idx
             else:
                 t = last_good_t + (idx - last_good_idx) / self.info.fps
-            if first_t is None:
-                first_t = t
-            last_t = t
             yield idx, t, frame
             idx += 1
 
     def release(self) -> None:
+        self._stop_decoder()
         self._cap.release()
 
     def __enter__(self) -> "VideoReader":

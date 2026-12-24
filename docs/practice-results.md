@@ -39,6 +39,20 @@ for competing detections and a ball remaining near the hand preserved all
 15 catches in that test. An identical ball hidden throughout a crossing
 can still fool this check. These simulations share a motion model.
 
+A throw from the same hand can briefly hide a falling ball. The check
+now looks for a different-colored ball covering the expected position.
+It must see that ball rise and the original ball resume its predicted
+descent before it can use the later floor rest. In 30 simulated exchanges
+at 24, 30 and 60 fps, the check corrected 13 of 15 losses, up from 10.
+It kept all 15 secure catches and the other 390 catch reports. A nearby
+ball still prevented two corrections.
+
+In a separate 20-scene simulation with different colors and camera rates,
+the check corrected five of nine losses, up from zero. All nine catches
+stood and two ambiguous exchanges stayed unchanged. Glare, shadows and
+partial cover still hid losses. These are scripted checks of the replay
+option. They do not measure accuracy on new jugglers.
+
 One familiar practice recording also had a missed reception corrected,
 both with full history and after skipping the start. The next two runs
 were unchanged. A separate earlier false drop remained. The two replays
@@ -493,6 +507,24 @@ The previous version ignored the key. All 353 frames retained the same
 automatic counts and run history, and every confirmation kept its fit and
 issue time. This changes the session score only. The tracker still credits
 the dropped ball, and a subtraction does not identify an individual event.
+
+## Correcting a false drop between runs
+
+During a break, press `d` once for each extra drop. The practice score
+updates on the next frame. Press `u` to undo the last edit. The automatic
+total and drop timeline stay intact.
+
+In 80 simulated live replays, the second set of throws started higher
+in the picture. The counter reported 136 drops for 80 scripted losses.
+Previously, 38 of 80 sessions ended with the right total. The live window
+ignored `d`. With the shortcut, scripted keys corrected 28 sessions with
+one press and 14 with two. The other 38 needed no edit. Both versions
+issued the same 560 catch confirmations with the same fits and timing.
+
+The script knew which drops were false. This measures how much work
+it takes to correct a known error. Automatic drop detection is unchanged.
+A drop that first appears when the session ends cannot be corrected
+during that session.
 
 ## Counting a fitted flight once when the hand line moves
 

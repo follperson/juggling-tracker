@@ -200,6 +200,15 @@ at 15, 30 and 60 fps on two canvas sizes with the same normalized paths.
 They exercise the UI with simulated detections and cannot establish
 detector reliability or time saved on real devices.
 
+Setup instructions used to cover part of the throw. The live warm-up
+and replay now put them below the picture. Both use the same uncropped
+preview, capped at 640 pixels on the longer side. A distant ball may
+look smaller. In [scripted webcam tests](../tests/test_framing.py) at
+640×360, 360×640, 1920×1080 and 1080×1920, switching to replay preserved
+every preview pixel and kept the window size fixed. The detector received
+the original frames. Check the time to first usable take and the number
+of camera adjustments on physical devices.
+
 The preview now discards old throws when several background patches
 move together on both sides. With scripted detections at 30 fps, a stale
 hint previously stayed up for all 30 frames after a shift began. It now

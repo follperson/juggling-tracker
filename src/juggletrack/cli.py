@@ -1628,8 +1628,9 @@ def live(
     ),
 ) -> None:
     """Track juggling live. Between runs, press s to subtract one catch from
-    the last primary run and practice total, - for the total alone, or u to
-    undo. Automatic counts and events stay unchanged.
+    the last primary run and practice total, or - for the total alone.
+    Press d to subtract a drop from the practice total. Press u to undo
+    the latest edit. Automatic counts and events stay unchanged.
     """
     from juggletrack.pipeline.live import PracticeScore, SetupCancelled, SourceOpenError, run_live
     from juggletrack.pipeline.realtime import RealtimeConfig
@@ -1815,20 +1816,24 @@ def live(
             temporary.write_text(json.dumps(timeline.report, indent=2) + "\n")
     practice_total = final.catches_total - practice.removed
     practice_runs = practice.primary_run_catches
+    practice_drops = final.drops_total - practice.removed_drops
     if calibration_info is not None:
         enrollment["calibration_detector"] = calibration_info
     if out is not None:
         with _atomic_report(out / "live_session.json") as temporary:
-            if (practice.primary_runs or practice.removed or catch_events or catch_matching != CatchMatching.time
-                    or profiles or learn_colors_for is not None):
+            if (practice.primary_runs or practice.removed or practice.removed_drops
+                    or catch_events or catch_matching != CatchMatching.time or profiles or learn_colors_for is not None):
                 report = final.model_dump()
                 if practice.primary_runs:
                     report["primary_runs"] = dict(
                         schema_version=1, records=[r.model_dump() for r in practice.primary_runs],
                     )
-                if practice.removed:
+                if practice.removed or practice.removed_drops:
                     report["practice"] = dict(catches_total=practice_total,
                                               manually_removed=practice.removed)
+                    if practice.removed_drops:
+                        report["practice"].update(drops_total=practice_drops,
+                                                  manually_removed_drops=practice.removed_drops)
                     if practice_runs:
                         report["practice"]["primary_run_catches"] = practice_runs
                 if preview is not None:
@@ -1876,6 +1881,8 @@ def live(
         other = getattr(final, "primary_catches_total", final.catches_total) - sum(counts)
         if other:
             typer.echo(f"Other primary catches already in the total: {other}")
+    if practice.removed_drops:
+        typer.echo(f"Practice drops: {practice_drops} ({practice.removed_drops} manually removed)")
     if practice.removed:
         typer.echo(f"Practice total: {practice_total} catches ({practice.removed} manually removed)")
         if practice_runs:
