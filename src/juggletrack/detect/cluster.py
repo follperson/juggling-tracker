@@ -93,6 +93,7 @@ findings.md`).
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from operator import attrgetter
 
 from juggletrack.arcs.fit import step_memory
@@ -138,19 +139,9 @@ def cluster_detections(dets: list[Detection], *, merge_dist: float) -> list[Dete
         raise ValueError("merge_dist must be >= 0")
     if merge_dist == 0.0:
         return list(dets)
+    by_frame: defaultdict[int, list[Detection]] = defaultdict(list)
     for d in dets:
-        if not math.isfinite(d.confidence):
-            raise ValueError(
-                f"non-finite confidence {d.confidence!r} at frame_idx="
-                f"{d.frame_idx} (t={d.t}): cluster_detections requires "
-                "finite confidences -- NaN/inf breaks both the strict-"
-                "lower-confidence absorption rule and the confidence-"
-                "descending sort key"
-            )
-
-    by_frame: dict[int, list[Detection]] = {}
-    for d in dets:
-        by_frame.setdefault(d.frame_idx, []).append(d)
+        by_frame[d.frame_idx].append(d)
 
     memory = step_memory.get()
     out: list[Detection] = []
@@ -165,6 +156,16 @@ def cluster_detections(dets: list[Detection], *, merge_dist: float) -> list[Dete
 
 
 def _cluster_frame(frame_dets: list[Detection], merge_dist: float) -> list[Detection]:
+    for d in frame_dets:
+        if not math.isfinite(d.confidence):
+            raise ValueError(
+                f"non-finite confidence {d.confidence!r} at frame_idx="
+                f"{d.frame_idx} (t={d.t}): cluster_detections requires "
+                "finite confidences -- NaN/inf breaks both the strict-"
+                "lower-confidence absorption rule and the confidence-"
+                "descending sort key"
+            )
+
     # Membership is tested against each cluster's fixed ANCHOR -- the
     # position of the first (highest-confidence) detection that started it
     # -- never a running weighted mean. A moving center lets a chain of

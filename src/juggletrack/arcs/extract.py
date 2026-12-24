@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Iterator
 from itertools import compress
+from struct import pack
 from typing import Literal, NamedTuple
 
 import numpy as np
@@ -537,7 +538,7 @@ class _Moments:
 
 
 # Prefixes of a fragment tested in one array operation.
-_PREFIXES = 32
+_PREFIXES = 64
 
 
 class _EnclosedFlight(NamedTuple):
@@ -1375,7 +1376,7 @@ def _merge_pass(
     memory = step_memory.get()
     if memory is not None:
         # A union depends on these two of its arcs, and on the settings.
-        names = [np.array((a.t_start, a.t_end, a.ay, a.by, a.cy)).tobytes() + arr[i:j].tobytes()
+        names = [pack("5d", a.t_start, a.t_end, a.ay, a.by, a.cy) + arr[i:j].tobytes()
                  for a, i, j in zip(arcs, lo.tolist(), hi.tolist())]
         settings = "union", resid_tol, record_members.get()
     candidates: list[list[int]] = [[] for _ in arcs]
