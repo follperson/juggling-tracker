@@ -1,10 +1,11 @@
 import threading
 import time
 
+import cv2
 import numpy as np
 import pytest
 
-from juggletrack.video.reader import VideoReader
+from juggletrack.video.reader import DecodedSpan, VideoReader
 from tests.helpers import write_test_video
 
 
@@ -65,11 +66,11 @@ def test_frame_timestamps_prefer_decode_pts_over_container_fps(
             self._real = real
             self._idx = 0
 
-        def read(self):
-            ok, frame = self._real.read()
+        def grab(self):
+            ok = self._real.grab()
             if ok:
                 self._idx += 1
-            return ok, frame
+            return ok
 
         def get(self, prop_id):
             if prop_id == cv2.CAP_PROP_POS_MSEC:
@@ -81,8 +82,10 @@ def test_frame_timestamps_prefer_decode_pts_over_container_fps(
 
     with VideoReader(video_path) as reader:
         monkeypatch.setattr(reader, "_cap", _DriftingPtsCap(reader._cap))
-        frames = list(reader.frames())
+        asked = []
+        frames = list(reader.frames(wanted=lambda idx, t: asked.append((idx, t)) is None))
 
+    assert asked == [f[:2] for f in frames]
     for idx, t, _ in frames:
         assert t == pytest.approx(idx / 24.0, abs=1e-9)
         assert t != pytest.approx(idx / 30.0, abs=1e-9) or idx == 0
@@ -144,11 +147,11 @@ def test_frame_timestamps_rebase_at_pts_seam_stay_monotonic(video_path, monkeypa
             self._real = real
             self._idx = 0
 
-        def read(self):
-            ok, frame = self._real.read()
+        def grab(self):
+            ok = self._real.grab()
             if ok:
                 self._idx += 1
-            return ok, frame
+            return ok
 
         def get(self, prop_id):
             if prop_id == cv2.CAP_PROP_POS_MSEC:
@@ -252,7 +255,7 @@ class _WatchedCap:
         self.reads, self.reading, self.released_while_reading = 0, False, False
         self.blocked, self.unblock = threading.Event(), threading.Event()
 
-    def read(self):
+    def grab(self):
         self.reading = True
         self.reads += 1
         if self.reads == self._block_at:
@@ -260,9 +263,9 @@ class _WatchedCap:
             assert self.unblock.wait(10)
         if self.reads == self._fail_at:
             raise RuntimeError("bad packet")
-        row = self._real.read()
+        ok = self._real.grab()
         self.reading = False
-        return row
+        return ok
 
     def release(self):
         self.released_while_reading |= self.reading
@@ -317,6 +320,15 @@ def test_decoding_error_follows_the_frames_before_it(video_path, monkeypatch):
     assert seen == list(range(7))
 
 
+def test_frame_that_cannot_be_retrieved_ends_the_pass(video_path, monkeypatch):
+    with VideoReader(video_path) as reader:
+        cap = _WatchedCap(reader._cap)
+        cap.retrieve = lambda: (False, None) if cap.reads == 8 else cap._real.retrieve()
+        monkeypatch.setattr(reader, "_cap", cap)
+        assert [idx for idx, _, _ in reader.frames()] == list(range(7))
+        assert reader.decoded_span.frames == 7
+
+
 def test_interrupted_caller_leaves_no_thread_reading_a_released_video(video_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         with VideoReader(video_path) as reader:
@@ -328,6 +340,30 @@ def test_interrupted_caller_leaves_no_thread_reading_a_released_video(video_path
                 raise KeyboardInterrupt
     assert not cap.released_while_reading
     assert not _decode_threads()
+
+
+def test_unwanted_frames_are_counted_but_not_converted(video_path, monkeypatch):
+    with VideoReader(video_path) as reader:
+        whole = list(reader.frames())
+        retrieved = []
+        cap = reader._cap
+
+        class CountingCap:
+            def retrieve(self):
+                retrieved.append(True)
+                return cap.retrieve()
+
+            def __getattr__(self, name):
+                return getattr(cap, name)
+
+        cap = cv2.VideoCapture(str(video_path))
+        monkeypatch.setattr(cv2, "VideoCapture", lambda path: CountingCap())
+        some = list(reader.frames(wanted=lambda idx, t: idx % 2 and 0.5 <= t < 1.0))
+        assert reader.decoded_span == DecodedSpan(len(whole), 0.0, whole[-1][1])
+    expected = [f for f in whole if f[0] % 2 and 0.5 <= f[1] < 1.0]
+    assert [f[:2] for f in some] == [f[:2] for f in expected]
+    assert all(np.array_equal(a[2], b[2]) for a, b in zip(some, expected, strict=True))
+    assert len(retrieved) == len(expected) == 8
 
 
 def test_missing_file_raises():
