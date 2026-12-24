@@ -9,7 +9,7 @@ import numpy as np
 
 from juggletrack.analyze import _events_from_arcs
 from juggletrack.arcs.extract import dedup_parallel_arcs
-from juggletrack.arcs.fit import SupportedArc, fit_arc
+from juggletrack.arcs.fit import SupportedArc, fit_arc, record_members
 from juggletrack.events.catches import hand_line_crossings
 from juggletrack.pipeline.realtime import RealtimeConfig
 from juggletrack.types import Arc, SessionResult
@@ -66,7 +66,11 @@ class PairedLanding:
                 or rest[-1][0] - rest[0][0] < cfg.min_duration
                 or any(not 0 < b[0] - a[0] <= cfg.link_max_dt for a, b in pairwise(rest))):
             return None
-        flight = fit_arc(np.array([(*p, 1.) for p in rest]), rejected.id)
+        token = record_members.set(True)
+        try:
+            flight = fit_arc(np.array([(*p, 1.) for p in rest]), rejected.id)
+        finally:
+            record_members.reset(token)
         if (not cfg.g_range[0] <= 2 * flight.ay <= cfg.g_range[1]
                 or flight.rmse > cfg.resid_tol
                 or not flight.t_start < flight.apex_t() < flight.t_end):

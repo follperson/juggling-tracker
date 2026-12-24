@@ -248,6 +248,7 @@ class RealtimeAnalyzer:
         self.pending_catch_times: tuple[float, ...] = ()
         self._preview_previous: tuple[float, ...] = ()
         self.capture_drop_candidates = False
+        self._paired_landings: list[Arc] = []
         self.check_parallel: Callable[[SessionResult, Arc], Arc | None] | None = None
         self.on_catch_confirmed: Callable[[CatchEvent, Arc, float], None] | None = None
         self.drop_candidate_snapshot: dict | None = None
@@ -512,6 +513,16 @@ class RealtimeAnalyzer:
                 carries = self._carry_ids(thrown, caught)
                 thrown = [o for o in thrown if o.arc.id not in carries]
                 caught = [o for o in caught if o.arc.id not in carries]
+            if self._paired_landings:
+                # The detached point can age out first, exposing the same
+                # flight again. Match its observed samples, never proximity
+                # to another reception in the same hand.
+                self._paired_landings = [
+                    a for a in self._paired_landings if a.t_end >= left_edge - _CLOCK_EPS_S
+                ]
+                caught = [o for o in caught if not any(
+                    self._same_members(a, o.arc) for a in self._paired_landings
+                )]
             self._confirm_flights("throw", thrown, self._now - freeze)
             accepted = self._confirm_flights("catch", caught, self._now - freeze)
             if self.preview_catches:
@@ -656,8 +667,8 @@ class RealtimeAnalyzer:
         )
 
     def _check_last_landing(self, flight: Arc | None, hand: float) -> None:
-        # Once, when the ordinary run has already closed. Never feed this
-        # back into matching, carry suppression, throw timing or run liveness.
+        # Only after the decision to close. Keep this separate from time
+        # and place matching, carry suppression, throw timing and liveness.
         if flight is None or self._run_start is None or flight.t_start < self._run_start:
             return
         _, catches = derive_events([flight], hand)
@@ -666,8 +677,10 @@ class RealtimeAnalyzer:
         event = catches[0]
         observation = _CatchObservation(event, flight, hand, self._source_frame, self._now)
         if (not self._confirmed["catch"] or event.t <= max(self._confirmed["catch"])
+                or any(self._same_members(a, flight) for a in self._paired_landings)
                 or any(self._same_event(observation, prior) for prior in self._issued_flights["catch"])):
             return
+        self._paired_landings.append(flight.model_copy())
         self._confirmed["catch"].append(event.t)
         if self.on_catch_confirmed is not None:
             self.on_catch_confirmed(event, flight, hand)

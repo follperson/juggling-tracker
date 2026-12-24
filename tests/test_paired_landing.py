@@ -12,12 +12,12 @@ from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, _Cat
 from juggletrack.types import Arc, CatchEvent, Detection
 
 
-def _replay(monkeypatch, scene, *, mode="paired", fps=25):
+def _replay(monkeypatch, scene, *, mode="paired", fps=25, seconds=5):
     # At these rates the final flight borrows one point from the third
     # throw. The resulting fit is initially classified as a duplicate.
     flights = [(.68, .2, .45), (1.18, .8, .45), (2., .5, .45), (2.13, .475, .396)]
     frames, boxes = [], []
-    for i in range(5 * fps):
+    for i in range(seconds * fps):
         t = i / fps
         image = np.zeros((288, 480, 3), np.uint8)
         for j, (peak, cx, cy) in enumerate(flights):
@@ -102,3 +102,13 @@ def test_extra_confirmation_cannot_suppress_a_later_primary_landing():
     event = CatchEvent(t=2.939, x=later.x_at(2.939), arc_id=6)
     other = _CatchObservation(event, later, .63, 114, 4.56)
     assert engine._confirm_flights("catch", [other], 3.) == [0]
+
+
+@pytest.mark.parametrize("fps", [24, 25])
+def test_refit_during_idle_does_not_repeat_the_recovered_landing(monkeypatch, fps):
+    # The detached point ages out of the 8 s window around 9.4 s. Its
+    # removal exposes the very flight already confirmed at streak close.
+    events = _replay(monkeypatch, "held", fps=fps, seconds=11)
+    assert len(events) == 4
+    assert events[-1]["evidence_source"] == "paired_landing"
+    assert events[-1]["state_t"] < 5

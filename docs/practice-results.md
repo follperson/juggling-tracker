@@ -479,6 +479,11 @@ receptions, both low saves and one noisy flight. In 30 further clips with
 a delayed start or earlier throws, every result stayed the same, including
 ten false confirmations on cold starts.
 
+On four longer positive replays, the earlier matcher reported the last
+landing about 9.4 seconds into the video, after the streak had closed.
+Paired issued it at closure around 4.8 seconds and counted it once.
+The subsequent streak retained its catches.
+
 These are rendered scenes with scripted detections. There is no measured
 gain on new jugglers. The option needs matching source frames even when
 replaying saved detections. A legacy replay can be unbound, so check that
