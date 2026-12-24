@@ -321,9 +321,12 @@ for a ball continuing down through a credited catch and settling at
 the specified level for about half a second. A quick pickup, a rolling
 ball or an obstructed view can leave the original credit in place.
 
-Check the replay for other balls crossing the same spot. If a correction
-is wrong, keep your first analysis. Use this version or newer to read a
-corrected run. Live counting and the default analysis are unchanged.
+The check can follow a falling ball briefly hidden by a different-colored
+ball you throw back up. Check the replay carefully if two balls of the
+same color crossed at your hand. The tracker can follow the wrong one.
+If a correction is wrong, keep your first analysis. Use this version or
+newer to read a corrected run. Live counting and the default analysis
+are unchanged.
 [Results and limits](docs/practice-results.md#checking-a-fall-to-the-floor)
 
 ### Check a low catch at the end of a take
