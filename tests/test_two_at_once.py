@@ -144,7 +144,7 @@ def test_the_gap_between_two_balls_is_measured_in_ball_widths(widths, kept):
 
 
 def test_a_piece_without_its_top_is_no_second_ball():
-    first, piece = _flight(0, 0.4), _flight(1, 0.5, t_end=0.4 * FLIGHT, n_points=8)
+    first, piece = _flight(0, 0.4), _flight(1, 0.5, t_end=0.45 * FLIGHT, n_points=8)
     assert [a.id for a in dedup_parallel_arcs([first, piece], ball=(BALL_W, BALL_H))] == [0]
 
 
