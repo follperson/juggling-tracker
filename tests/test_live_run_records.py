@@ -241,14 +241,14 @@ def test_catches_confirmed_after_the_close_reach_the_streak():
 HAND = 0.65
 
 
-def _flight(i, launch, landing, seen_from=None):
-    """A fitted flight between the hands, detected from ``seen_from`` until it lands."""
+def _flight(i, launch, landing, seen_from=None, seen_until=None, height=0.3):
+    """A fitted flight between the hands, detected from its launch until it lands by default."""
     start = launch if seen_from is None else seen_from
     apex, half = (launch + landing) / 2, (landing - launch) / 2
-    ay = 0.3 / half**2
+    ay = height / half**2
     return Arc(
-        id=i, t_start=start, t_end=landing, ay=ay, by=2 * ay * (start - apex),
-        cy=HAND - 0.3 + ay * (start - apex) ** 2,
+        id=i, t_start=start, t_end=landing if seen_until is None else seen_until,
+        ay=ay, by=2 * ay * (start - apex), cy=HAND - height + ay * (start - apex) ** 2,
         bx=(0.2 if i % 2 else -0.2) / (landing - launch), cx=0.4 if i % 2 else 0.6,
         n_points=12, rmse=0.002,
     )
@@ -340,81 +340,56 @@ def test_first_throw_fitted_into_the_last_streak_stays_with_its_own(monkeypatch,
     assert [(r.catches, r.throws) for r in analyzer.run_records] == [(5, 5), (5, 5)]
 
 
-def test_start_moves_back_to_a_flight_found_after_the_streak_opened(monkeypatch):
-    """The flight that opens the streak is seen late, after an earlier one that a later window finds."""
-    flights = [_flight(0, 1.1, 2.1), _flight(1, 2.0, 2.9, seen_from=2.4)] + [
-        _flight(i, 1.6 + 0.45 * i, 2.6 + 0.45 * i) for i in range(2, 7)
-    ]
-    starts, counts = [], []
+@pytest.mark.parametrize("last_ball, found, catches, last_catch_t", [
+    (_flight(5, 4.2, 4.9), 6.7, 6, 4.9),  # caught in the silence, found after the close
+    (_flight(5, 4.1, 5.1, seen_until=4.7), 0, 5, 4.0),  # lost in flight, seen at once
+])
+def test_new_streak_does_not_start_with_the_last_ball_of_the_one_before(
+    monkeypatch, last_ball, found, catches, last_catch_t,
+):
+    first = [_flight(i, 1 + 0.5 * i, 2 + 0.5 * i) for i in range(5)]
+    second = [_flight(10 + i, 6.5 + 1.2 * i, 7.5 + 1.2 * i) for i in range(4)]
 
     def visible(now):
-        starts.append(analyzer._run_start)
-        counts.append(analyzer.current_streak)
-        return flights if now > 5 else flights[1:]
+        if now > 7.5:
+            return [first[-1], last_ball, *second]
+        return [*first, last_ball] if now > found else first
 
-    analyzer = RealtimeAnalyzer()
-    _replay_flights(monkeypatch, visible, until=6.0, analyzer=analyzer)
-    analyzer.finalize()
-
-    assert list(dict.fromkeys(starts)) == [None, pytest.approx(2.4), pytest.approx(1.1)]
-    assert counts == sorted(counts)
-    record, = analyzer.run_records
-    assert record.start_t == pytest.approx(1.1)
-    assert (record.catches, record.throws) == (7, 7)
+    closed, following = _replay_flights(monkeypatch, visible, until=15.0).run_records
+    assert (closed.catches, closed.last_catch_t) == (catches, pytest.approx(last_catch_t))
+    assert (following.catches, following.start_t) == (4, pytest.approx(6.5))
 
 
-def test_start_never_moves_back_before_the_streak_it_follows(monkeypatch):
+def test_new_streak_does_not_start_before_the_one_it_follows(monkeypatch):
     """The first streak is lost at once, so its silence is counted from before its start."""
     first = [_flight(i, 1.8 + 0.1 * i, 2.5 + 0.1 * i) for i in range(3)]
     second = [_flight(10, 1.7, 3.9)] + [_flight(10 + i, 3.5 + 0.5 * i, 4.5 + 0.5 * i) for i in range(1, 6)]
-
-    def visible(now):
-        return first if now < 3 else second if now > 7 else second[1:]
-
-    closed, following = _replay_flights(monkeypatch, visible, until=11.0).run_records
+    closed, following = _replay_flights(
+        monkeypatch, lambda now: first if now < 3 else second if now > 6 else [], until=11.0,
+    ).run_records
     assert closed.end_t - 2 < 1.7 < closed.start_t == pytest.approx(1.8)
     assert following.start_t == pytest.approx(4.0)
 
 
-@pytest.mark.parametrize("launch, landing, next_launch, found", [
-    (4.2, 4.9, 6.0, 6.7),  # after the close, before the second streak opens
-    (4.2, 5.1, 6.1, 9.5),  # after the second streak opened
-])
-def test_start_never_moves_back_before_the_last_catch_of_the_streak_it_follows(
-    monkeypatch, launch, landing, next_launch, found,
-):
-    """The last ball of the first streak is found late. A later window joins it to the second one."""
-    first = [_flight(i, 1 + 0.5 * i, 2 + 0.5 * i) for i in range(5)] + [_flight(5, launch, landing)]
-    second = [_flight(10 + i, next_launch + 0.9 * i, next_launch + 1 + 0.9 * i) for i in range(6)]
-    closed, following = _replay_flights(
-        monkeypatch, lambda now: (first if now > found else first[:-1]) + second, until=15.0,
-    ).run_records
-
-    assert (closed.catches, closed.last_catch_t) == (6, pytest.approx(landing))
-    assert (following.catches, following.throws) == (6, 6)
-    assert following.start_t == pytest.approx(next_launch)
-
-
-def test_flight_a_little_before_the_start_moves_it(monkeypatch):
-    flights = [_flight(0, 1.8, 2.5)] + [_flight(i, 1.55 + 0.45 * i, 2.55 + 0.45 * i) for i in range(1, 7)]
+def test_start_stays_when_one_window_joins_an_earlier_toss(monkeypatch):
+    """One window loses most flights. The longer gaps between the rest let the toss join them."""
+    toss = _flight(50, 1.2, 2.1)
+    streak = [_flight(i, 5.6 + 0.8 * i, 6.6 + 0.8 * i) for i in range(8)]
     record, = _replay_flights(
-        monkeypatch, lambda now: flights if now > 5 else flights[1:], until=9.0,
+        monkeypatch, lambda now: [toss, streak[0], streak[2]] if 8.6 < now < 8.7 else [toss, *streak],
+        until=15.0,
     ).run_records
-    assert (record.start_t, record.catches, record.throws) == (pytest.approx(1.8), 7, 7)
+    assert record.start_t == pytest.approx(5.6)
+    assert (record.catches, record.throws) == (8, 8)
 
 
-def test_first_landing_found_late_does_not_go_to_the_last_streak(monkeypatch):
-    first = [_flight(i, 1 + 0.5 * i, 2 + 0.5 * i) for i in range(5)]
-    second = [_flight(10, 4.9, 5.9), _flight(11, 5.5, 6.8, seen_from=6.2)] + [
-        _flight(10 + i, 5.1 + 0.8 * i, 6.1 + 0.8 * i) for i in range(2, 6)
+def test_first_ball_seen_just_after_it_passed_the_hands_keeps_its_catch(monkeypatch):
+    flights = [_flight(0, 1.4, 2.0, seen_from=2.01, seen_until=2.17, height=0.06)] + [
+        _flight(i, 1.75 + 0.3 * i, 2.35 + 0.3 * i, height=0.06) for i in range(1, 8)
     ]
-    analyzer = _replay_flights(
-        monkeypatch, lambda now: first + (second if now > 9.5 else second[1:]), until=15.0,
-    )
-
-    closed, following = analyzer.run_records
-    assert (closed.catches, closed.last_catch_t) == (5, pytest.approx(4.0))
-    assert (following.catches, following.start_t) == (6, pytest.approx(4.9))
+    record, = _replay_flights(monkeypatch, lambda now: flights, until=9.0).run_records
+    assert record.start_t == pytest.approx(2.0)
+    assert (record.catches, record.throws) == (8, 8)
 
 
 def test_late_catch_from_the_middle_of_a_streak_does_not_move_its_last_catch(monkeypatch):

@@ -477,7 +477,11 @@ class RealtimeAnalyzer:
         # line -- computed BEFORE the truncation filter so it reflects
         # every event-bearing arc in the window, truncated or not.
         seen_from = {a.id: a.t_start for a in session.arcs}
-        launches = {e.arc_id: max(e.t, seen_from[e.arc_id]) for e in throws}
+        landings = {e.arc_id: e.t for e in catches}
+        launches = {
+            e.arc_id: min(max(e.t, seen_from[e.arc_id]), landings.get(e.arc_id, float("inf")))
+            for e in throws
+        }
         self._throw_seen = {e.t: launches[e.arc_id] for e in throws}
         run_arc_ids = {aid for run in ema_session.runs for aid in run.arc_ids}
 
@@ -647,18 +651,16 @@ class RealtimeAnalyzer:
             live = strict_live or recent_activity
 
         if live:
-            # Live again: cancel any pending close outright. An open run
-            # keeps its start (the debounce below never cleared it), so a
-            # flap-and-recover never mints a second run identity or resets
-            # catches_current_run. The start moves back only when this window
-            # finds an earlier flight, not when it fits the first one again.
+            # Live again: cancel any pending close outright. run_start is
+            # left untouched when one was already open (the debounce below
+            # never cleared it), so a flap-and-recover never mints a second
+            # run identity or resets catches_current_run. A later window that
+            # joins an earlier toss does not move the start either.
             self._pending_close_t = None
-            runs = [r for r in ema_session.runs if r.end_t > live_horizon]
-            start = self._first_throw(runs, seen_from, launches)
             if self._run_start is None:
-                self._run_start = min(r.start_t for r in runs) if start is None else start
-            elif start is not None and start < self._run_start - self.cfg.event_match_tol:
-                self._run_start = start
+                self._run_start = self._first_throw(
+                    [r for r in ema_session.runs if r.end_t > live_horizon], seen_from, launches,
+                )
         self._save_late_events()
         if not live and self._run_start is not None:
             if self._pending_close_t is None:
@@ -683,7 +685,7 @@ class RealtimeAnalyzer:
         )
 
     def _first_throw(self, runs: list[Run], seen_from: dict[int, float],
-                     launches: dict[int, float]) -> float | None:
+                     launches: dict[int, float]) -> float:
         """When the streak that these live runs belong to began.
 
         The window can still hold flights of the last streak, so only those
@@ -696,7 +698,8 @@ class RealtimeAnalyzer:
             last = self._run_records[-1]
             taken = last.start_t if last.last_catch_t is None else last.last_catch_t
             after = max(taken, last.end_t - self._silence_s)
-        return min((launches[i] for r in runs for i in r.arc_ids if seen_from[i] > after), default=None)
+        new = [launches[i] for r in runs for i in r.arc_ids if seen_from[i] > after]
+        return min(new or [r.start_t for r in runs])
 
     def _same_members(self, old: Arc, new: Arc) -> bool:
         """Use the points that built each fit, including both sides of the apex."""
