@@ -39,6 +39,20 @@ for competing detections and a ball remaining near the hand preserved all
 15 catches in that test. An identical ball hidden throughout a crossing
 can still fool this check. These simulations share a motion model.
 
+A throw from the same hand can briefly hide a falling ball. The check
+now looks for a different-colored ball covering the expected position.
+It must see that ball rise and the original ball resume its predicted
+descent before it can use the later floor rest. In 30 simulated exchanges
+at 24, 30 and 60 fps, the check corrected 13 of 15 losses, up from 10.
+It kept all 15 secure catches and the other 390 catch reports. A nearby
+ball still prevented two corrections.
+
+In a separate 20-scene simulation with different colors and camera rates,
+the check corrected five of nine losses, up from zero. All nine catches
+stood and two ambiguous exchanges stayed unchanged. Glare, shadows and
+partial cover still hid losses. These are scripted checks of the replay
+option. They do not measure accuracy on new jugglers.
+
 One familiar practice recording also had a missed reception corrected,
 both with full history and after skipping the start. The next two runs
 were unchanged. A separate earlier false drop remained. The two replays
