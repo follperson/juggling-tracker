@@ -123,10 +123,10 @@ last confirmed catch may have a fitted landing just past the final frame. The
 throws of all streaks can add up to less than the session total. Single tosses
 are in no streak, and a first throw is left out when a later fit places it just
 before the start. A throw near the end of a streak can be left out or counted in
-the neighboring one. The start does not move while a streak is open. A catch of
-an earlier flight that is found later is then in no streak, or in the streak
-before if that one had not closed when the catch landed. A short pause can merge
-two attempts.
+the neighboring one. The start does not move while a streak is open. A catch
+that landed before the start and is found later is then in no streak, or in the
+streak before if that one had not closed when the catch landed. A short pause
+can merge two attempts.
 
 ### Record a practice take
 

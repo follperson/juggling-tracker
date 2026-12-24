@@ -514,20 +514,29 @@ missed it, although the session total was right. A start could also lie
 seconds too early. A fit that saw only the fall places the throw before the
 ball was in view, and the window can still hold throws of the last streak.
 
-We replayed 60 saved recordings with the default counter on the recorded
-clock and gave each confirmed event to a streak by its own time. Before, 74
-of 99 streaks held exactly their own catches, and 18 of 2,808 catches were
+We replayed 63 saved recordings with the default counter on the recorded
+clock and gave each confirmed event to a streak by its own time. Before, 76
+of 102 streaks held exactly their own catches, and 21 of 2,824 catches were
 in no streak. Eighteen streaks started before the first detection and 15
-inside the streak before them. Now all 99 streaks hold their own catches
-and drops, and no start has either fault. Session totals, event times and
-confirmation times did not change.
+inside the streak before them. Now all 102 streaks hold their own catches
+and drops, and no start has either fault. Two catches are in no streak. They
+are lone tosses before a streak. Session totals, event times and confirmation
+times did not change.
 
-A number in `history` can now rise during a break. On nine labelled phone
-recordings the first saved streak of a run still starts about 0.6 s from the
-true first throw at the median, because the tracker misses early flights. A
-start can also be a few tenths of a second later than before when the first
-ball was seen late in its flight. The tracker finds no more catches than it
-did.
+That count uses each streak's own start, so it cannot show a wrong start. We
+also compared the streaks with the runs found in the whole recording. On the
+same 84 runs, the first streak now starts 0.53 seconds from the run at the
+median, from 0.59, and 1.42 on average, from 1.71. Where one streak matches one
+run, 21 of 64 hold the same number of catches, from 18 of 63. Most others hold
+more, because live mode confirms catches that the whole-recording analysis
+leaves out.
+
+A number in `history` can now rise after its streak closed, during a break or
+while the next streak runs. On nine labelled phone recordings the first saved
+streak of a run still starts about 0.6 s from the true first throw at the
+median, because the tracker misses early flights. A start can also be a few
+tenths of a second later than before when the first ball was seen late in its
+flight. The tracker finds no more catches than it did.
 
 ## Keeping the last and best run when practice stops
 
