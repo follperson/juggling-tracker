@@ -34,9 +34,13 @@ def _follow(
     """Require a single prop-sized region near the predicted center."""
     x, y = np.rint(predicted).astype(int)
     pad = 5 * radius
-    if x < pad or y < pad or x + pad >= frame.shape[1] or y + pad >= frame.shape[0]:
+    height, width = frame.shape[:2]
+    if not (0 <= x < width and 0 <= y < height):
         return None
-    roi = frame[y - pad : y + pad + 1, x - pad : x + pad + 1]
+    # A low hand can stay in view while the background around it runs
+    # out. Keep the true crop origin when mapping centers back to pixels.
+    left, top = max(0, x - pad), max(0, y - pad)
+    roi = frame[top : y + pad + 1, left : x + pad + 1]
     distance = np.abs(roi - color).max(axis=-1)
     # Compare against the local background, keeping the original color
     # fixed so we cannot gradually adapt to a hand that occludes the ball.
@@ -44,12 +48,21 @@ def _follow(
     if not contrast:
         return None
     mask = distance <= contrast / 2
+    # A partial prop could leave the frame and be replaced by another.
+    # Do not let a fragment at the edge count as a full, isolated ball.
+    if (
+        (left == 0 and mask[:, 0].any())
+        or (top == 0 and mask[0].any())
+        or (x + pad >= width - 1 and mask[:, -1].any())
+        or (y + pad >= height - 1 and mask[-1].any())
+    ):
+        return None
     _, _, stats, centers = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
     choices = []
     for (_, _, w, h, area), center in zip(stats[1:], centers[1:]):
         if min(w, h) < radius or max(w, h) > 4 * radius or not radius**2 <= area <= 9 * radius**2:
             continue
-        point = center + [x - pad, y - pad]
+        point = center + [left, top]
         if np.linalg.norm(point - predicted) <= 2 * radius:
             choices.append(point)
     return choices[0] if len(choices) == 1 else None
@@ -148,6 +161,10 @@ def _verify(
                 if nxt is None:
                     return None
                 velocity, point = (nxt - point) / dt, nxt
+            # Include the seed frame. Compression can shrink a color blob
+            # enough to hide clipping, so also check the detected radius.
+            if np.any(point <= radius) or np.any(point + radius >= size - 1):
+                return None
             distances = [np.linalg.norm(point - size * [d.x, d.y]) for d in by_frame[k]]
             if sum(dist <= 4 * radius for dist in distances) > 1:
                 return None

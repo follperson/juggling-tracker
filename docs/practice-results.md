@@ -120,6 +120,20 @@ simulations already had the right total but credited the upward return
 instead of the original throw. The option leaves those mistakes in place
 because there is no drop to check.
 
+A tighter camera view can leave the whole ball visible but cut off some
+background around it. The same option now searches the visible area and
+checks that the ball stays inside the picture. In seven simulated views of
+one low save, it corrected six false drops, up from zero. In the seventh,
+the ball touched the bottom edge and the check abstained. The six added
+catches used the original flights and were 95 ms early.
+
+Shifting eight simulated views with different frame rates and backgrounds
+closer to the bottom edge reduced false drops from eight to six. The
+two added catches were 94 and 104 ms early. All 24 paired misses and slips
+kept their reports. The check also abstained on eight clipped returns.
+These tests reuse the earlier motion model. They do not measure how often
+a juggler will see a correction on a phone.
+
 The revised run uses `event_rules: 3`. Its fitted trajectory keeps the
 observed depth, and `returned_to_hand_t` records the last source time
 checked for continued control. That time is separate from the catch
