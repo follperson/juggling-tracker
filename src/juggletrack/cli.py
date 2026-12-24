@@ -394,10 +394,14 @@ def analyze(
             "Check the overlay for slips or duplicate balls.",
             err=True,
         )
-    if stride > 1 and not warned and not any(run.catches for run in session.runs):
+    if stride > 1 and not any(run.catches for run in session.runs):
+        if not warned:
+            typer.echo(f"warning: --stride {stride} produced no catches.", err=True)
         typer.echo(
-            f"warning: --stride {stride} produced no catches. "
-            "If you were juggling, try --stride 1 to keep more of each flight.",
+            "To retry one attempt, choose a new output directory such as --out retry. "
+            "Run the original video at --stride 1 with --from-s and --to-s in seconds. "
+            "Omit --detections to read skipped frames. Leave off --save-intermediates "
+            "to limit detector work.",
             err=True,
         )
     if "frames_decoded" in session.meta:

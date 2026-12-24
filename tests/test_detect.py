@@ -223,3 +223,33 @@ def test_batch_keeps_each_frames_boxes_even_past_the_filter_time_limit(
     dets = det.detect_batch(frames)
     assert [(d.frame_idx, d.t, d.x) for d in dets] == [(7, 0.7, 0.2), (9, 0.9, 0.6)]
     assert calls == expected_calls
+
+
+def test_window_keeps_gpu_startup_retries_on_the_original_batch(monkeypatch):
+    from juggletrack.detect import yolo
+    from juggletrack.pipeline.offline import detect_frames
+
+    class Reader:
+        def frames(self, *, ahead):
+            for i in range(12):
+                yield i, i / 10, np.zeros((8, 8, 3), np.uint8)
+
+    detector, calls = _detector_reading_pixels(monkeypatch, 0.)
+    detector.batch_size = 4
+    now = [1000.]
+    monkeypatch.setattr(yolo.time, "time", lambda: now[0])
+
+    def predict(images, **kwargs):
+        # The first call pays model startup. A borderline box appears only
+        # if the slow-batch fallback retries that frame on its own.
+        if not calls:
+            now[0] += 3.
+        calls.append(len(images))
+        return [types.SimpleNamespace(boxes=_Boxes(.5 if len(images) == 1 else 0))
+                for _ in images]
+
+    detector._model.predict = predict
+    dets, decoded = detect_frames(Reader(), detector, 1, required_window=(.8, 1.2))
+    assert decoded == 12
+    assert not [d for d in dets if d.t >= .8]
+    assert calls == [4, 1, 1, 1, 1, 4]

@@ -23,15 +23,33 @@ from juggletrack.video.reader import READ_AHEAD, Frame, VideoInfo, VideoReader
 
 
 def detect_frames(
-    reader: VideoReader, detector: BallDetector, stride: int
+    reader: VideoReader, detector: BallDetector, stride: int,
+    *, required_window: tuple[float, float | None] | None = None,
 ) -> tuple[list[Detection], int]:
-    """Return the detections and the number of frames decoded."""
+    """Return detections and the number of frames decoded.
+
+    Without a full stream to save, independent detectors can skip batches
+    outside the requested time window. Keep boundary batches intact so a
+    selected frame has the same batch neighbors as in a whole-video pass.
+    The caller still filters individual observations by their timestamps.
+    """
     if stride < 1:
         raise ValueError(f"stride must be >= 1, got {stride}")
     if isinstance(detector, BatchBallDetector):
         size, detect = detector.batch_size, detector.detect_batch
     else:
         size, detect = 1, lambda frames: detector.detect(frames[0][2], *frames[0][:2])
+
+    # Only detectors that explicitly allow it can skip history.
+    can_skip = getattr(detector, "can_skip_batch", None)
+
+    def infer(frames: list[Frame]) -> list[Detection]:
+        if required_window is not None and can_skip is not None and can_skip(frames[0][0]):
+            start, stop = required_window
+            if not any(t >= start and (stop is None or t < stop) for _, t, _ in frames):
+                return []
+        return detect(frames)
+
     dets: list[Detection] = []
     batch: list[Frame] = []
     decoded = 0
@@ -40,10 +58,10 @@ def detect_frames(
         if frame[0] % stride == 0:
             batch.append(frame)
         if len(batch) == size:
-            dets.extend(detect(batch))
+            dets.extend(infer(batch))
             batch = []
     if batch:
-        dets.extend(detect(batch))
+        dets.extend(infer(batch))
     return dets, decoded
 
 
@@ -145,8 +163,9 @@ def run_offline(
     """Detect (or take saved detections), analyse, and write artifacts.
 
     Select observations in [from_s, to_s) on the source clock. By default
-    include the entire recording. Preserve frame numbers and the complete
-    sampled detector stream even when analyzing a shorter interval.
+    include the entire recording. Preserve frame numbers. When saving
+    intermediates, keep the complete sampled detector stream even when
+    analyzing a shorter interval.
 
     Full-frame detector runs use color recovery by default. Saved detections
     normally need only a header. A positive start also verifies that the
@@ -200,7 +219,10 @@ def run_offline(
                 (d for d in source if d.frame_idx % stride == 0), key=lambda d: d.frame_idx
             )
         else:
-            dets, frames_decoded = detect_frames(reader, source, stride)
+            window = None
+            if not save_intermediates and (from_s or to_s is not None):
+                window = (from_s, to_s)
+            dets, frames_decoded = detect_frames(reader, source, stride, required_window=window)
             decoded_span = reader.decoded_span
 
     # Apply the selection before clustering and static filtering, keeping
