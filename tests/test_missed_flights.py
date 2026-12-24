@@ -135,7 +135,11 @@ def test_a_touch_below_the_estimated_hand_line_is_still_a_miss():
     later = Detection(frame_idx=150, t=5.0, x=0.1, y=0.1)
     for hand in (0.6, 0.7):
         marked = mark_missed_flights([*fall, later], whole, hand, 0.02)
-        assert [a.id for a in marked if a.missed_fall_t is not None] == [missed.id]
+        (found,) = (a for a in marked if a.missed_fall_t is not None)
+        assert found.id == missed.id
+        last = fall[-1]
+        assert (found.missed_fall_t, found.missed_fall_x, found.missed_fall_y) == (
+            last.t, last.x, last.y)
 
 
 def test_an_untouched_fall_into_a_hand_at_the_picture_edge_is_not_a_miss():

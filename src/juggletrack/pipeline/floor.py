@@ -379,7 +379,8 @@ def _trace(
     recent_landings = deque()
     # The boxes already showed these balls fall past the hand. A path that
     # meets one of them there follows a loss that counts for another flight.
-    missed = [a for a in result.arcs if a.missed_fall_t is not None]
+    counted = {d.arc_id for d in result.drops}
+    missed = [a for a in result.arcs if a.missed_fall_t is not None and a.id in counted]
     active: list[_Descent] = []
     with VideoReader(video) as reader:
         w, h = reader.info.width, reader.info.height
@@ -399,14 +400,16 @@ def _trace(
             ]
             tracks = []
             for path in active:
+                # On impact, following the ball moves its position to the floor.
+                expected = path.center_at(t, h, h * floor_y)
                 if not path.follow(t, frame, recent[0], h * floor_y):
                     continue
-                # During an overlap the last measured position is stale.
-                center = path.center_at(t, h, h * floor_y)
-                if any(np.linalg.norm(center - ball) <= 2 * path.radius for ball in falling):
+                if any(np.linalg.norm(expected - ball) <= 2 * path.radius for ball in falling):
                     continue
                 boxes = by_frame.get(k, ())
                 if path.impact is None and len(boxes) > 1:
+                    # During an overlap the last measured position is stale.
+                    center = path.center_at(t, h, h * floor_y)
                     nearby = sum(
                         np.linalg.norm(center - [d.x * w, d.y * h]) <= 2 * path.radius
                         for d in boxes

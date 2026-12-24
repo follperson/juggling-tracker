@@ -288,9 +288,17 @@ def test_one_ground_contact_cannot_resolve_two_fits(tmp_path):
     assert check_floor(video, dets, ambiguous, FLOOR_Y, AnalyzeConfig()) == ambiguous
 
 
-def _with_a_counted_miss(session, arc, contact, *, earlier=0.0, beside=0.0, fall_beside=0.0):
+def _with_a_counted_miss(
+    session, arc, contact, *, earlier=0.0, beside=0.0, fall_beside=0.0, landing=False
+):
     """Add a flight beside ``arc`` whose ball the boxes have already shown falling past the hand."""
-    t = (int(contact * 30) + 5) / 30
+    k = int(contact * 30) + 5
+    y = arc.y_at(k / 30)
+    if landing:
+        # The last box comes as the ball reaches the floor, and reads a little high.
+        k = next(k for k in range(k, k + 30) if arc.y_at(k / 30) >= FLOOR_Y - 16 / 480)
+        y = FLOOR_Y - 18 / 480
+    t = k / 30
     other = arc.model_copy(
         update={
             "id": max(a.id for a in session.arcs) + 1,
@@ -299,7 +307,7 @@ def _with_a_counted_miss(session, arc, contact, *, earlier=0.0, beside=0.0, fall
             "cx": arc.cx + beside,
             "missed_fall_t": t,
             "missed_fall_x": arc.x_at(t) + fall_beside,
-            "missed_fall_y": arc.y_at(t),
+            "missed_fall_y": y,
         }
     )
     (run,) = session.runs
@@ -315,6 +323,7 @@ def _with_a_counted_miss(session, arc, contact, *, earlier=0.0, beside=0.0, fall
     [
         pytest.param({}, id="second fit of the ball"),
         pytest.param({"earlier": 0.04, "beside": 0.05}, id="ball caught just before"),
+        pytest.param({"landing": True}, id="last seen on landing"),
     ],
 )
 def test_a_fall_that_already_counts_is_not_a_second_drop(tmp_path, neighbor):
@@ -342,6 +351,21 @@ def test_two_balls_lost_at_the_same_moment_are_two_drops(tmp_path):
     counted = _with_a_counted_miss(original, arc, contact, beside=0.05, fall_beside=0.1)
     checked = check_floor(video, dets, counted, FLOOR_Y, AnalyzeConfig())
     assert {d.arc_id for d in checked.drops} == {arc.id, counted.drops[0].arc_id}
+
+
+def test_a_marked_flight_outside_every_run_hides_no_loss(tmp_path):
+    from juggletrack.analyze import AnalyzeConfig
+    from juggletrack.pipeline.floor import check_floor
+
+    video = tmp_path / "outside.mp4"
+    dets, contact = _finish(video, "soft-drop")
+    original = run_offline(video, dets, recover_color_runs=False).session
+    target = _target_catch(original, contact)
+    arc = next(a for a in original.arcs if a.id == target.arc_id)
+    arcs = _with_a_counted_miss(original, arc, contact).arcs
+    uncounted = original.model_copy(update={"arcs": arcs})
+    checked = check_floor(video, dets, uncounted, FLOOR_Y, AnalyzeConfig())
+    assert [d.arc_id for d in checked.drops] == [arc.id]
 
 
 def test_manual_end_before_floor_rest_cannot_reclassify_the_landing(tmp_path):
