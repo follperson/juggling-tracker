@@ -40,9 +40,10 @@ privacy, the connection and the work decide this, not cost.
 the same 259 boxes before and after the full-precision export. The CoreML version
 conflict does not affect this export.
 
-**Two smaller exports keep the live count.** The live counter read saved boxes of a
-newer detector, not yet adopted, from 11 recordings with 678 labelled catches at
-30 frames/s. Time is for one picture on one core of an M4 Pro.
+**Three smaller exports are worth timing on the phone.** The live counter read saved
+boxes of a newer detector, not yet adopted, from 11 recordings with 678 labelled
+catches at 30 frames/s. The counter was that of commit 400366a. Later changes to it
+were not measured. Time is for one picture on one core of an M4 Pro.
 
 | Export | Catches found | Wrong catches | Time |
 |---|---|---|---|
@@ -53,25 +54,49 @@ newer detector, not yet adopted, from 11 recordings with 678 labelled catches at
 | 320 x 192, full precision | 511 | 41 | 4 ms |
 | 640 x 384, standard 8-bit | 452 | 61 | 8 ms |
 
-- Take the second or the third row. The phone's speed decides which. About ten
-  catches of difference can be chance.
-- On the five phone recordings at 15 frames/s, both stay level with the full size.
-  Of 377 catches, 512 x 320 found 322 and 318, 8-bit 320 and 331, and the full size
-  322 and 333, from the even and the odd frames. But both reported one or two
-  streaks too many each time, and the full size none.
-- Do not use the standard 8-bit export. It moves positions in steps of 2.5 pixels
-  of the detector's picture, so one small ball often gets two boxes. On the six
-  recordings that did not come from this phone, it found 107 of 301 catches.
-- For whole-recording analysis keep the full size: 547 catches against 520 at
-  512 x 320 and 537 in 8-bit.
-- The five phone recordings were also used for tuning. The other six come from a
-  collection that the detector was trained on, without these six.
-- The 8-bit files were made with
-  [ai-edge-quantizer](https://github.com/google-ai-edge/ai-edge-quantizer), which can
-  leave named operations in full precision.
+- The last box arithmetic is the network's final step, which turns its outputs into
+  positions.
+- Use the full size if the phone keeps 15 frames/s with it, because it does best at
+  that rate (next table). If not, try 512 x 320 or the 8-bit row, then 448 x 256.
+  These counts do not rank 512 x 320 above the 8-bit row, and the phone may rank
+  their speed differently from this computer.
+- Comparing recording by recording, the difference from the full size in catches
+  found is -1 ± 4 for 512 x 320, -9 ± 6 for 8-bit and -15 ± 8 for 448 x 256 (one
+  standard error). So the first two are not clearly worse than the full size.
+- At 15 frames/s the smaller exports report extra streaks. This is from the five
+  phone recordings with 377 catches and 7 streaks, once with the even and once with
+  the odd frames.
 
-**Half the frames lose some catches live, but keep the streaks.** The live counter
-read saved boxes of the same detector at full size from the five phone recordings,
+  | Export | Catches found | Wrong catches | Extra streaks |
+  |---|---|---|---|
+  | 640 x 384, full precision | 322, 333 | 9, 12 | 0, 0 |
+  | 512 x 320, full precision | 322, 318 | 16, 10 | 1, 2 |
+  | 640 x 384, 8-bit, last box arithmetic in full precision | 320, 331 | 8, 18 | 1, 1 |
+  | 448 x 256, full precision | 315, 310 | 17, 11 | 2, 2 |
+
+  With only 7 streaks this can be chance. At 30 frames/s it is the other way round:
+  the full size reports 5 streaks too many and 512 x 320 one.
+
+- Do not use the standard 8-bit export. It moves positions in steps of 2.5 pixels
+  of the detector's picture. On the other six recordings, where a ball is 10 to 19
+  of these pixels wide, 62 to 97% of its boxes have another box within half a ball.
+  In full precision that is 28 to 39%. It found 107 of the 301 catches there, the
+  full size 213. On the five phone recordings, where a ball is 17 to 42 of these
+  pixels wide, 70 to 91% of its boxes are doubled too, but it loses less: 345 of 377
+  catches against 355.
+- For whole-recording analysis keep the full size: 547 catches against 520 at
+  512 x 320 and 537 in 8-bit. Most of that difference is from one recording, so it
+  may be chance, but a computer has no need for a smaller export.
+- The five phone recordings were also used for tuning. The other six come from a
+  collection that the detector was trained on. None of the six was trained on, but
+  four of them served as validation pictures during the training.
+- Both 8-bit files were made from the full-precision export with
+  [ai-edge-quantizer](https://github.com/google-ai-edge/ai-edge-quantizer), using 96
+  training pictures to set the number ranges. It can leave named operations in full
+  precision.
+
+**Half the frames lose some catches live, but keep the streaks at full size.** The
+live counter read saved boxes of the same detector from the five phone recordings,
 with 377 hand-labelled catches. Dropping every other frame stood in for a slower
 camera. The recordings were also used for tuning, so compare the rows only with
 each other.
@@ -151,9 +176,9 @@ was tried here. This is not legal advice.
 
 ## Next steps
 
-1. Time both smaller exports and the live counter on the phone, cool and warm, and
-   compare the boxes with the computer's. The phone passes when both together
-   leave room for camera and display at 15 frames/s.
+1. Time the full size, the three smaller exports and the live counter on the phone,
+   cool and warm, and compare the boxes with the computer's. The phone passes when
+   detector and counter together leave room for camera and display at 15 frames/s.
 2. Try the live counter on a phone recording that was not used for tuning.
 3. When a detector meets the criteria, let the live counter read one recording on
    the phone and compare the catches with the computer's.
