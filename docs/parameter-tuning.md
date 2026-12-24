@@ -427,7 +427,11 @@ With one ball in each hand, 99 of the 302 recordings had no offline catch at all
 none.
 
 The labelled clips are ordinary patterns, so they show what the change must not break. Of 2,213
-flights, offline analysis still matches 1,810 and live counting 1,865.
+flights, offline analysis still matches 1,810 and live counting 1,865. One false offline drop and
+four of 18 live drops are gone. The labels show no dropped ball in those clips.
+
+In 120 simulated recordings one ball of a double throw is missed. Offline analysis found 78 of
+these drops and now finds 92. Neither version reports a false one.
 
 **What it costs.**
 
