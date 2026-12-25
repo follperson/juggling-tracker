@@ -1,5 +1,6 @@
-# Label audit of every source a detector was trained on. docs/training-data.md
-# explains the columns and how to audit a new source.
+# Label audit of the sources of the training lists in use. docs/training-data.md
+# explains the columns, how to audit a new source, and what the default model v3
+# learned from beside these.
 #
 # audited    date of the last audit; without it the check refuses the source
 # pictures   how many pictures a model, not a person, compared with their boxes
@@ -10,7 +11,10 @@
 
 [meschke]
 title = "Stephen Meschke Juggling Data Set, one man, mostly on one sports court"
-labels = "hand marks of the ball centres, box size fitted for each recording"
+# The audit read these repaired labels, not what export_meschke_source writes:
+# its boxes have one fixed size, about twice the ball, and frames with an
+# unmarked ball stay in.
+labels = "hand marks of the ball centres, frame lag corrected, box size fitted for each recording"
 audited = 2026-12-24
 pictures = 90
 missing = 0.021

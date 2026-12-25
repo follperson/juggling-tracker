@@ -49,7 +49,7 @@ def source_recording_id(src: Path, *, manifest: dict | None = None) -> str:
     return _MESCHKE_RECORDING if known_pair else src.name
 
 
-def _origins(sources: list[Path], recording_of: dict[str, str]) -> dict[str, dict]:
+def _origins(coco_by_source: dict[Path, dict], recording_of: dict[str, str]) -> dict[str, dict]:
     """What data/training_check.py reads: the recording and audited source of each picture.
 
     A picture's file name starts with the name of its directory. The check
@@ -57,7 +57,7 @@ def _origins(sources: list[Path], recording_of: dict[str, str]) -> dict[str, dic
     marked `"test": true`.
     """
     origins = {}
-    for src in sources:
+    for src in coco_by_source:
         path = src / "manifest.json"
         manifest = json.loads(path.read_text()) if path.exists() else {}
         origin = {"recording": recording_of[src.name]}
@@ -66,6 +66,15 @@ def _origins(sources: list[Path], recording_of: dict[str, str]) -> dict[str, dic
         if manifest.get("test"):
             origin["test"] = True
         origins[f"{src.name}_"] = origin
+    # The longest match wins, so `rf_train` would claim the picture train_1.jpg of `rf`.
+    prefixes = sorted(origins, key=len, reverse=True)
+    for src, coco in coco_by_source.items():
+        for im in coco["images"]:
+            name = f"{src.name}_{Path(im['file_name']).stem}"
+            claimed = next(p for p in prefixes if name.startswith(p))
+            if claimed != f"{src.name}_":
+                raise ValueError(
+                    f"rename {src} or {claimed[:-1]}: {name} could come from either directory")
     return origins
 
 
@@ -241,6 +250,8 @@ def assemble_dataset(
     if val_recs:
         _check_split_images(sources, coco_by_source, recording_of, val_recs)
 
+    origins = _origins({s: coco_by_source[s.name] for s in sources}, recording_of)
+
     for split in ("train", "val"):
         (out / "images" / split).mkdir(parents=True, exist_ok=True)
         (out / "labels" / split).mkdir(parents=True, exist_ok=True)
@@ -277,8 +288,7 @@ def assemble_dataset(
             stats[f"n_{split}_images"] += 1
             stats[f"n_{split}_boxes"] += len(lines)
 
-    (out / "recordings.json").write_text(
-        json.dumps(_origins(sources, recording_of), indent=1) + "\n")
+    (out / "recordings.json").write_text(json.dumps(origins, indent=1) + "\n")
     (out / "data.yaml").write_text(yaml.safe_dump({
         "path": str(out.resolve()),
         "train": "images/train",

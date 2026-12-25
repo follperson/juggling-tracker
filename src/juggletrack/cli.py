@@ -1578,7 +1578,14 @@ def train(
     from juggletrack.train.finetune import train_detector
 
     if not skip_data_check:
-        check_training_data(data_yaml)
+        try:
+            check_training_data(data_yaml)
+        except typer.Exit:
+            typer.echo(
+                "Training did not start. See docs/training-data.md, or add --skip-data-check "
+                "for a smoke test.", err=True,
+            )
+            raise
     best = train_detector(
         data_yaml, base_model=model, epochs=epochs, imgsz=imgsz,
         device=device, project=project, name=name,

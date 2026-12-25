@@ -19,14 +19,25 @@ the list lacks. More pictures of a room that is already covered add little.
 
 ## Sources
 
-`src/juggletrack/data/training_sources.toml` lists every source with its label
-audit. A model, not a person, compared a random sample of pictures with their
-boxes, without knowing which sources they came from. Copies with planted errors
-were mixed in to measure how many errors it finds: every extra and every missing
-box, 16 of 17 shifted boxes and 11 of 17 boxes that were too large. `home` was
-read later the same way: every extra, missing and shifted box, 4 of 6 too large
-ones. Of the 288 frames read for it, 119 were left out because a hand or a blur
-stayed unclear.
+`src/juggletrack/data/training_sources.toml` lists the sources of the training
+lists in use, with their label audit. The default model v3 also learned from
+sources that are not in it: unchecked motion labels (`t2-motion-cal`, 24% of its
+boxes), harvested online videos (`turn3-harvest`, 20%) and labels of the first
+round (`turn1-appearance`, 10%), as
+[its record](superpowers/plans/2026-07-16-plan3-turn3-findings.md) says.
+
+A model, not a person, compared a random sample of pictures with their boxes,
+without knowing which sources they came from. Copies with planted errors were
+mixed in to measure how many errors it finds: every extra and every missing box,
+16 of 17 shifted boxes and 11 of 17 boxes that were too large.
+
+`home` was read later the same way: every extra, missing and shifted box, 4 of 6
+too large ones. Of the 288 frames read for it, 140 went into the audit. Most of
+the others (119) were left out because a hand or a blur stayed unclear.
+
+The audit of `meschke` read repaired labels: centres shifted to the right frame,
+box size fitted for each recording, only frames with every ball marked.
+`export_meschke_source` writes none of that, so its output counts as not audited.
 
 | Source | Balls without a box | Boxes without a ball | Use |
 |---|---|---|---|
@@ -56,6 +67,7 @@ Known gaps:
 - a recording is in both training and validation, or is marked `"test": true`.
   Only a smoke test with a single recording may validate on its training pictures,
 - a picture has no label file. The trainer would read that as "no ball here",
+- a picture file is missing or empty. The trainer would leave it out without a word,
 - fewer than 2% of the different training pictures show no ball. Showing the same
   few more often does not count, it teaches the detector those rooms by heart. An
   altered copy under another file name counts as a different picture.
@@ -83,11 +95,16 @@ frame number, or `clip-1` also claims the pictures of `clip-10`:
 2. Draw at least 60 pictures at random and compare every box with its ball.
    Someone who did not make the labels does this. Mix in copies with planted
    errors, so that you know how many errors the reader misses.
-3. Write the result into `training_sources.toml` with the date. For an imported
-   directory, name the source as `training_source` in its `manifest.json`, and
-   mark a recording that is kept for tests with `"test": true`. `assemble_dataset`
-   copies both.
-4. Run the check.
+3. Write the result into `training_sources.toml` with the date.
+4. Name the source in the `manifest.json` of the exported directory. `label` and
+   the Roboflow import do not write that file, so create it:
+   `{"training_source": "owner"}`. Add `"test": true` for a recording that is kept
+   for tests. `review_manifest.json` is not read.
+5. Build the set again with `assemble_dataset`, which copies both into
+   `recordings.json`, and run the check.
+
+After you correct labels in place, delete the `.cache` files beside the label
+folders: the trainer may otherwise go on with the old labels.
 
 Do not add more than the source needs to show. Frames that follow each other are
 nearly the same picture. Frames where the current detector is wrong teach more

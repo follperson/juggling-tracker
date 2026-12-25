@@ -55,6 +55,23 @@ def _label(picture: Path) -> Path:
     return Path("/labels/".join(str(picture).rsplit("/images/", 1))).with_suffix(".txt")
 
 
+def _exists(picture: Path) -> bool:
+    """False for a missing or empty file and a dangling link: training drops those silently."""
+    try:
+        return picture.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _is_origin(origin) -> bool:
+    return (
+        isinstance(origin, dict)
+        and set(origin) <= {"recording", "source", "test"}
+        and all(isinstance(origin.get(key, "-"), str) for key in ("recording", "source"))
+        and bool(origin.get("recording"))
+    )
+
+
 def _some(items) -> str:
     items = sorted(map(str, items))
     more = f" and {len(items) - 3} more" if len(items) > 3 else ""
@@ -66,7 +83,7 @@ def check_training_data(
 ) -> list[str]:
     """Return what is wrong with a training list; an empty list means it passes."""
     data_yaml = Path(data_yaml)
-    config = yaml.safe_load(data_yaml.read_text())
+    config = yaml.safe_load(data_yaml.read_text()) or {}
     known_path = data_yaml.with_name(RECORDINGS)
     if not known_path.exists():
         return [
@@ -74,12 +91,20 @@ def check_training_data(
             "dataset again with assemble_dataset, or write the file (see docs/training-data.md)"
         ]
     known = json.loads(known_path.read_text())
+    if not isinstance(known, dict):
+        return [f"{known_path} must map the start of each file name to its recording"]
+    if malformed := [name for name, origin in known.items() if not _is_origin(origin)]:
+        return [
+            f"{known_path}: wrong entry for {_some(malformed)}. An entry names a recording, and "
+            "besides that only a source and a test mark"
+        ]
     prefixes = sorted(known, key=len, reverse=True)
     test_recordings = {origin["recording"] for origin in known.values() if origin.get("test")}
     audits = tomllib.loads(sources.read_text())
 
     root = Path(config.get("path") or data_yaml.parent)
-    entries = {"train": config.get("train"), "val": config.get("val") or config.get("validation")}
+    validation = config["val"] if "val" in config else config.get("validation")
+    entries = {"train": config.get("train"), "val": validation}
     try:
         splits = {split: _pictures(root, entry) for split, entry in entries.items() if entry}
     except FileNotFoundError as error:
@@ -88,14 +113,15 @@ def check_training_data(
         return [f"{data_yaml} names no pictures for {_some(empty)}"]
     # A build with one recording validates on its own training pictures. That is
     # a smoke test, and data/dataset.py documents it.
-    validates_on_train = splits["val"] == splits["train"]
+    validates_on_train = set(splits["val"]) == set(splits["train"])
     if validates_on_train:
         del splits["val"]
 
     problems = []
-    unknown, unlabelled, unaudited, rejected, held_back = (set() for _ in range(5))
+    unknown, absent, unlabelled, unaudited, rejected, held_back = (set() for _ in range(6))
     splits_of = defaultdict(set)
-    ball_free = set()
+    # Files, not names: a repeated picture or a second link to it teaches no new background.
+    present, ball_free = set(), set()
     for split, pictures in splits.items():
         for picture in pictures:
             prefix = next((p for p in prefixes if picture.name.startswith(p)), None)
@@ -106,17 +132,22 @@ def check_training_data(
                 splits_of[origin["recording"]].add(split)
                 source = origin.get("source", f"{origin['recording']} (no training_source named)")
                 audit = audits.get(source, {})
-                if "audited" not in audit:
+                if not audit.get("audited"):
                     unaudited.add(source)
-                elif "rejected" in audit:
+                elif audit.get("rejected"):
                     rejected.add(f"{source} ({audit['rejected']})")
                 if origin["recording"] in test_recordings:
                     held_back.add(origin["recording"])
+            if not _exists(picture):
+                absent.add(picture.name)
+                continue
+            if split == "train":
+                present.add(picture.resolve())
             label = _label(picture)
             if not label.exists():
                 unlabelled.add(picture.name)
             elif split == "train" and not label.read_text().strip():
-                ball_free.add(picture)
+                ball_free.add(picture.resolve())
 
     if unknown:
         problems.append(f"no recording known for {_some(unknown)}: add them to {known_path}")
@@ -130,16 +161,16 @@ def check_training_data(
         problems.append(f"recordings in both train and val: {_some(both)}")
     if validates_on_train and len(splits_of) > 1:
         problems.append(f"train and val are the same pictures, of {len(splits_of)} recordings")
+    if absent:
+        problems.append(f"missing or empty picture files: {_some(absent)}")
     if unlabelled:
         problems.append(
             f"no label file for {_some(unlabelled)}: training would read them as pictures "
             "without a ball. Write an empty file if that is true"
         )
-    # A repeated picture counts once: showing it again teaches no new background.
-    share = len(ball_free) / len(set(splits["train"]))
-    if share < min_ball_free:
+    if present and len(ball_free) / len(present) < min_ball_free:
         problems.append(
-            f"{share:.1%} of the different training pictures show no ball, at least "
-            f"{min_ball_free:.0%} should"
+            f"{len(ball_free)} of {len(present)} different training pictures show no ball "
+            f"({len(ball_free) / len(present):.1%}), at least {min_ball_free:.0%} should"
         )
     return problems

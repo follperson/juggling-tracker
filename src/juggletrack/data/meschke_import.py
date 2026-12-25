@@ -283,7 +283,6 @@ def export_meschke_source(
         "source_csv": str(csv_path),
         "source_video": str(video_path),
         "recording_id": meschke_recording_id(video_path),
-        "training_source": "meschke",
         **stats,
     }, indent=2))
     return stats
