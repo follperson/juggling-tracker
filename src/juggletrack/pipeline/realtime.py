@@ -31,6 +31,7 @@ from juggletrack.analyze import AnalyzeConfig, _events_from_arcs, analyze_detect
 from juggletrack.arcs.fit import SupportedArc, record_members
 from juggletrack.events import EVENT_RULES, FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
+from juggletrack.practice.motion import MotionCue, recent_motion
 from juggletrack.step_memory import StepMemory, step_memory
 from juggletrack.types import (
     Arc,
@@ -267,6 +268,8 @@ class RealtimeAnalyzer:
         # Recomputed for each HUD refresh. These estimates can disappear and
         # must never reach the streak, callbacks or serialized state.
         self.preview_catches = False
+        self.preview_motion = False
+        self.motion_cue: MotionCue | None = None
         self.pending_catch_times: tuple[float, ...] = ()
         self._preview_previous: tuple[float, ...] = ()
         self.capture_drop_candidates = False
@@ -712,6 +715,12 @@ class RealtimeAnalyzer:
                         and not self._unsaved_drops and self.cfg.catch_matching == "paired"):
                     self._check_last_landing(self.check_parallel(ema_session, rejected[0]), hand_line)
                 self._close_run("close")
+
+        if self.preview_motion:
+            self.motion_cue = (
+                recent_motion(ema_session, self._buffer, self.cfg.analyze, self._now)
+                if self._run_start is not None else None
+            )
 
         self._last_state = RealtimeState(
             t=self._now,

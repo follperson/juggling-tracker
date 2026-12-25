@@ -782,6 +782,33 @@ reproduced its corresponding standalone report, including source timestamps
 and input hashes. These measurements cover review latency and report parity.
 [Compare reviewed frames at multiple window widths](pattern-recognition.md#compare-reviewed-frames-with-fixed-window-verdicts)
 
+## High and low directions in the live preview
+
+On simulated 30 fps detections, we switched from regular throws to high
+throws with lower returns in the opposite direction. We ran each switch
+through `live --detections` twice, once with its full history and once
+starting at the switch. We measured time from the switch to the start of
+the first half second of uninterrupted correct screen directions.
+
+| Simulated switch | Full history | Fresh start |
+| --- | ---: | ---: |
+| High right | 2.73 s | 2.67 s |
+| Faster high left | 2.57 s | 2.57 s |
+| High right followed by a pickup | 2.67 s | 2.67 s |
+
+The default preview had no direction cue. With `--pattern-motion` the cue
+appeared in all six playbacks, always inside the switch windows with the
+expected directions. Each fresh start had a brief gap after the first
+sustained label. There was no cue on a single high correction, moving idle
+hands or the return to regular throws. In a separate short exchange before
+a pickup, the cue appeared for only 0.20 s and missed the half-second goal.
+Carried returns also triggered it.
+
+Catch confirmations, issue times and drop histories matched with the
+option on and off across 27 simulated playbacks. These are controlled
+checks of the display. They do not establish recognition accuracy on
+new performers.
+
 ## Comparing marked pattern changes with the tracker
 
 On a familiar mixed-pattern recording, the reviewer had marked 19 frames as

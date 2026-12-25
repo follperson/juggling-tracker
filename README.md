@@ -44,6 +44,11 @@ a candidate disappears. A dropped ball may briefly show as pending.
 The streak, history and saved totals still use confirmed catches.
 With color recovery, the preview covers primary catches only.
 
+To check which way your high throws travel while you practice, try
+[`live 0 --pattern-motion`](docs/pattern-recognition.md#watch-the-directions-while-you-practice).
+This experimental cue shows the high and low directions on screen when it
+sees a repeated exchange. It leaves the count alone.
+
 Place the camera so that the picture shows at least 0.8 m from bottom to top
 where you juggle. A closer view may not count your catches at all. Low, quick
 throws need more room. An upright phone works as long as your throws stay in
