@@ -280,13 +280,16 @@ def test_two_flights_side_by_side_are_judged_again_in_each_window():
         return extract._merge_pass(boxes, flights(dets), 0.02, ball=ball)
 
     def dedup(**boxes):
-        return extract.dedup_parallel_arcs(flights(pair(0.08)), dets=pair(0.08, **boxes))
+        dets = pair(0.08, **boxes)
+        kept = extract.without_shadows(flights(pair(0.08)), dets)
+        return extract.dedup_parallel_arcs(kept, ball=extract.ball_box(dets))
 
     sizes, seen = (None, (0.02, 0.035), (0.05, 0.09)), ({}, {"sure": 0.4}, {"size": (0.06, 0.1)})
     assert [len(merge(ball)) for ball in sizes] == [1, 2, 1]
     assert [len(dedup(**boxes)) for boxes in seen] == [2, 1, 1]
     calls = [(merge, ball) for ball in sizes] + [(lambda b: dedup(**b), boxes) for boxes in seen]
     _assert_same_results(calls + calls[::-1])
+    _assert_same_results([(merge, ball) for ball in sizes[1:] + sizes])
 
 
 def test_a_fall_is_remembered_for_its_own_input(cloud):

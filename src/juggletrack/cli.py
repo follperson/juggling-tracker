@@ -857,7 +857,9 @@ def label(
 ) -> None:
     """Propose COCO ball boxes from detections that fit a flight path."""
     from juggletrack.analyze import AnalyzeConfig
-    from juggletrack.arcs.extract import dedup_parallel_arcs, extract_arcs
+    from juggletrack.arcs.extract import (
+        ball_box, dedup_parallel_arcs, extract_arcs, shows_copies, without_shadows,
+    )
     from juggletrack.data.autolabel import (
         calibrate_label_boxes,
         export_hard_negatives,
@@ -892,11 +894,12 @@ def label(
         dets = _get_detections(video, detections, model, conf, imgsz, stride, device)
     label_dets = cluster_detections(dets, merge_dist=cfg.cluster_merge_dist)
     used: list[Detection] = []
+    flights = extract_arcs(label_dets, link_max_dist=link_max_dist, used=used)
+    same = dict(overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol)
     label_arcs = dedup_parallel_arcs(
-        extract_arcs(label_dets, link_max_dist=link_max_dist, used=used),
-        overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,
-        dets=used,
-    )
+        without_shadows(flights, used, **same), ball=ball_box(used), **same)
+    if shows_copies(label_arcs, used):
+        label_arcs = dedup_parallel_arcs(flights, **same)
     labels, review = select_autolabels(label_dets, label_arcs)
     if detector == DetectorBackend.motion:
         labels = calibrate_label_boxes(labels, label_arcs)

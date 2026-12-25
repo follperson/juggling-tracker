@@ -11,18 +11,20 @@ from juggletrack.types import Arc, CatchEvent, Run, ThrowEvent
 
 # Throws no further apart than this, in seconds, are one moment: both hands throw
 # together. Even fast patterns leave about 0.2 s between throws that alternate.
-_TOGETHER = 0.1
+TOGETHER = 0.1
 
 
-def _throw_gaps(times: list[float]) -> np.ndarray:
+def _throw_gaps(times: list[float], together: float) -> np.ndarray:
     """Times between throws, where balls thrown together count as one throw."""
     gaps = np.diff(sorted(times))
-    return gaps[gaps > _TOGETHER]
+    return gaps[gaps >= together]
 
 
-def estimate_period(throws: list[ThrowEvent], default: float = 0.5) -> float:
+def estimate_period(
+    throws: list[ThrowEvent], default: float = 0.5, together: float = TOGETHER,
+) -> float:
     times = sorted(e.t for e in throws)
-    gaps = _throw_gaps(times)
+    gaps = _throw_gaps(times, together)
     if len(gaps) >= 2:
         return float(np.median(gaps))
     # Two balls together and a third one after a long wait: the default would
@@ -54,12 +56,13 @@ def segment_runs(
     gap_factor: float = 1.3,
     min_arcs: int = 3,
     default_period: float = 0.5,
+    together: float = TOGETHER,
 ) -> list[Run]:
     throw_arc_ids = {e.arc_id for e in throws}
     juggling_arcs = sorted((a for a in arcs if a.id in throw_arc_ids), key=lambda a: a.t_start)
     if not juggling_arcs:
         return []
-    period = estimate_period(throws, default_period)
+    period = estimate_period(throws, default_period, together)
 
     groups: list[list[Arc]] = [[juggling_arcs[0]]]
     cur_end = arc_landing_t(juggling_arcs[0], hand_line)
@@ -81,7 +84,7 @@ def segment_runs(
         start_t = run_throws[0]
         end_t = flight_span_end(group, hand_line)
         assert end_t is not None  # groups are nonempty
-        gaps = _throw_gaps(run_throws)
+        gaps = _throw_gaps(run_throws, together)
         p = float(np.median(gaps)) if len(run_throws) >= 3 and len(gaps) else None
         # Score periodicity over the arcs' OWN span (min t_start .. max
         # arc-end), not [start_t, end_t]: detect_drops later moves end_t to

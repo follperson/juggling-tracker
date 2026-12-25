@@ -539,69 +539,145 @@ What it does not decide:
 
 ## Two balls thrown at the same time
 
-Measured on 2026-12-23 and 2026-12-24. When both hands threw at once, one ball of many pairs was
-not counted. Three places caused this:
+Measured on 2026-12-25. When both hands threw at once, one ball of many pairs was not counted. Three
+places caused this:
 
-- `dedup_parallel_arcs` drops one of two flights that stay less than 0.15 of the picture apart.
-  In a wide picture that is about 7 ball widths, so it also dropped real balls.
+- `dedup_parallel_arcs` drops one of two flights that stay less than 0.15 of the picture apart. In a
+  wide picture that is about 7 ball widths, so it also dropped real balls.
 - `_merge_pass` joined two balls from hands up to about 0.08 apart into one flight.
-- `estimate_period` took the median time between throws. When both hands throw at once, about
-  half of these times are 0. Then every pair was a run of its own, too short to count.
+- `estimate_period` took the median time between throws. When both hands throw at once, about half
+  of these times are 0. Then every pair was a run of its own, too short to count.
 
-Two flights at the same time are now two balls if both show their top and they are more than 1.5
-ball widths apart on average (`side_by_side`). The ball boxes give the width. Without boxes only
-the 0.15 decides, as before. Gaps of up to 0.1 s between throws do not count for the period.
+**The rule.** Two flights at the same time are two balls if all of this holds:
 
-**Why 1.5 ball widths.** These are the pairs of flights that `dedup_parallel_arcs` dropped on
-the 36 labelled clips. The labels say which ball each flight follows. A live pair can appear in
-several windows.
+- Both show their top, and they are more than 1.5 ball widths apart on average. The ball boxes give
+  the width. Boxes on things that stand still do not count for it.
+- Both come down at about the same time. The longer flight has to reach the end height of the
+  shorter one while the shorter one is still seen, or soon after.
+- The detector is about as sure of one as of the other: the lower median confidence is more than 2/3
+  of the higher one.
 
-| Pair | Offline | More than 1.2 widths | More than 1.5 | Live | More than 1.2 | More than 1.5 |
-|---|---:|---:|---:|---:|---:|---:|
-| Two boxes on one ball | 105 | 0 | 0 | 713 | 0 | 0 |
-| Two balls | 6 | 5 | 5 | 363 | 347 | 342 |
-| A flight that follows no ball | 13 | 3 | 1 | 62 | 20 | 5 |
+`side_by_side` tests the first two and `equally_sure` the third. `_merge_pass` asks only for the
+first. Without boxes only the 0.15 decides, as before. Gaps under 0.1 s between throws do not
+count for the period. If fewer than two gaps are left, the period is the median of all gaps, but at
+least the default of 0.5 s.
 
-The flights of two boxes on one ball were at most 1.18 widths apart here, and at most 1.31 among
-the 207 such pairs that `_merge_pass` joined. So a limit of 1.2 would be too low.
+**Where it applies.** Live counting and `label` leave out the flight that the detector is much less
+sure of (`without_shadows`), and `dedup_parallel_arcs` then keeps both of the others. A whole
+recording is counted first as if there were no second balls. Then `_with_second_balls` adds them and
+looks once more for missed flights. Those are frequent when the camera is far away: in 48 simulated
+recordings with a picture 4 to 6 m high, this second look finds 33 more of 1,712 catches. The new
+count stands only if each earlier catch and drop is still there within 0.1 s and no run is split. So
+the rule can add to the count of a whole recording and take nothing from it.
 
-Whether both boxes are there in every frame does not separate the two cases. Second boxes on
-one ball are there in about 83% of the frames.
+**Why 1.5 ball widths.** On the 36 labelled clips, `dedup_parallel_arcs` dropped 105 pairs offline
+and 713 live that were two boxes on one ball. They were at most 1.05 and 1.18 widths apart. The 207
+pairs of one ball that `_merge_pass` joined were at most 1.31 apart. A higher limit loses real
+balls. Of the 363 live pairs of two balls that were dropped, 342 were more than 1.5 widths apart,
+250 more than 2, and 128 more than 2.5. Whether both boxes are there in every frame does not
+separate the two cases. In the median pair, the second box on one ball is there in 83% of the frames
+offline and in 78% live.
 
-**Hand line.** It still comes from one flight of each close pair. A live window cuts flights in
-the air, and their ends would move the line. With both flights in the estimate, live counting
-lost 8 of 1,865 matches on the labelled clips.
+**Why the confidence, and why 2/3.** A shadow moves with its ball and can keep a larger gap. In one
+labelled clip, with the boxes of a more sensitive detector, a second flight stayed 1.5 to 1.8 widths
+beside the ball, with 8% to 23% of its confidence. The 2/3 lies between that and two equal balls. It
+is not a measured limit for real balls. With the default detector, 16 of 39 pairs in the air
+together on five phone clips are at 2/3 or less, with the more sensitive one 13 of 321. Such a
+second ball is not added.
 
-**What changes.** The table shows catches counted right, with false catches in brackets. The
-second boxes are drawn on top of each ball, as a detector does it.
+- In 24 simulated double throws with an unsure detector, 526 of 576 landings count. Without the test
+  it would be 574, and 137 without the whole change.
+- In 40 simulated cascades with a shadow, offline analysis counts 179 false catches. Without the
+  test it would be 218, and 174 without the whole change.
 
-| Simulated recordings | Landings | Offline before | Offline now | Live before | Live now |
+**Copies.** The detector can be as sure of a reflection, or of a sharp shadow, as of the ball. Such
+a copy keeps its gap to the ball from the throw to the catch. In the 18 double throws that could be
+measured in two saved videos, the gap changed by 1.09 ball widths or more. So a run with at least
+three pairs gets no second balls if in half of them the gap changes by less than 0.3 widths
+(`shows_copies`). Each run is judged alone. In a long recording, a reflection in one run does not
+hide real double throws in another, and real ones do not let the reflection count. The pairs of all
+runs together are tested the same way, for runs with fewer than three pairs.
+
+Short runs give few pairs to judge by. In 1 of 288 simulated recordings, a run of real double throws
+passed for copies by chance and stayed at the count of before.
+
+`label` has no runs and decides once for the whole recording. If copies make up half of the pairs or
+more, only one flight of each pair gets boxes, as before. That can be the copy, and real double
+throws in the same recording also get boxes on one ball only. If copies make up less than half, both
+flights of each pair get boxes, so every copy is labelled too. Cut such a recording into parts
+first.
+
+Live counting has no such test. It has to decide before it has seen enough pairs, and in a trial it
+lost real pairs from very even hands.
+
+**Why both must come down together.** A detector can also mark a hand. A hand that swings up under a
+ball makes a flight of its own, but it is back while the ball is still in the air. Comparing the
+durations of the two flights would not do. When one ball of a pair is missed, it falls on past the
+hand, and the ball caught beside it would be dropped.
+
+**Hand line.** It still comes from one flight of each close pair. A live window cuts flights in the
+air, and their ends would move the line.
+
+**What changes.** The table shows catches counted right, with false catches in brackets. The shadows
+have a confidence of 0.1 to 0.5.
+
+| Simulated recordings | Catches | Offline before | Offline now | Live before | Live now |
 |---|---:|---:|---:|---:|---:|
-| Double throws, one ball in each hand (302) | 10,872 | 4,707 (5) | 9,218 (4) | 7,759 (10) | 9,034 (17) |
-| Double throws with second boxes (80) | 2,880 | 1,942 (23) | 2,370 (54) | 1,994 (0) | 2,370 (15) |
-| Cascades and fountains with second boxes (120) | 4,320 | 3,577 (35) | 3,577 (36) | 3,653 (8) | 3,652 (10) |
+| 28 of double throws | 1,008 | 396 (0) | 820 (0) | 692 (0) | 814 (2) |
+| 384 of 48 kinds, drawn after the rule was fixed | 12,960 | 10,954 (464) | 12,433 (469) | | |
+| 42 of 14 kinds, drawn after the rule was fixed | 1,512 | | | 1,239 (2) | 1,406 (3) |
+| 20 cascades, shadow 1.3 to 2 widths beside each ball | 720 | 652 (53) | 652 (55) | 652 (24) | 673 (15) |
+| 20 cascades, shadow 2 to 3 widths beside each ball | 720 | 667 (121) | 667 (124) | 664 (94) | 689 (85) |
 
-With one ball in each hand, 99 of the 302 recordings had no offline catch at all. Now 10 have
-none.
+The 48 kinds are double throws with one and two balls in each hand, cascades, fountains and one ball
+alone, each with and without second boxes. The confidences come from real flights. In no recording
+does offline analysis count fewer right catches than before.
 
-The labelled clips are ordinary patterns, so they show what the change must not break. Of 2,213
-flights, offline analysis still matches 1,810 and live counting 1,865. One false offline drop and
-four of 18 live drops are gone. The labels show no dropped ball in those clips.
+With the default detector, no catch on the 36 labelled clips is gained or lost. False drops go from
+2 to 1 offline and from 17 to 13 live, because two throws at one moment no longer shorten the
+period. In the 83 saved files, offline analysis counts six more catches. Live counting finds four
+more, loses two others, and drops one false catch. The video confirms all of the new ones.
 
-In 120 simulated recordings one ball of a double throw is missed. Offline analysis found 78 of
-these drops and now finds 92. Neither version reports a false one.
+The two saved videos with real double throws are a tutorial and the lab clip `ss(6,6)_id_146`. They
+count the same as before with the default detector. With the more sensitive one, live counting finds
+one more second ball in the lab clip.
 
 **What it costs.**
 
-- With second boxes on double throws, false catches rise from 23 to 54 offline and from 0 to 15
-  live.
-- Live counting lost one of its matches on the labelled clips and gained another. The lost catch
-  was in a run that reached the minimum of three throws only through a second box.
-- In the saved practice videos live counting gains five real catches and loses two. In one case
-  the new flights move the hand line of a window. In the other, the later of two flights is found
-  too late to count.
-- Balls that cross between hands less than about three ball widths apart still count as one.
+- In live counting, a shadow or a reflection counts as a second ball if the detector is more than
+  2/3 as sure of it as of the ball. In 27 simulated recordings of such shadows with 618 catches, the
+  false ones rise from 117 to 437. Before, a shadow counted only from 0.15 of the picture on. Two
+  shadows of one ball are compared with each other too. In `ss531_id_005`, two lamps throw such a
+  pair on the ceiling, and with the boxes of the more sensitive detector one shadow counts.
+- In a whole recording, a second image of the ball that lags by 33 to 67 ms counts too. Its gap
+  changes with the speed of the ball, like the gap of a real ball. In 20 simulated recordings with
+  368 catches the false ones rise from 0 to 169. None of 1,367 pairs of flights in the saved videos
+  looks like this.
+- If one ball is much larger than the others and has a steady second box, that box can count. The
+  width comes from all balls. In 48 recordings this gave 39 false catches, against 4 before.
+- Two boxes at the two ends of a long motion streak can count as two balls. So can a hand that the
+  detector marks while it swings 25 cm or higher for most of the flight.
+- With the boxes of the more sensitive detector on 12 labelled clips, live counting gains two real
+  catches and loses one. In `ss75_id_910` it also counts four paths that follow the hands. One of the
+  two new catches is the second ball mentioned above. The other changes come from pieces of flights
+  that `_merge_pass` now keeps apart. Offline nothing changes.
+
+**What still goes wrong.**
+
+- Two hands that throw with less than about 1% difference in speed look like a ball and its copy. A
+  whole recording then counts them as before, usually one of the two.
+- Two balls thrown at once to clearly different heights can count as one.
+- Offline analysis misses many pairs, or all of them, if the hands throw 0.12 to about 0.2 s after
+  each other. This is as before.
+- Live counting leaves out a second ball at less than 2/3 of the confidence of the other, as it did
+  before. With three balls in columns and one hand's balls at 60%, it counts 289 of 432 catches,
+  against 294 before.
+- Live counting loses the second ball if the hands are less than 0.1 of the picture apart and throw
+  0.03 to 0.09 s after each other. At 0.07 to 0.09 s it now counts fewer than before.
+- Balls that cross between hands less than about three ball widths apart count as one.
 - Recordings without boxes gain only from the change of the period.
+- With small boxes, the last two flights in the scenes of `tests/test_paired_landing.py` count as
+  two balls in every catch mode, without a look at the picture.
 
 ## Historical parameter rationale
 
