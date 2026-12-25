@@ -394,9 +394,8 @@ The limits select observations on the original video clock. A flight in
 progress at a boundary can still count, and its estimated throw or catch
 can fall outside the interval. The tracker fits flights together, so
 cutting through a run can also change earlier catches. Leave time to see
-a save or a drop. The experimental low-catch check needs a visible hold
-through the actual end of the recording, so it cannot confirm a save
-if you exclude the tail.
+a save or a drop. To verify a final hold, the experimental low-catch
+check needs to see the ball through the end of the recording.
 
 The overlay leaves excluded frames unmarked. `--save-intermediates` keeps
 the full sampled detection stream so you can try different limits. Choose
@@ -468,12 +467,24 @@ uv run juggletrack analyze practice.mp4 --recover-low-catches --out review-endin
 
 This experimental option looks for the ball slowing down, rising with
 your hand and staying near hand height through the last frame. Keep
-the saved ball in view when you stop. The check needs a clear view of
-the turn and can miss a save in clutter or when you immediately rethrow.
-It only checks a single drop near the end of the last run.
+the saved ball in view when you stop. This checks one reported drop
+near the end of the last run.
 
-If the terminal says it changed a drop to a catch, check the overlay for
-a slip or a second ball. Use this version or newer to read the revised
+If you threw the saved ball again, also supply the height of a ball
+resting on the floor. For example, if its center is 90% of the way
+down the picture, try
+
+```bash
+uv run juggletrack analyze practice.mp4 --recover-low-catches --check-floor-y 0.90 --out review-rethrow
+```
+
+With both options, a run that ended normally can regain a missed
+low catch before its final throw. Keep the entire turn and the next
+peak in view. A second ball, clutter or a turn too close to the floor
+can prevent the correction.
+
+If the terminal reports a correction, check the overlay for a slip
+or a second ball. Use this version or newer to read the revised
 analysis. Default and live counting stay the same.
 [Results and limits](docs/practice-results.md#low-saves-at-the-end-of-a-take)
 

@@ -251,6 +251,29 @@ appearances, false credits fell from 12 to nine. A different ball
 released from the same spot can look like a slip. These simulations
 share a motion model. The effect on real jugglers is still unknown.
 
+### Throwing the saved ball again
+
+A juggler who immediately threw a low save again could get credit for
+the last throw while losing the catch that made it possible. The run
+ended with no reported drop, so the low-catch check skipped it.
+
+With both `--recover-low-catches` and a calibrated `--check-floor-y`,
+offline analysis can now follow a single low arrival into the last
+counted throw of a run that ended normally. It looks for a visible
+slowdown and lift well above the floor, then checks the ball against
+the outgoing flight through its apex. A second ball appearing below
+the lift can block the correction even when the detector misses it.
+
+In four simulated runs at 24, 30, 45 and 60 fps, the count rose from
+13 to 14 in each run. All 52 earlier reports kept their trajectories
+and times. The added catch estimate was 94–107 ms before simulated
+contact. The video evidence arrived about 1.1 seconds after contact.
+
+The same four frame rates share one motion model and scripted detections.
+A hidden swap can still look like a save. Clutter, a low camera angle or
+a turn close to the floor can prevent recovery. This is an experimental
+offline check. Its effect on real jugglers is unknown.
+
 ## Missed catches in a steady run
 
 On one familiar 30 fps recording replayed with every second frame, the
