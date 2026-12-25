@@ -66,7 +66,7 @@ def _fit_key(arc: Arc) -> tuple[float, ...]:
 
 
 class _CatchObservation(NamedTuple):
-    event: CatchEvent | ThrowEvent
+    event: CatchEvent | ThrowEvent | DropEvent
     arc: Arc
     hand_line: float
     last_frame: int
@@ -248,6 +248,7 @@ class RealtimeAnalyzer:
         self._confirmed_catch_fits: set[tuple[float, ...]] = set()
         self._issued_arcs: list[Arc] = []
         self._issued_flights: dict[str, list[_CatchObservation]] = {"throw": [], "catch": []}
+        self._seen_falls: list[_CatchObservation] = []  # confirmed drops whose fall was observed
         self._slipped_fits: set[tuple[float, ...]] = set()
         self._pending_catches: list[_CatchObservation] = []
         self._persistent_known: list[_CatchObservation] = []
@@ -814,31 +815,44 @@ class RealtimeAnalyzer:
         return accepted
 
     def _confirm_drops(self, drops: list[DropEvent], arcs: list[Arc], horizon: float) -> None:
+        """Confirm each loss once, and none for a flight that already counts as a catch.
+
+        Later throws move the hand line, and an old catch can then end below
+        it. That alone is no loss. A fall that was observed is one, even after
+        the catch was confirmed.
+        """
         # A moving hand line can shift a miss beyond event_match_tol or
         # move it to the fitted endpoint. The same fitted descent still
         # represents one loss. Arc IDs are local to this window.
         self._confirmed_drop_fits = {
             key for key in self._confirmed_drop_fits if key[1] >= self._now - self.cfg.window_s
         }
+        self._seen_falls = [o for o in self._seen_falls
+                            if o.arc.t_end >= self._now - 2 * self.cfg.window_s]
         by_id = {a.id: a for a in arcs}
-        candidates = []
+        candidates: list[tuple[DropEvent, _CatchObservation | None]] = []
         for drop in drops:
             arc = by_id.get(drop.arc_id) if drop.arc_id is not None else None
-            key = None
+            fall = None
             if arc is not None:
-                key = _fit_key(arc)
-                if key in self._confirmed_drop_fits:
+                if _fit_key(arc) in self._confirmed_drop_fits:
                     continue
-            candidates.append((drop.t, key))
+                fall = _CatchObservation(drop, arc, self._hand_line_ema, self._source_frame, self._now)
+                if "tracked_descent" not in drop.signals and any(
+                        self._same_flight(fall, caught) for caught in self._issued_flights["catch"]):
+                    continue
+            candidates.append((drop, fall))
 
         # Keep simultaneous losses distinct. Only confirmations from
         # earlier cycles suppress reports, never pending candidates.
-        accepted = self._confirm("drop", [t for t, _ in candidates], horizon)
+        accepted = self._confirm("drop", [drop.t for drop, _ in candidates], horizon)
         for i in accepted:
-            t, key = candidates[i]
-            self._unsaved_drops.append(t)
-            if key is not None:
-                self._confirmed_drop_fits.add(key)
+            drop, fall = candidates[i]
+            self._unsaved_drops.append(drop.t)
+            if fall is not None:
+                self._confirmed_drop_fits.add(_fit_key(fall.arc))
+                if "tracked_descent" in drop.signals:
+                    self._seen_falls.append(fall._replace(arc=fall.arc.model_copy()))
 
     def _carry_ids(self, thrown: list[_CatchObservation], caught: list[_CatchObservation]) -> set[int]:
         """Find a weak rise joined across an unwitnessed apex to a slowing hand."""
@@ -915,11 +929,14 @@ class RealtimeAnalyzer:
         first seen in the same cycle both count. A ball that leaves the top of
         the frame is fitted once rising and once falling, and the fall stays in
         the window after the rise has left it, so flights are kept for two windows.
+        A flight whose fall past the hand was confirmed as a drop is never a catch.
         """
         prior = self._issued_flights[kind] = [
             o for o in self._issued_flights[kind] if o.arc.t_end >= self._now - 2 * self.cfg.window_s]
+        falls = self._seen_falls if kind == "catch" else []
         accepted = [i for i, o in enumerate(observations) if o.event.t <= horizon + _CLOCK_EPS_S
-                    and not any(self._same_event(o, k) for k in prior)]
+                    and not any(self._same_event(o, k) for k in prior)
+                    and not any(self._same_flight(o, k) for k in falls)]
         accepted.sort(key=lambda i: observations[i].event.t)
         self._confirmed[kind].extend(observations[i].event.t for i in accepted)
         # Callbacks and returned state may expose mutable events and fits.
@@ -936,6 +953,10 @@ class RealtimeAnalyzer:
         """
         if abs(a.event.t - b.event.t) <= self.cfg.event_match_tol and abs(a.event.x - b.event.x) <= _SAME_PLACE:
             return True
+        return self._same_flight(a, b)
+
+    def _same_flight(self, a: _CatchObservation, b: _CatchObservation) -> bool:
+        """Whether two fits are one ball's flight, wherever the hand line puts their events."""
         return abs(a.event.x - b.arc.x_at(a.event.t)) <= _SAME_PLACE and self._same_apex(a, b, _SAME_APEX_TIME)
 
     def _same_persistent_flight(self, a: _CatchObservation, b: _CatchObservation) -> bool:
