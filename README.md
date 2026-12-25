@@ -333,7 +333,8 @@ Each run gets a line. It shows `end=drop` when the tracker saw a drop, and
 it says `no drop seen`, you can still have dropped a ball: the tracker misses
 some drops, so look at the end of the run in the video. `(hands too low)` after
 it means that a dropped ball could have left the picture unseen. The marked video
-and the list after `live` use the same words.
+uses the same words. The list after `live` shows `drops 1` instead of `end=drop`
+and does not say when the video ended first.
 
 Below each run with enough throws, a line describes them, with what stands out
 first. This example is simulated:
