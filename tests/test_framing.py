@@ -7,8 +7,8 @@ from typer.testing import CliRunner
 from juggletrack.cli import app
 from juggletrack.detect.fake import FakeDetector
 from juggletrack.pipeline import live
-from juggletrack.pipeline.framing import FramingCheck
-from juggletrack.sim import simulate_cascade
+from juggletrack.pipeline.framing import FramingCheck, LeavingThrows
+from juggletrack.sim import CascadeParams, simulate_cascade
 from juggletrack.types import Detection
 
 
@@ -114,14 +114,15 @@ def test_objects_at_rest_do_not_hide_the_exits(fps):
     ((.5, .94), [(.51, y) for y in (.56, .65, .74, .83, .92, *[.94] * 15)]),
 ], ids=["passes", "caught"])
 def test_ball_in_front_of_an_object_at_rest_has_not_left(rest, toss, fps):
-    check = FramingCheck()
+    check, leaving = FramingCheck(), LeavingThrows()
     for i in range(6 * fps):
         t = i / fps
         places = [rest]
         if i >= 2 * fps and i % (2 * fps) < len(toss):
             places.append(toss[i % (2 * fps)])
-        hint = check.feed(t, [Detection(frame_idx=i, t=t, x=x, y=y) for x, y in places])
-        assert hint.startswith("Inconclusive")
+        boxes = [Detection(frame_idx=i, t=t, x=x, y=y) for x, y in places]
+        assert check.feed(t, boxes).startswith("Inconclusive")
+        assert leaving.feed(t, boxes) is None
 
 
 def test_a_stray_box_does_not_wake_an_object_at_rest():
@@ -155,6 +156,144 @@ def test_return_at_the_top_is_judged_on_the_ball_beside_an_object_at_rest(return
                 points.append(Detection(frame_idx=i, t=t, x=.5, y=y / 360))
         hint = check.preview(frame, t, points)
     assert hint.startswith("Inconclusive" if returns else "Tilt up")
+
+
+@pytest.mark.parametrize("edge,leaves", [("top", "top"), ("left", "side"), ("right", "side"),
+                                         ("bottom", None)])
+@pytest.mark.parametrize("fps", [15, 30, 60])
+def test_throws_leave_while_other_balls_are_in_the_air(edge, leaves, fps):
+    leaving = LeavingThrows()
+    seen = []
+    for i in range(2 * fps):
+        t = i / fps
+        d = (3.5 - i % fps) / fps
+        # Two balls go up and down in the middle, and one is thrown out twice.
+        balls = [(.4, .5 + .1 * np.sin(6 * t)), (.6, .5 + .1 * np.cos(6 * t))]
+        if d > 0:
+            balls.append({"top": (.5, d), "left": (d, .7), "right": (1 - d, .7),
+                          "bottom": (.5, 1 - d)}[edge])
+        seen.append(leaving.feed(
+            t, [Detection(frame_idx=i, t=t, x=x, y=y) for x, y in balls]))
+    assert seen[:fps + 4] == [None] * (fps + 4)
+    assert seen[fps + 4] == leaves
+
+
+@pytest.mark.parametrize("top,leaves", [(-.05, {None, "top"}), (.05, {None})])
+def test_cascade_near_the_top_with_objects_at_rest(top, leaves):
+    params = CascadeParams(g=5, period_s=.3)
+    params.hand_y = top + params.v0 ** 2 / (2 * params.g)
+    sim = simulate_cascade(n_throws=60, params=params, noise=.004, dropout=.1)
+    boxes = [[] for _ in range(600)]
+    for d in sim.detections:
+        boxes[d.frame_idx].append(d)
+    shake = np.random.default_rng(0).normal(0, .002, (600, 3, 2))
+    lamps = np.array([(.5, .05), (.42, .08), (.55, .03)])
+    leaving = LeavingThrows()
+    assert {leaving.feed(i / 30, boxes[i] + [Detection(frame_idx=i, t=i / 30, x=x, y=y)
+                                             for x, y in lamps + shake[i]])
+            for i in range(600)} == leaves
+
+
+def test_one_throw_with_two_boxes_does_not_count_twice():
+    leaving = LeavingThrows()
+    for i in range(30):
+        d = (4.5 - i) / 30
+        boxes = [(.5, d), (.6, d)] if d > 0 else []
+        assert leaving.feed(i / 30, [Detection(frame_idx=i, t=i / 30, x=x, y=y)
+                                     for x, y in boxes]) is None
+
+
+def test_repeated_time_does_not_stop_the_leaving_throws():
+    leaving = LeavingThrows()
+    for i in range(8):
+        assert leaving.feed(1., [Detection(frame_idx=i, t=1., x=.5, y=.5 - i / 30)]) is None
+
+
+@pytest.mark.parametrize("x", [np.nan, np.inf])
+def test_invalid_box_does_not_stop_the_leaving_throws(x):
+    leaving = LeavingThrows()
+    for i in range(8):
+        assert leaving.feed(i / 30, [Detection(frame_idx=i, t=i / 30, x=x, y=.5)]) is None
+
+
+def _live_hints(monkeypatch, capsys, detections, n_frames):
+    """Run live over a fake webcam at 30 fps. Returns the state of every frame,
+    the hints printed, and whether each frame showed the hint."""
+    frame = np.zeros((240, 320, 3), np.uint8)
+    ticks = iter(i / 30 for i in range(n_frames))
+    cap = SimpleNamespace(isOpened=lambda: True, read=lambda: (True, frame.copy()),
+                          get=lambda _: 30, release=lambda: None)
+    monkeypatch.setattr(live.cv2, "VideoCapture", lambda _: cap)
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    states, shown, lines = [], [], []
+    monkeypatch.setattr(live, "draw_hud", lambda _, line, **kwargs: lines.append(line))
+
+    def on_state(state, _):
+        states.append(state)
+        shown.append(any(line.startswith("Throws leave") for line in lines))
+        lines.clear()
+
+    live.run_live(0, FakeDetector(detections), display=False, max_frames=n_frames,
+                  on_state=on_state)
+    return states, capsys.readouterr().err.splitlines(), shown
+
+
+def _later(detections, frames):
+    return [d.model_copy(update={"frame_idx": d.frame_idx + frames, "t": d.t + frames / 30})
+            for d in detections]
+
+
+def test_live_shows_the_hint_in_the_break_until_the_next_streak(monkeypatch, capsys):
+    high = CascadeParams()
+    # Raise the hands until the tops of the throws are a tenth above the picture.
+    high.hand_y = high.v0 ** 2 / (2 * high.g) - .1
+    leaves = simulate_cascade(n_throws=12, params=high).detections
+    fits = simulate_cascade(n_throws=12).detections
+    # The third streak fits the picture, as if the juggler had stepped back.
+    states, printed, shown = _live_hints(
+        monkeypatch, capsys, leaves + _later(leaves, 450) + _later(fits, 900), 30 * 45)
+    assert [state.runs_completed for state in states[449::450]] == [1, 2, 3]
+    assert len(printed) == 1
+    assert "at the top" in printed[0] and "step back or tilt up" in printed[0]
+    active = [state.run_active for state in states]
+    assert not any(on and running for on, running in zip(shown, active))
+    third = active.index(True, 900)
+    assert shown[449] and shown[899] and shown[third - 1]
+    assert not any(shown[third:])
+
+
+def test_live_drops_the_hint_when_the_next_streak_starts_soon(monkeypatch, capsys):
+    fits = simulate_cascade(n_throws=12)
+    # Two balls leave in the break, and 1.5 s later a streak starts that fits.
+    first = round(30 * (fits.run_end + 2.6))
+    out = [Detection(frame_idx=i, t=i / 30, x=.5, y=(4.5 - i) / 30) for i in range(5)]
+    start = first + 18 + 45
+    states, printed, shown = _live_hints(
+        monkeypatch, capsys,
+        fits.detections + _later(out, first) + _later(out, first + 18)
+        + _later(fits.detections, start), start + 30 * 12)
+    assert len(printed) == 1 and states[-1].runs_completed == 2
+    second = next(i for i in range(start, len(states)) if states[i].run_active)
+    assert shown.index(True) == first + 18 + 5 and shown[second - 1]
+    assert not any(shown[second:])
+
+
+def test_live_prints_each_edge_once(monkeypatch, capsys):
+    side = [Detection(frame_idx=i, t=i / 30, x=.8 + .045 * i, y=.5) for i in range(5)]
+    top = [Detection(frame_idx=i, t=i / 30, x=.5, y=(4.5 - i) / 30) for i in range(5)]
+    detections = [d for start, out in enumerate((side, side, top, top, side, side, top, top))
+                  for d in _later(out, 30 * start)]
+    _, printed, _ = _live_hints(monkeypatch, capsys, detections, 30 * 9)
+    assert ["at the side" in printed[0], "at the top" in printed[1]] == [True, True]
+    assert len(printed) == 2
+
+
+@pytest.mark.parametrize("drop_at_throw", [None, 6])
+def test_live_says_nothing_about_throws_in_the_picture(monkeypatch, capsys, drop_at_throw):
+    sim = simulate_cascade(n_throws=12, drop_at_throw=drop_at_throw)
+    states, printed, shown = _live_hints(monkeypatch, capsys, sim.detections, 30 * 8)
+    assert states[-1].catches_total > 0
+    assert not printed and not any(shown)
 
 
 def test_warmup_never_enters_practice(monkeypatch):

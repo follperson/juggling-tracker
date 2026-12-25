@@ -55,6 +55,15 @@ throws need more room. An upright phone works as long as your throws stay in
 the picture. To count throws of 1 m or more to the side, show about four times
 that distance from side to side.
 
+When two throws leave the picture at the top, or two at the sides, within four
+seconds, the terminal says so, once for each. The live window shows the advice
+while no streak is being counted and hides it when the next streak starts.
+Without a hint, some throws can still leave the picture: the check doesn't
+notice all of them, and it says nothing about the bottom edge. A hint about the
+sides can be wrong when you walk out of the picture with balls in your hands or
+a dropped ball rolls out. A camera needs at least 20 frames a second for the
+check.
+
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears
 near an edge, the preview may suggest tilting up or stepping back. When
