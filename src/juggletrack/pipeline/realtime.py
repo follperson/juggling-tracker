@@ -92,8 +92,8 @@ class RealtimeConfig(BaseModel):
     # and can retain a repeated observation during a continuing regular cascade.
     # "carry" adds an experimental check for a spurious flight stitched from
     # another ball's launch and motion in the hand after a catch.
-    # "paired" starts with carry. The camera loop can additionally witness
-    # a separate reception in the source frames when a run closes.
+    # "paired" starts with carry and checks short falls like persistent.
+    # At run close the camera can also witness a separate reception.
     catch_matching: Literal["flight", "time", "persistent", "shared", "carry", "paired"] = "flight"
     # Left-edge guard (symmetric with the freeze horizon's right-edge guard):
     # an arc whose t_start falls within `edge_pad` of the window's trailing
@@ -431,7 +431,7 @@ class RealtimeAnalyzer:
             options = {}
             if self.check_parallel:
                 options["rejected_parallel"] = rejected
-            if self.cfg.catch_matching == "persistent":
+            if self.cfg.catch_matching in ("persistent", "paired"):
                 options["join_short_falls"] = True
             session = analyze_detections(
                 list(self._buffer), self.cfg.analyze, whole_recording=False, **options,
