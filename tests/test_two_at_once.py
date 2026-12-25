@@ -74,14 +74,18 @@ def _offline(dets):
     return len(landing_catches(analyze_detections(dets)))
 
 
-def _live(dets, fps=30.0):
+def _replay(dets, fps=30.0):
     frames = {}
     for d in dets:
         frames.setdefault(d.frame_idx, []).append(d)
     live = RealtimeAnalyzer()
     for i in range(max(frames) + round(2 * fps)):
         live.feed(frames.get(i, []), i / fps)
-    state = live.finalize()
+    return live, live.finalize()
+
+
+def _live(dets, fps=30.0):
+    _, state = _replay(dets, fps)
     return state.catches_total, state.drops_total
 
 
@@ -118,6 +122,22 @@ def test_a_second_box_on_one_ball_does_not_count(apart):
 def test_a_second_box_on_each_of_two_balls_does_not_count(apart):
     dets = _pairs(apart, echo=True)
     assert (_offline(dets), _live(dets)) == (2 * PAIRS, (2 * PAIRS, 0))
+
+
+@pytest.mark.parametrize("hands", [dict(apart=0.07), dict(apart=0.2, lag=0.05)])
+def test_both_last_catches_are_in_the_saved_streak(hands):
+    """The first streak closes in the pause, the second one with the session."""
+    dets = _pairs(**hands)
+    pause = round(PAIRS * BEAT + 5) * 30
+    later = [d.model_copy(update={"frame_idx": d.frame_idx + pause, "t": d.t + pause / 30})
+             for d in dets]
+    live, state = _replay(dets + later)
+    first, second = live.run_records
+    assert (first.catches, second.catches, state.catches_total) == (2 * PAIRS, 2 * PAIRS, 4 * PAIRS)
+    assert (first.throws, second.throws) == (2 * PAIRS, 2 * PAIRS)
+    last = (PAIRS - 1) * BEAT + FLIGHT + hands.get("lag", 0.0)
+    assert first.last_catch_t == pytest.approx(last, abs=0.05)
+    assert second.last_catch_t == pytest.approx(last + pause / 30, abs=0.05)
 
 
 @pytest.mark.parametrize("apart", [0.07, 0.13])
