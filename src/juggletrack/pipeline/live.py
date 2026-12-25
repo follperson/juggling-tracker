@@ -279,11 +279,17 @@ def _with_ball_detail(view: np.ndarray, patch: np.ndarray | None) -> np.ndarray:
     return shown
 
 
-def _setup_view(frame: np.ndarray, hint: str | None = None) -> np.ndarray:
+def _setup_view(
+    frame: np.ndarray, hint: str | None = None, *, held: str | None = None
+) -> np.ndarray:
     """Show the entire throw at the same size in warm-up and replay."""
     controls = "P replay   R reset   SPACE start   Q quit"
     if hint is None:
-        lines = ("Replay   0.5x   Z zoom", "Check the apex and both hands", "P live   R reset   SPACE start   Q quit")
+        lines = (
+            f"{held or 'Replay   0.5x'}   Z zoom",
+            "J previous frame   K next frame",
+            "P live   R reset   SPACE start   Q quit",
+        )
     else:
         lines = ("Setup   Toss one ball   Z zoom", hint, controls)
 
@@ -308,6 +314,8 @@ def _camera_setup(cap, detector: BallDetector) -> None:
     history: deque[tuple[float, np.ndarray, np.ndarray | None]] = deque(maxlen=121)
     zoom = False
     replay = False
+    cursor = 0
+    paused = False
     playback_origin = None
     start = time.monotonic()
     idx = 0
@@ -326,12 +334,16 @@ def _camera_setup(cap, detector: BallDetector) -> None:
             # on the next fresh frame, including halfway through playback.
             if playback_origin is None:
                 playback_origin = (history[0][0], t)
-            first, started = playback_origin
-            target = first + (t - started) / 2
-            while len(history) > 1 and history[1][0] <= target:
-                history.popleft()
-            _, overview, patch = history[0]
-            preview = _setup_view(overview)
+            if not paused:
+                first, started = playback_origin
+                target = first + (t - started) / 2
+                # Keep every buffered frame reachable even if a slow camera
+                # read skips a frame during automatic playback.
+                while cursor + 1 < len(history) and history[cursor + 1][0] <= target:
+                    cursor += 1
+            _, overview, patch = history[cursor]
+            held = f"Paused   {cursor + 1}/{len(history)}" if paused else None
+            preview = _setup_view(overview, held=held)
         else:
             while history and t - history[0][0] > 2:
                 history.popleft()
@@ -358,7 +370,15 @@ def _camera_setup(cap, detector: BallDetector) -> None:
         toggle = key in (ord("p"), ord("P"))
         if toggle and not replay:
             replay = True
-        elif key in (ord("r"), ord("R")) or (replay and (toggle or len(history) == 1)):
+            cursor = 0
+            paused = False
+        elif replay and key in (ord("j"), ord("J"), ord("k"), ord("K")):
+            paused = True
+            delta = -1 if key in (ord("j"), ord("J")) else 1
+            cursor = min(len(history) - 1, max(0, cursor + delta))
+        elif key in (ord("r"), ord("R")) or (
+            replay and (toggle or (not paused and cursor == len(history) - 1))
+        ):
             # A camera adjustment during replay invalidates earlier guidance.
             check = FramingCheck()
             history.clear()

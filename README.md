@@ -74,11 +74,14 @@ it against the full view. With no detection or a tie, the panel stays blank.
 Press `z` again to hide it.
 
 After a catch, press `p` to see the last two seconds of warm-up at half
-speed. Check for space above the ball and around your hands. Replay uses
-up to 121 preview frames and their detail crops held in memory. It cannot show anything outside
-the camera view. Press `p` again or let the replay finish to return to
-the live camera. Returning to live or pressing `r` clears the replay
-and the old hint.
+speed. Check for space above the ball and around your hands. During replay,
+press `j` to go back one frame or `k` to go forward one. The picture stays
+paused while you step through the throw or use `z` to zoom. Press `p` to
+return to the live camera. Without stepping, replay ends automatically.
+
+Replay holds up to 121 preview frames and their detail crops in memory.
+It cannot show anything outside the camera view. Returning to live or
+pressing `r` clears the replay and the old hint.
 
 Press Space even during replay to start counting from the next fresh
 camera frame, or `q` to cancel. Warm-up throws stay out of the session
