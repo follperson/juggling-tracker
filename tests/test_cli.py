@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from itertools import groupby
 from pathlib import Path
 
 import numpy as np
@@ -10,9 +11,10 @@ from typer.testing import CliRunner
 from juggletrack.detect.fake import FakeDetector
 from juggletrack.pipeline.offline import save_detections_jsonl
 from juggletrack.sim import simulate_cascade
-from juggletrack.types import Detection, SessionResult
+from juggletrack.types import Detection, DropEvent, SessionResult
 from juggletrack.video.reader import VideoReader
 from tests.helpers import write_test_video
+from tests.test_live_run_records import HAND, _flight
 
 runner = CliRunner()
 
@@ -697,6 +699,25 @@ def test_live_command_saves_the_drop_that_ended_a_streak(tmp_path):
     assert record["drops"] == saved["drops_total"] == 1
 
 
+def test_live_command_saves_catches_confirmed_after_the_streak_closed(tmp_path):
+    from juggletrack.cli import app
+
+    sim = simulate_cascade(n_throws=8, noise=0.008, dropout=0.25, seed=8)
+    video, dets, out = tmp_path / "late.mp4", tmp_path / "dets.jsonl", tmp_path / "live_out"
+    write_test_video(video, n_frames=330, fps=30.0)
+    save_detections_jsonl(sim.detections, dets)
+    result = runner.invoke(app, [
+        "live", str(video), "--detections", str(dets), "--no-display", "--out", str(out),
+    ])
+    assert result.exit_code == 0, result.output
+    assert "Primary runs: last 6 catches, best 6 catches" in result.output
+    assert "Other primary catches" not in result.output
+    saved = json.loads((out / "live_session.json").read_text())
+    record, = saved["primary_runs"]["records"]
+    assert record["end_reason"] == "close"
+    assert record["catches"] == saved["catches_total"] == 6
+
+
 def test_live_command_detections_with_webcam_index_rejected(workspace):
     """S7: --detections replays a saved detections.jsonl keyed by frame_idx
     against FILE-source frame timestamps (see FakeDetector); a webcam
@@ -1296,3 +1317,67 @@ def test_live_drop_correction_keeps_automatic_counts(tmp_path, monkeypatch, undo
             "manually_removed_drops": 1,
         }
         assert "Practice drops: 0 (1 manually removed)" in result.output
+
+
+@pytest.mark.parametrize("undos, expected", [
+    (0, {"catches_total": 7, "manually_removed": 2, "drops_total": 0,
+         "manually_removed_drops": 1, "primary_run_catches": [4, 3]}),
+    (2, {"catches_total": 8, "manually_removed": 1, "primary_run_catches": [4, 4]}),
+])
+def test_live_corrections_stay_on_their_streak_when_late_catches_arrive(
+    tmp_path, monkeypatch, undos, expected,
+):
+    """The last landing of each streak is found only after the juggler corrected that streak."""
+    import cv2
+
+    import juggletrack.pipeline.live as live
+    from juggletrack.cli import app
+    from juggletrack.pipeline import realtime
+
+    first = [_flight(i, 1 + 0.5 * i, 2 + 0.5 * i) for i in range(5)]
+    second = [_flight(10 + i, 6.1 + i, 7.1 + i) for i in range(4)]
+    events_from_arcs = realtime._events_from_arcs
+
+    def analysis(window, *_args, **_kwargs):
+        now = window[-1].t
+        found = (first if now > 9.5 else first[:-1]) + (second if now > 12.5 else second[:-1])
+        return SessionResult(arcs=[a for a in found if a.t_end <= now], hand_line_y=HAND, meta={"t_last": now})
+
+    monkeypatch.setattr(realtime, "analyze_detections", analysis)
+    monkeypatch.setattr(realtime, "_events_from_arcs", lambda *args, **kwargs: events_from_arcs(
+        *args, **kwargs).model_copy(update={"drops": [DropEvent(t=3.2, x=0.5, arc_id=None)]}))
+
+    video, dets = tmp_path / "two-streaks.mp4", tmp_path / "clock.jsonl"
+    write_test_video(video, n_frames=435, fps=30.0)
+    save_detections_jsonl(
+        [Detection(frame_idx=i, t=i / 30, x=0.5, y=0.5, w=0.02, h=0.02, conf=0.9) for i in range(435)], dets,
+    )
+    steps = [("history: 4", "s"), ("[d] drop -1", "d"), ("history: 5, 3", "s")] + [("history: 5, 4", "u")] * undos
+    frame_lines, corrected = [], []
+
+    def press(_delay):
+        idle = any(line.startswith("Best primary run:") for line in frame_lines)
+        corrected.extend(line for line in frame_lines if line.startswith("Practice runs:"))
+        ready = steps and idle and steps[0][0] in frame_lines
+        frame_lines.clear()
+        return ord(steps.pop(0)[1]) if ready else -1
+
+    monkeypatch.setattr(live, "draw_hud", lambda frame, text, **kw: frame_lines.append(text))
+    monkeypatch.setattr(cv2, "imshow", lambda *args: None)
+    monkeypatch.setattr(cv2, "waitKey", press)
+    monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
+    result = runner.invoke(app, [
+        "live", str(video), "--detections", str(dets), "--display", "--out", str(tmp_path / "out"),
+    ])
+    assert result.exit_code == 0, result.output
+    assert not steps
+
+    shown = [line for line, _ in groupby(corrected)]
+    assert shown[:5] == [
+        "Practice runs: 3  best 3", "Practice runs: 4  best 4", "Practice runs: 4, 3  best 4",
+        "Practice runs: 4, 2  best 4", "Practice runs: 4, 3  best 4",
+    ]
+    report = json.loads((tmp_path / "out" / "live_session.json").read_text())
+    assert [r["catches"] for r in report["primary_runs"]["records"]] == [5, 4]
+    assert (report["catches_total"], report["drops_total"]) == (9, 1)
+    assert report["practice"] == expected
