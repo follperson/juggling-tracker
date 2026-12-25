@@ -66,9 +66,26 @@ def test_a_catch_still_counts_after_a_drop_that_was_only_a_low_end(monkeypatch):
     assert (catches, drops) == (6, 1)
 
 
-@pytest.mark.parametrize("gap", [0.4, 0.8])
-def test_a_miss_does_not_hide_the_next_catch_in_the_same_hand(monkeypatch, gap):
+def test_a_bounce_that_is_seen_after_the_catch_was_confirmed_is_still_a_drop(monkeypatch):
+    # The ball lands at x 0.65, then rises 0.04 from the floor at 0.79.
+    bounce = Arc(id=9, t_start=3.68, t_end=3.92, ay=0.04 / 0.12**2, by=-2 * 0.04 / 0.12, cy=0.79,
+                 bx=0.08, cx=0.66, n_points=8, rmse=0.002)
+    low = _streak(_flight(5, 3.0, ends_at=0.79)) + [bounce]
+    catches, drops, _ = _count(monkeypatch, lambda now: low,
+                               hand=lambda now: HAND if now < 5.5 else HIGHER_HAND)
+    assert (catches, drops) == (6, 1)
+
+
+@pytest.mark.parametrize("gap", [0.1, 0.4])
+def test_a_miss_does_not_hide_a_later_ball_caught_in_the_same_hand(monkeypatch, gap):
+    """The next catch is found only after the miss was confirmed."""
     flights = [_flight(i, 1.0 + 0.4 * i, missed=i == 5) for i in range(6)]
-    flights += [_flight(7 + 2 * i, 3.0 + gap * (i + 1)) for i in range(3)]
-    catches, drops, _ = _count(monkeypatch, lambda now: flights, until=10.0)
-    assert (catches, drops) == (8, 1)
+    after = flights + [_flight(7, 3.0 + gap)]
+    catches, drops, _ = _count(monkeypatch, lambda now: flights if now < 6.5 else after)
+    assert (catches, drops) == (6, 1)
+
+
+def test_a_catch_does_not_hide_a_ball_that_fell_beside_it(monkeypatch):
+    flights = _streak(_flight(5, 3.0)) + [_flight(7, 3.1, ends_at=0.95)]
+    catches, drops, _ = _count(monkeypatch, lambda now: flights)
+    assert (catches, drops) == (6, 1)

@@ -249,7 +249,7 @@ class RealtimeAnalyzer:
         self._issued_arcs: list[Arc] = []
         self._issued_flights: dict[str, list[_CatchObservation]] = {"throw": [], "catch": []}
         self._seen_falls: list[_CatchObservation] = []  # confirmed drops whose fall was observed
-        self._drop_places: list[tuple[float, float]] = []  # time and x of each confirmed drop
+        self._issued_drops: list[tuple[DropEvent, Arc | None]] = []
         self._slipped_fits: set[tuple[float, ...]] = set()
         self._pending_catches: list[_CatchObservation] = []
         self._persistent_known: list[_CatchObservation] = []
@@ -816,11 +816,11 @@ class RealtimeAnalyzer:
         return accepted
 
     def _confirm_drops(self, drops: list[DropEvent], arcs: list[Arc], horizon: float) -> None:
-        """Confirm each loss once, and none for a flight that already counts as a catch.
+        """Confirm each loss once, and none for a flight that `_confirm_flights` took as a catch.
 
         Later throws move the hand line, and an old catch can then end below
-        it. That alone is no loss. A fall that was observed is one, even after
-        the catch was confirmed.
+        it. That alone is no loss. A fall or a bounce that was observed is
+        one, even after the catch was confirmed.
         """
         # A moving hand line can shift a miss beyond event_match_tol or
         # move it to the fitted endpoint. The same fitted descent still
@@ -839,20 +839,29 @@ class RealtimeAnalyzer:
                 if _fit_key(arc) in self._confirmed_drop_fits:
                     continue
                 fall = _CatchObservation(drop, arc, self._hand_line_ema, self._source_frame, self._now)
-                if "tracked_descent" not in drop.signals and any(
+                if not {"tracked_descent", "bounce"} & set(drop.signals) and any(
                         self._same_flight(fall, caught) for caught in self._issued_flights["catch"]):
                     continue
             candidates.append((drop, fall))
 
         # Keep simultaneous losses distinct. Only confirmations from
         # earlier cycles suppress reports, never pending candidates.
-        prior = list(self._drop_places)
-        accepted = [(drop, fall) for drop, fall in candidates if drop.t <= horizon + _CLOCK_EPS_S
-                    and not any(abs(drop.t - t) <= self.cfg.event_match_tol and abs(drop.x - x) <= _SAME_PLACE
-                                for t, x in prior)]
+        prior = self._issued_drops = [
+            (d, arc) for d, arc in self._issued_drops if d.t >= self._now - 2 * self.cfg.window_s]
+
+        def reported(drop: DropEvent) -> bool:
+            # A refit can move the miss along the ball's path, so compare
+            # with where the earlier ball was at this drop's time.
+            return any(abs(drop.t - d.t) <= self.cfg.event_match_tol
+                       and abs(drop.x - (d.x if arc is None else arc.x_at(drop.t))) <= _SAME_PLACE
+                       for d, arc in prior)
+
+        accepted = [(drop, fall) for drop, fall in candidates
+                    if drop.t <= horizon + _CLOCK_EPS_S and not reported(drop)]
+        self._issued_drops = prior + [
+            (drop.model_copy(), None if fall is None else fall.arc.model_copy()) for drop, fall in accepted]
         for drop, fall in sorted(accepted, key=lambda a: a[0].t):
             self._confirmed["drop"].append(drop.t)
-            self._drop_places.append((drop.t, drop.x))
             self._unsaved_drops.append(drop.t)
             if fall is not None:
                 self._confirmed_drop_fits.add(_fit_key(fall.arc))

@@ -82,3 +82,13 @@ def test_a_second_ball_dropped_elsewhere_counts_in_a_later_cycle(second_x, times
         analyzer._confirm_drops(falls, [], horizon=horizon)
     assert analyzer.confirmed_drop_times == times
     assert tuple(analyzer._unsaved_drops) == times
+
+
+def test_a_refit_that_moves_the_miss_along_a_fast_flight_is_the_same_drop():
+    analyzer = RealtimeAnalyzer()
+    arc = Arc(id=1, t_start=0.0, t_end=1.4, ay=0.6, by=-0.6, cy=0.5,
+              bx=0.9, cx=-0.5, n_points=40, rmse=0.001)
+    refit = arc.model_copy(update={"cy": 0.501})
+    for fit, t in ((arc, 1.0), (refit, 1.14)):
+        analyzer._confirm_drops([DropEvent(t=t, x=fit.x_at(t), arc_id=1)], [fit], horizon=2.0)
+    assert analyzer.confirmed_drop_times == (1.0,)
