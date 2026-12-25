@@ -78,6 +78,70 @@ def test_lost_detection_at_the_top_of_a_warmup_throw(shape, missed):
         assert hint.startswith("Tilt up" if throw and missed != "turn" else "Inconclusive")
 
 
+@pytest.mark.parametrize("step", [-2, 0, 2])
+@pytest.mark.parametrize("case", ["turn", "clip", "gap", "level", "flash"])
+def test_warmup_follows_a_visible_ball_through_the_apex(step, case):
+    import cv2
+
+    check = FramingCheck()
+    frame = np.empty((360, 640, 3), np.uint8)
+    for throw in range(2):
+        hints = []
+        # The last box precedes the apex. The next views show the
+        # turn, the top being cut off, or a skipped stretch of video.
+        rows = {
+            "turn": [94, 64, 40, 22, 11, 6, 8, 16],
+            "clip": [104, 68, 40, 20, 7, 1, 3, 13],
+            "gap": [104, 68, 40, 20, 7, 8, 23, 48],
+            "level": [56, 37, 21, 10, 12, 12, 12, 13],
+            "flash": [56, 37, 21, 10, 12, 12, -9, -9],
+        }[case]
+        for i, y in enumerate(rows):
+            t = throw + i * .04
+            if case == "gap" and i >= 5:
+                t += .064  # a 104 ms jump across a clipped peak
+            x = 320 + i * step
+            frame.fill(76)
+            cv2.circle(frame, (x, y), 4, (93,) * 3, -1)
+            points = [Detection(frame_idx=i, t=t, x=x/640, y=y/360)] if i < 4 else []
+            hints.append(check.preview(frame, t, points).startswith("Tilt up"))
+        if not throw or case == "turn" or (case == "level" and step):
+            assert not any(hints)
+        else:
+            # If a possible return vanishes, warn when it vanishes.
+            assert hints.index(True) <= (6 if case == "flash" and step else 5)
+
+
+def test_another_path_cannot_push_a_pending_exit_out_of_time_order():
+    import cv2
+
+    check = FramingCheck()
+    frame = np.full((360, 640, 3), 76, np.uint8)
+
+    def top(start):
+        for i, y in enumerate((104, 68, 40, 20)):
+            t = start + i * .04
+            frame.fill(76)
+            cv2.circle(frame, (320, y), 4, (93,) * 3, -1)
+            check.preview(frame, t, [Detection(frame_idx=i, t=t, x=.5, y=y/360)])
+
+    top(0.)
+    frame.fill(76)
+    cv2.circle(frame, (320, 7), 4, (93,) * 3, -1)
+    check.preview(frame, .16, [])
+    # Another object heads out the side while the top is unresolved.
+    for i, x in enumerate((.08, .06, .04, .02)):
+        t = .177 + i * .017
+        check.preview(frame, t, [Detection(frame_idx=i, t=t, x=x, y=.5)])
+    check.preview(frame, .245, [])
+    frame.fill(76)
+    check.preview(frame, .33, [])
+    top(4.02)
+    frame.fill(76)
+    # The first throw left over four seconds ago.
+    assert check.preview(frame, 4.18, []).startswith("Inconclusive")
+
+
 @pytest.mark.parametrize("x", [np.nan, np.inf])
 def test_invalid_horizontal_position_cannot_start_an_apex_crop(x):
     check = FramingCheck()

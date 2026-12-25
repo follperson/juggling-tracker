@@ -78,10 +78,11 @@ clear the old hint and start fresh. If the hint sticks after you move
 the camera, press `r` to reset it. **Inconclusive** means you
 check your framing yourself.
 
-A faint ball can disappear from the detector while you can still see it.
-Near the top, the preview checks for a ball moving back down in the next
-two images. If it sees a clear return, that throw won't trigger a tilt
-suggestion. A busy background can still fool the check.
+If the detector loses a faint ball near the top, the preview can follow
+its outline for up to 0.15 seconds after the first missed detection.
+A visible turn back into the picture can prevent an unnecessary tilt
+suggestion. Keep tossing one ball at a time. A similar object or a
+busy background can still fool the check.
 
 The warm-up and replay show the whole throw with instructions underneath.
 The overview fits within 640 pixels. The detector sees the original camera frame.
