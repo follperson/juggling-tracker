@@ -1,23 +1,34 @@
 """Find self-supported local crossing-flight cohorts before global event gates.
 
 The returned groups are proposals for the caller to reconcile with its existing
-arcs. No missing flight is synthesized. Each accepted flight has an observed
-apex and observed upward and downward displacement.
+arcs. Each accepted flight needs observed upward and downward displacement.
+Only the explicit parked-cell retry can bridge a missing apex.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
+from collections import defaultdict
 from dataclasses import dataclass
+from itertools import pairwise
+from math import floor
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from juggletrack.arcs.extract import (
-    _USUAL_G_MAX, crosses_too_fast, fit_gravity_range, picture_shape,
+    _USUAL_G_MAX, crosses_too_fast, filter_static_detections, fit_gravity_range, picture_shape,
 )
+from juggletrack.arcs.fit import fit_arc, points_array, x_residuals, y_residuals
 from juggletrack.arcs.recover import propose_apex_flights
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.events.handline import estimate_hand_line
+from juggletrack.events.runs import estimate_period
+from juggletrack.tracking.offline import associate_detections
 from juggletrack.types import Arc, Detection
+
+if TYPE_CHECKING:
+    from juggletrack.analyze import AnalyzeConfig
 
 
 @dataclass(frozen=True)
@@ -81,6 +92,110 @@ def _verify(group: list[Arc], tol: float) -> LocalFlightGroup | None:
     if sum(a != b for a, b in zip(directions, directions[1:])) < .75 * (len(accepted) - 1):
         return None
     return LocalFlightGroup(tuple(accepted), hand)
+
+
+def _different_sizes(first: list[Detection], second: list[Detection]) -> bool:
+    """Disjoint ranges of box area suggest a switch to another prop."""
+    a, b = ([d.w * d.h for d in leg if d.w > 0 and d.h > 0] for leg in (first, second))
+    return bool(a and b) and (min(a) > max(b) or min(b) > max(a))
+
+
+def _rethrown_prefix(
+    group: LocalFlightGroup, tracks: dict[int, list[Detection]], tol: float,
+) -> LocalFlightGroup | None:
+    """A cut at the hand looks just like a catch. Stop before unverified landings."""
+    by_id = {a.id: a for a in group.arcs}
+    throws, catches = derive_events(list(group.arcs), group.hand_line)
+    beat = estimate_period(throws)
+    lowest_launch = max(a.y_at(a.t_start) for a in group.arcs)
+    previous = -1
+    confirmed = []
+    for catch in catches:
+        a = by_id[catch.arc_id]
+        i = bisect_right(throws, max(catch.t, a.t_end), key=lambda e: e.t)
+        if i <= previous or i == len(throws):
+            break
+        launch = throws[i]
+        b = by_id[launch.arc_id]
+        if (launch.t - catch.t > beat or abs(launch.x - catch.x) > tol
+                or a.bx * b.bx >= 0 or b.t_start <= a.t_end
+                or a.y_at(a.t_end) > lowest_launch + tol
+                or _different_sizes(tracks[a.id], tracks[b.id])):
+            break
+        confirmed.append(a)
+        previous = i
+    return LocalFlightGroup(tuple(confirmed), group.hand_line) if confirmed else None
+
+
+def _bridge_apex(
+    track: list[Detection], idx: int, shape: float, cfg: AnalyzeConfig,
+) -> Arc | None:
+    """Require one gap, with at least three observations on each side of the turn."""
+    if len(track) < max(6, cfg.min_points):
+        return None
+    rows = points_array(track)
+    gaps = np.flatnonzero(np.diff(rows[:, 0]) > cfg.link_max_dt)
+    if len(gaps) != 1:
+        return None
+    split = gaps[0] + 1
+    if min(split, len(track) - split) < 3 or _different_sizes(track[:split], track[split:]):
+        return None
+    a = fit_arc(rows, idx)
+    if (a.duration() < cfg.min_duration or not cfg.g_range[0] <= 2 * a.ay <= cfg.g_range[1]
+            or crosses_too_fast(a, shape) or not track[split - 1].t < a.apex_t() < track[split].t
+            or np.max(np.hypot(x_residuals(a, rows), y_residuals(a, rows))) > cfg.resid_tol):
+        return None
+    return a
+
+
+def recover_parked_cascade(
+    dets: list[Detection], cfg: AnalyzeConfig,
+) -> tuple[LocalFlightGroup, list[Detection]] | None:
+    """Retry an empty recording when one stationary cell hid the tops of the throws.
+
+    Use only observations outside the cell, including for contact timing.
+    One unexplained track vetoes the retry, even a short one near the hand.
+    """
+    def cell(x: float, y: float) -> tuple[int, int]:
+        return floor(x / cfg.static_cell), floor(y / cfg.static_cell)
+
+    seen = [d for d in dets if d.confidence > 0]
+    moving = filter_static_detections(seen, cell=cfg.static_cell, max_span_s=cfg.static_max_span_s)
+    if not moving or len(moving) == len(seen):
+        return None
+    hidden = {cell(d.x, d.y) for d in seen} - {cell(d.x, d.y) for d in moving}
+    if len(hidden) != 1:
+        return None
+
+    # A fast launch can lose its second point before velocity is known.
+    # Try the ordinary radius first, then twice that. Allow up to three
+    # link intervals only across the missing top of each flight.
+    moving.sort(key=lambda d: (d.t, d.x, d.y, d.confidence))
+    shape = picture_shape(moving)
+    for distance in (cfg.link_max_dist, 2 * cfg.link_max_dist):
+        try:
+            points = associate_detections(moving, max_gap_s=3 * cfg.link_max_dt, max_distance=distance)
+        except ValueError:
+            return None  # no consistent frame clock for motion association
+        tracks: dict[int, list[Detection]] = defaultdict(list)
+        for point in points:
+            tracks[point.track_id].append(point.detection)
+        flights = []
+        for idx, track in tracks.items():
+            a = _bridge_apex(track, idx, shape, cfg)
+            if a is None or cell(a.x_at(a.apex_t()), a.apex_y()) not in hidden:
+                break
+            flights.append(a)
+        else:
+            flights.sort(key=lambda a: a.t_start)
+            if any(a.bx * b.bx >= 0 for a, b in pairwise(flights)):
+                continue
+            group = _verify(flights, cfg.resid_tol)
+            if group is not None and len(group.arcs) == len(flights):
+                prefix = _rethrown_prefix(group, tracks, cfg.resid_tol)
+                if prefix is not None:
+                    return prefix, moving
+    return None
 
 
 def recover_local_flights(
