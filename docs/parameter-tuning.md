@@ -704,6 +704,9 @@ offline analysis 10, before 8.
   and hides it. In 40 simulated recordings it counts 1,078 of 1,440 catches, before 803. Two of them
   lose five catches that counted before. In a trial, one confirmed catch hid only the nearest
   landing. That found these balls, but it also counted a ball held in the hand and more shadows.
+- If a second box takes about half of a ball's boxes and the ball has a shadow too, live counting can
+  lose a real catch. In 18 simulated cascades it counts 322 of 324 catches, before all 324. Both lost
+  ones are in one recording.
 - Balls that cross between hands less than about three ball widths apart count as one. Where two
   crossing balls meet, a path can join them. Offline analysis checks whether a path follows one ball
   (`_follows_a_ball`), live counting does not.
