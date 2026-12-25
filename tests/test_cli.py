@@ -1210,7 +1210,8 @@ def test_analyze_says_once_that_balls_left_the_picture(tmp_path, in_view, edges,
     [hint] = _picture_hints(*_leaving(tmp_path, edges, keep=keep, in_view=in_view),
                             tmp_path / "out", *args)
     assert hint.startswith(f"Balls left the picture at the {at}. ")
-    assert hint.endswith("or tilt it up." if "top" in at else "move the camera further back.")
+    assert hint.endswith("one and a half times as far away." if "top" in at
+                         else "move the camera further back.")
 
 
 @pytest.mark.parametrize("args", [

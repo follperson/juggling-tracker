@@ -469,7 +469,8 @@ def analyze(
     if left := first_leaving_throws(analysed):
         # An answer at the side can come from balls carried out in the hands.
         edge = "top" if "top" in left else "side"
-        advice = ("move the camera back, about one and a half times as far away, or tilt it up"
+        # Tilting the camera up would push the hands towards the lower edge.
+        advice = ("move the camera back, about one and a half times as far away"
                   if edge == "top" else "move the camera further back")
         typer.echo(
             f"Balls left the picture at the {edge}, for example at {left[edge]:.1f}s. "

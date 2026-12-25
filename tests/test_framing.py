@@ -254,7 +254,7 @@ def test_live_shows_the_hint_in_the_break_until_the_next_streak(monkeypatch, cap
         monkeypatch, capsys, leaves + _later(leaves, 450) + _later(fits, 900), 30 * 45)
     assert [state.runs_completed for state in states[449::450]] == [1, 2, 3]
     assert len(printed) == 1
-    assert "at the top" in printed[0] and "step back or tilt up" in printed[0]
+    assert "at the top" in printed[0] and printed[0].endswith("catches: step back")
     active = [state.run_active for state in states]
     assert not any(on and running for on, running in zip(shown, active))
     third = active.index(True, 900)

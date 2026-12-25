@@ -715,12 +715,11 @@ def run_live(
                 if cue is not None and cue.visible(t, dets, analyzer.cfg.analyze.resid_tol):
                     hud.append(f"Recent: {cue.label}")
             if edge := leaving.feed(t, dets):
-                advice = "step back" if edge == "side" else "step back or tilt up"
                 if edge not in printed_edges:
                     printed_edges.add(edge)
                     print(f"hint: throws leave the picture at the {edge}, which can cost "
-                          f"catches: {advice}", file=sys.stderr)
-                framing_hint = f"Throws leave at the {edge}: {advice}"
+                          "catches: step back", file=sys.stderr)
+                framing_hint = f"Throws leave at the {edge}: step back"
                 framing_hint_t = t
             # Only in the break after those throws, when the juggler can act on it.
             last_start = records[-1].start_t if state.runs_completed else 0.0
