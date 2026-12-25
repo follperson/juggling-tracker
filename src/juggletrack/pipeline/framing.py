@@ -2,8 +2,16 @@
 from __future__ import annotations
 
 from collections import deque
+from math import hypot
 
+from juggletrack.arcs.extract import _STATIC_RUN_GAP_S
 from juggletrack.types import Detection
+
+# An object is at rest once its boxes have stayed this close to the first one,
+# on both axes, for this long. The counter's `filter_static_detections` uses a
+# grid of the same size, but a box that shakes across a grid line can restart.
+_REST_REACH = .015
+_REST_S = 1.5
 
 
 class FramingCheck:
@@ -16,6 +24,9 @@ class FramingCheck:
         self._reference = None
         self._apex = None
         self._turn = None
+        # Places with a box just now, the oldest first: x and y of the first
+        # box, its time, and the time of the last one.
+        self._visits: list[list[float]] = []
 
     def preview(self, frame, t: float, detections: list[Detection]) -> str:
         """Forget pre-adjustment throws without treating a moving ball as a pan."""
@@ -38,6 +49,8 @@ class FramingCheck:
         return message
 
     def feed(self, t: float, detections: list[Detection], *, frame=None) -> str:
+        boxes = detections
+        detections = self._moving(t, boxes)
         if self._last_seen is not None and t - self._last_seen > .15:
             self._path.clear()
         if self._turn is not None:
@@ -49,6 +62,10 @@ class FramingCheck:
                 self._exits.append((when, "top"))
         if not detections and len(self._path) == 4:
             edge = self._exit(t)
+            # A ball that passes an object at rest, or is caught in front of it,
+            # is left out too. It has not left while a box lies on its way.
+            if edge and _on_the_way(self._path, t, boxes):
+                edge = None
             if edge and (not self._exits or t - self._exits[-1][0] > .35):
                 row = _descending_row(self._apex, frame) if edge == "top" else None
                 if row is None:
@@ -74,6 +91,22 @@ class FramingCheck:
             return "Tilt up to fit the apex"
         return "Inconclusive - check hands and apex"
 
+    def _moving(self, t: float, detections: list[Detection]) -> list[Detection]:
+        """Leave out objects at rest, judged by the frames so far."""
+        self._visits = [v for v in self._visits if t - v[3] <= _STATIC_RUN_GAP_S]
+        moving = []
+        for d in detections:
+            near = [v for v in self._visits if abs(d.x - v[0]) <= _REST_REACH
+                    and abs(d.y - v[1]) <= _REST_REACH]
+            if not near:
+                near = [[d.x, d.y, t, t]]
+                self._visits += near
+            for visit in near:
+                visit[3] = t
+            if t - near[0][2] <= _REST_S:
+                moving.append(d)
+        return moving
+
     def _exit(self, t: float) -> str | None:
         # Require consistent outward motion, with the border within roughly
         # one more frame of travel. A visible turnaround is not an exit.
@@ -92,6 +125,23 @@ class FramingCheck:
                     and all(a > b for a, b in zip(distances, distances[1:]))):
                 return edge
         return None
+
+
+def _on_the_way(path: deque[Detection], t: float, boxes: list[Detection]) -> bool:
+    """Whether a box lies where the ball of `path` can be by now.
+
+    That is anywhere up to the place it reaches at its last speed: a caught
+    ball stops before that.
+    """
+    before, last = path[-2], path[-1]
+    steps = (t - last.t) / (last.t - before.t) if last.t > before.t else 0
+    dx, dy = (last.x - before.x) * steps, (last.y - before.y) * steps
+    for b in boxes:
+        x, y = b.x - last.x, b.y - last.y
+        along = max(0, min(1, (x * dx + y * dy) / (dx * dx + dy * dy or 1)))
+        if hypot(x - along * dx, y - along * dy) <= .035:
+            return True
+    return False
 
 
 def _apex_patch(frame, point: Detection):

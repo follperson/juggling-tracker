@@ -87,6 +87,76 @@ def test_invalid_horizontal_position_cannot_start_an_apex_crop(x):
         assert check.preview(frame, i / 30, [point]).startswith("Inconclusive")
 
 
+@pytest.mark.parametrize("fps", [15, 30, 60])
+def test_objects_at_rest_do_not_hide_the_exits(fps):
+    check = FramingCheck()
+    # One lies under the ball. The other lies at the edge where the ball
+    # leaves and has two boxes. All boxes shake a little and are missing in
+    # every third frame.
+    objects = np.array([(.5, .69), (.17, .03), (.185, .03)])
+    shake = np.random.default_rng(0).normal(0, .002, (6 * fps, 3, 2))
+    hints = []
+    for i in range(6 * fps):
+        t = i / fps
+        places = [*(objects + shake[i])] if i % 3 else []
+        toss = i % (2 * fps)
+        if i >= 2 * fps and toss < 4:
+            places.append((.5, (3.5 - toss) * .6 / fps))
+        hints.append(check.feed(t, [Detection(frame_idx=i, t=t, x=x, y=y) for x, y in places]))
+    second_exit = 4 * fps + 4
+    assert all(hint.startswith("Inconclusive") for hint in hints[:second_exit])
+    assert hints[second_exit].startswith("Tilt up")
+
+
+@pytest.mark.parametrize("fps", [15, 30, 60])
+@pytest.mark.parametrize("rest,toss", [
+    ((.02, .514), [(x, .5) for x in (.17, .13, .09, .05, .03, .05, .09, .13, .17)]),
+    ((.5, .94), [(.51, y) for y in (.56, .65, .74, .83, .92, *[.94] * 15)]),
+], ids=["passes", "caught"])
+def test_ball_in_front_of_an_object_at_rest_has_not_left(rest, toss, fps):
+    check = FramingCheck()
+    for i in range(6 * fps):
+        t = i / fps
+        places = [rest]
+        if i >= 2 * fps and i % (2 * fps) < len(toss):
+            places.append(toss[i % (2 * fps)])
+        hint = check.feed(t, [Detection(frame_idx=i, t=t, x=x, y=y) for x, y in places])
+        assert hint.startswith("Inconclusive")
+
+
+def test_a_stray_box_does_not_wake_an_object_at_rest():
+    check = FramingCheck()
+    for i in range(92):
+        # The first box and the stray one lie on both sides of the object.
+        places = [(.3 if i == 0 else .308, .5)] + ([(.316, .5)] if i == 60 else [])
+        places += [(.6, (.07, .05, .03, .01)[i - s]) for s in (66, 87) if 0 <= i - s < 4]
+        hint = check.feed(i / 30, [Detection(frame_idx=i, t=i / 30, x=x, y=y)
+                                   for x, y in places])
+    assert hint.startswith("Tilt up")
+
+
+@pytest.mark.parametrize("returns", [True, False])
+def test_return_at_the_top_is_judged_on_the_ball_beside_an_object_at_rest(returns):
+    import cv2
+
+    check = FramingCheck()
+    frame = np.empty((360, 640, 3), np.uint8)
+    for i in range(126):
+        t = i / 30
+        frame.fill(80)
+        cv2.circle(frame, (200, 18), 4, (40,) * 3, -1)
+        points = [Detection(frame_idx=i, t=t, x=200 / 640, y=18 / 360)]
+        toss = i % 60
+        if i >= 60 and toss < 6 and (toss < 4 or returns):
+            # The ball turns at .5/30 of the height. The detector loses it there.
+            y = round(360 * (3.5 - toss) / 30) if toss < 4 else (8 if toss == 4 else 12)
+            cv2.circle(frame, (320, y), 4, (79,) * 3, -1)
+            if toss < 4:
+                points.append(Detection(frame_idx=i, t=t, x=.5, y=y / 360))
+        hint = check.preview(frame, t, points)
+    assert hint.startswith("Inconclusive" if returns else "Tilt up")
+
+
 def test_warmup_never_enters_practice(monkeypatch):
     sim = simulate_cascade(n_throws=12, fps=30., seed=1)
     n = max(d.frame_idx for d in sim.detections) + 1
