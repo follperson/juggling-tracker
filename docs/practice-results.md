@@ -98,6 +98,22 @@ A crowded hand can still hide a switch. The results cover the scripted
 exchanges. We have no evidence yet of a gain across jugglers. Default
 analysis and live counting are unchanged.
 
+## Checking clearance on a new camera
+
+A small gap above the ball can disappear when a webcam image is reduced to
+the 640-pixel setup overview. In `live --check-framing`, press `z` during
+warm-up or replay to inspect the highest-scoring detection beside that view.
+It can point at the wrong object. The panel does not change the framing advice.
+
+In a scripted camera check, a nine-pixel ball had one or two pixels of
+clearance at each edge of 1080p and 4K images in both orientations. The
+overview showed a full row or column of background in **0 of 32** positions.
+The detail pane showed the gap in **32 of 32**, including during half-speed
+replay. Neither view showed a gap in 32 positions where the ball touched or
+crossed the edge. The test supplied the ball position. It measures what the
+display preserves, without testing whether a detector finds the ball or
+whether a juggler needs fewer attempts to set up a camera.
+
 ## Low saves at the end of a take
 
 On eight new **simulated** endings, the tracker reported a drop every time
