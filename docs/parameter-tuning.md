@@ -567,7 +567,7 @@ unevenly: in `ss5_id_098`, 12 of 79 gaps are under 0.07 s.
 sure of (`without_shadows`), and `dedup_parallel_arcs` then keeps both of the others. A whole
 recording is counted first as if there were no second balls. Then `_with_second_balls` adds them and
 looks once more for missed flights. Those are frequent when the camera is far away: in 48 simulated
-recordings with a picture 4 to 6 m high, this second look finds 33 more of 1,712 catches. The new
+recordings with a picture 4 to 6 m high, this second look finds 24 more of 1,712 catches. The new
 count stands only if each earlier catch and drop is still there within 0.07 s and no run is split. So
 the rule can add to the count of a whole recording and take nothing from it.
 
@@ -631,7 +631,9 @@ durations of the two flights would not do. When one ball of a pair is missed, it
 hand, and the ball caught beside it would be dropped.
 
 **A second box beside another ball.** A second box on one ball can lie nearer to the next ball than
-its own ball does. It leaves out nothing that its own ball is too far from to be compared with.
+its own ball does. If its own ball is in the air together with the next one, but too far from it to
+be compared, the box leaves the next one alone. A short piece of a flight is no such ball: it shares
+too little time with the next one, and would keep the shadow of its own ball.
 
 **Hand line.** It still comes from one flight of each close pair. A live window cuts flights in the
 air, and their ends would move the line.
@@ -680,7 +682,8 @@ offline analysis 10, before 8.
 - If one ball is much larger than the others and has a steady second box, that box can count. The
   width comes from all balls. In 48 recordings this gave 39 false catches, against 4 before.
 - Two boxes at the two ends of a long motion streak can count as two balls. So can a hand that the
-  detector marks while it swings 25 cm or higher for most of the flight.
+  detector marks while it swings up. With swings of 15 or 35 cm, the false catches rise from 103 to
+  189 in 21 recordings.
 - With the boxes of the more sensitive detector on 12 labelled clips, live counting gains two real
   catches and loses one. In `ss75_id_910` it also counts four paths that follow the hands. One of the
   two new catches is the second ball mentioned above. The other changes come from pieces of flights
