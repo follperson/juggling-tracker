@@ -459,6 +459,19 @@ def analyze(
         f"{len(session.runs)} run(s), {len(session.drops)} drop(s); "
         f"results in {out_dir}"
     )
+    from juggletrack.pipeline.framing import first_leaving_throws
+
+    if left := first_leaving_throws(analysed):
+        # An answer at the side can come from balls carried out in the hands.
+        edge = "top" if "top" in left else "side"
+        advice = ("move the camera back, about one and a half times as far away, or tilt it up"
+                  if edge == "top" else "move the camera further back")
+        typer.echo(
+            f"Balls left the picture at the {edge}, for example at {left[edge]:.1f}s. "
+            "If you were juggling then, catches can be missing from the count. "
+            f"Next time, {advice}.",
+            err=True,
+        )
 
 
 def _read_analysis(analysis_json: Path, *, data: bytes | None = None) -> SessionResult:

@@ -1151,6 +1151,72 @@ def sparse_workspace(tmp_path):
     return video, dets, tmp_path
 
 
+def _leaving(tmp_path, edges=("top",) * 4, *, keep=1, in_view=False):
+    """One ball a second leaves the picture, at the edge given for that second."""
+    video, dets = tmp_path / "leaving.mp4", tmp_path / "leaving.jsonl"
+    write_test_video(video, n_frames=30 * len(edges), fps=30.0)
+    boxes = []
+    for i in range(0, 30 * len(edges), keep):
+        d = (7.5 - i % 30) / 30
+        balls = [(.4, .5 + .1 * np.sin(i / 5))] if in_view else []
+        if d > 0:
+            balls.append({"top": (.5, d), "side": (1 - d, .7)}[edges[i // 30]])
+        boxes += [Detection(frame_idx=i, t=i / 30, x=x, y=y) for x, y in balls]
+    save_detections_jsonl(boxes, dets)
+    return video, dets
+
+
+def _picture_hints(video, dets, out, *args):
+    from juggletrack.cli import app
+
+    result = runner.invoke(app, ["analyze", str(video), "--detections", str(dets),
+                                 "--out", str(out), "--no-overlay", *args])
+    assert result.exit_code == 0, result.output
+    assert "left the picture" not in result.stdout
+    hints = [line for line in result.stderr.splitlines() if "left the picture" in line]
+    # After the totals.
+    assert not hints or hints == result.output.splitlines()[-1:]
+    return hints
+
+
+@pytest.mark.parametrize("in_view", [False, True])
+@pytest.mark.parametrize("edges,keep,args,at", [
+    (("top",) * 4, 1, [], "top, for example at 1.3s"),
+    (("side",) * 4, 1, [], "side, for example at 1.3s"),
+    # Balls carried out at the side must not hide the throws that cost catches.
+    (("side",) * 6 + ("top",) * 3, 1, [], "top, for example at 7.3s"),
+    (("top",) * 4, 1, ["--stride", "2"], "top, for example at 1.3s"),
+    # The file was saved with --stride 2, the replay does not say so.
+    (("top",) * 4, 2, [], "top, for example at 1.3s"),
+    (("top",) * 4, 1, ["--from-s", "0.5"], "top, for example at 2.3s"),
+])
+def test_analyze_says_once_that_balls_left_the_picture(tmp_path, in_view, edges, keep, args, at):
+    [hint] = _picture_hints(*_leaving(tmp_path, edges, keep=keep, in_view=in_view),
+                            tmp_path / "out", *args)
+    assert hint.startswith(f"Balls left the picture at the {at}. ")
+    assert hint.endswith("or tilt it up." if "top" in at else "move the camera further back.")
+
+
+@pytest.mark.parametrize("args", [
+    ["--from-s", "2.5"],
+    # The second ball is still in the picture in the last frame before the limit.
+    ["--to-s", "1.25"],
+])
+def test_analyze_reads_only_the_selected_part_for_leaving_balls(tmp_path, args):
+    assert not _picture_hints(*_leaving(tmp_path), tmp_path / "out", *args)
+
+
+def test_analyze_does_not_mention_the_picture_when_throws_stay_inside(workspace):
+    _, video, dets, tmp = workspace
+    assert not _picture_hints(video, dets, tmp / "out")
+
+
+def test_analyze_without_detections_does_not_mention_the_picture(tmp_path):
+    video, dets = _leaving(tmp_path)
+    dets.write_text("")
+    assert not _picture_hints(video, dets, tmp_path / "out")
+
+
 def test_analyze_link_max_dist_reaches_the_linker(sparse_workspace):
     video, dets, tmp = sparse_workspace
     arcs = {
