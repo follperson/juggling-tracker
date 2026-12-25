@@ -735,7 +735,7 @@ schema of record.
 | File | Written by | Contents |
 |---|---|---|
 | `analysis.json` | `analyze` | Runs, drops, fitted arcs, optional throw measures for each run, hand height, optional per-catch timing, schema version and metadata |
-| `overlay.mp4` | `analyze` | The input video with the hand line, arc tails, drop markers, and a counter |
+| `overlay.mp4` | `analyze` | The input video with the hand line, arc tails, drop markers, and a counter. After a run, its final count and how it ended stay until the next run starts |
 | `detections.jsonl` | `analyze --save-intermediates` | One detection per line: `frame_idx`, `t`, `x`, `y`, `w`, `h`, `confidence` |
 | `drop-timeline.json` | `live --drop-timeline FILE` | Confirmation estimates, surfaced frames/source times, HUD changes, clock modes, finalization and stop reason |
 | `live_session.json` | `live --out DIR` | The final live state, including the run, catch, and drop counters |
