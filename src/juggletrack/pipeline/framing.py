@@ -14,6 +14,20 @@ from juggletrack.types import Detection
 # grid of the same size, but a box that shakes across a grid line can restart.
 _REST_REACH = .015
 _REST_S = 1.5
+# A ball counts as dropped only when it is seen well below the hand line
+# (`FLOOR_MARGIN`). With the hand line this far down, fewer than half of the simulated
+# drops are seen before the ball leaves the picture. With a quarter of the picture
+# below the hands, nearly as many are seen as with more room.
+_LOW_HANDS_Y = .85
+
+
+def hands_too_low(hand_line_y: float, catches: int) -> bool:
+    """Whether a drop that ended this streak may have fallen out of the picture unseen.
+
+    A no does not mean that there is room. When the detector loses the balls above
+    the hands, their flights end in the air and the hand line lies too high.
+    """
+    return catches >= 3 and hand_line_y >= _LOW_HANDS_Y
 
 
 class _ObjectsAtRest:
@@ -112,10 +126,9 @@ class FramingCheck:
         while self._exits and t - self._exits[0][0] > 4:
             self._exits.popleft()
         edges = [edge for _, edge in self._exits]
-        if edges.count("bottom") >= 2 or edges.count("side") >= 2:
+        # Not tilting up when only the top is missing: that pushes the hands to the lower edge.
+        if any(edges.count(edge) >= 2 for edge in ("top", "bottom", "side")):
             return "Step back to fit the whole throw"
-        if edges.count("top") >= 2:
-            return "Tilt up to fit the apex"
         return "Inconclusive - check hands and apex"
 
 
