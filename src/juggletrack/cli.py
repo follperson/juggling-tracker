@@ -442,7 +442,9 @@ def analyze(
         if run.start_t < 0:
             span += " (began before the clip)"
         pattern = f"  pattern={evidence[i].family}" if show_patterns else ""
-        typer.echo(f"run {i + 1}: {span}  catches {run.catches}  end={run.end_reason}{pattern}")
+        # "stop" is what is left when no drop was found, and drops get missed.
+        ending = "no drop seen" if run.end_reason == "stop" else f"end={run.end_reason}"
+        typer.echo(f"run {i + 1}: {span}  catches {run.catches}  {ending}{pattern}")
         if i + 1 in stats:
             typer.echo(f"  throws: {describe(stats[i + 1])}")
         for cue in motion.get(i + 1, []):
