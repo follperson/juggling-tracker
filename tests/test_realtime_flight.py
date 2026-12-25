@@ -20,7 +20,7 @@ def _replay(monkeypatch, matcher, first, second, hand_lines=(.53, .53), change_s
     Returns the final state and the pending catches shown after each frame from change_s on.
     """
     def analyze(dets, config, *, whole_recording, join_short_falls=False):
-        assert join_short_falls == (matcher == "persistent")
+        assert join_short_falls == (matcher in ("persistent", "paired"))
         fits = () if now < 3.84 else second if now >= change_s else first
         arcs = [_fit(*fit, arc_id=i) for i, fit in enumerate(fits)]
         return SessionResult(arcs=arcs, hand_line_y=hand_lines[now >= change_s], meta={"t_last": now})
@@ -93,7 +93,7 @@ def test_balls_landing_in_both_hands_at_once_both_count(monkeypatch, matcher, ex
     assert _count(monkeypatch, matcher, *fits) == expected
 
 
-@pytest.mark.parametrize("matcher", ["time", "flight"])
+@pytest.mark.parametrize("matcher", ["time", "flight", "paired"])
 def test_two_balls_first_seen_together_both_count(monkeypatch, matcher):
     pair = [(38, 62, .5, .01, 2.), (38, 62, .52, .01, 2.01)]
     final, _ = _replay(monkeypatch, matcher, pair, pair)

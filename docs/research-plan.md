@@ -368,10 +368,10 @@ repeat reports, not accuracy across jugglers.
 At a low frame rate, the ball can touch the hand and fall out of view
 in five sightings. A path starting at the first sighting can miss the
 last one. In a simulated 25 fps cascade with detections on alternate
-frames, the experimental persistent matcher credited 11 catches and
-missed the drop. There were ten secure catches.
+frames, the experimental persistent and paired matchers each credited
+11 catches and missed the drop. There were ten secure catches.
 
-When no single path has five sightings, persistent matching now checks
+When no single path has five sightings, both matchers now check
 for two four-frame paths that start near contact. They must agree on
 the same three intervening detections. The combined path still has to
 pass the speed, gravity and hand checks. The tracker looks for a ball
@@ -381,9 +381,16 @@ supplied the fifth sighting.
 The simulation now gives ten catches and one drop. In a second version
 the juggler holds the ball at the fourth position while another ball
 passes below it. Skipping the extra stop check lost that catch. With
-the check, all 11 catches remain and there is no drop. These cases
-exercise `live --catch-matching persistent`. The default is unchanged.
-A ball hidden in the hand can still make the association ambiguous.
+the check, all 11 catches remain and there is no drop.
+
+Use `live --catch-matching paired` to combine this check with the
+[color check for a missed final catch](practice-results.md#when-two-different-colors-land-close-together).
+Starting the simulated video two seconds later changed the slip result
+from nine catches and no drop to eight catches and one drop. When the
+juggler resumed after the loss, all 16 catches in the next streak kept
+their estimates and confirmation times. These are variants of one
+simulation. A ball hidden in the hand can still make the association
+ambiguous. The default matcher is unchanged.
 
 ## Correcting a score after the last frame
 
