@@ -12,6 +12,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from statistics import median
 from typing import Literal
 
 import cv2
@@ -26,7 +27,7 @@ from juggletrack.pipeline.draw import (
     draw_hud,
 )
 from juggletrack.pipeline.drop_timeline import DropTimeline
-from juggletrack.pipeline.framing import LeavingThrows
+from juggletrack.pipeline.framing import LeavingThrows, hands_too_low
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState, RunRecord
 from juggletrack.types import Arc, CatchEvent, Detection
 
@@ -402,6 +403,13 @@ def _camera_setup(cap, detector: BallDetector) -> None:
             replay = False
 
 
+def _print_hint(message: str) -> None:
+    """Print a hint. When nobody reads stderr any more, for example after Ctrl-C
+    with ``2>&1 | tee``, the hint is lost and the session goes on."""
+    with suppress(OSError):
+        print(f"hint: {message}", file=sys.stderr)
+
+
 def run_live(
     source: int | str,
     detector: BallDetector,
@@ -494,6 +502,20 @@ def run_live(
     framing_hint = ""
     framing_hint_t = 0.0
     printed_edges: set[str] = set()
+    # The hand line in every frame of the running streak.
+    hand_lines: list[float] = []
+    hands_low = False
+
+    def judge_hands() -> bool:
+        """Whether the streak that just closed had its hands too low. The first says so."""
+        low = hands_too_low(median(hand_lines), analyzer.run_records[-1].catches)
+        hand_lines.clear()
+        if low and "bottom" not in printed_edges:
+            printed_edges.add("bottom")
+            _print_hint("your hands are close to the lower edge of the picture, so a dropped "
+                        "ball can fall out of it unseen: step back")
+        return low
+
     stream_ended = False
     stop_reason = "source_end"
     last_frame_idx: int | None = None
@@ -716,17 +738,23 @@ def run_live(
                 if cue is not None and cue.visible(t, dets, analyzer.cfg.analyze.resid_tol):
                     hud.append(f"Recent: {cue.label}")
             if edge := leaving.feed(t, dets):
-                advice = "step back" if edge == "side" else "step back or tilt up"
                 if edge not in printed_edges:
                     printed_edges.add(edge)
-                    print(f"hint: throws leave the picture at the {edge}, which can cost "
-                          f"catches: {advice}", file=sys.stderr)
-                framing_hint = f"Throws leave at the {edge}: {advice}"
+                    _print_hint(f"throws leave the picture at the {edge}, which can cost "
+                                "catches: step back")
+                framing_hint = f"Throws leave at the {edge}: step back"
                 framing_hint_t = t
             # Only in the break after those throws, when the juggler can act on it.
             last_start = records[-1].start_t if state.runs_completed else 0.0
             if framing_hint and not state.run_active and framing_hint_t >= last_start:
                 hud.append(framing_hint)
+            if state.run_active:
+                hand_lines.append(state.hand_line_y)
+            else:
+                if hand_lines:
+                    hands_low = judge_hands()
+                if hands_low:
+                    hud.append("Hands low, a drop can go unseen: step back")
             for i, line in enumerate(hud):
                 draw_hud(frame, line, y=24 + 24 * i)
 
@@ -791,6 +819,8 @@ def run_live(
         mean_fps = 0.0
     phase = "finalize"
     final = analyzer.finalize()
+    if hand_lines:
+        judge_hands()
     if practice is not None:
         practice.primary_runs = analyzer.run_records if final.runs_completed else ()
     if color is not None:

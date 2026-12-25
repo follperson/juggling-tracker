@@ -4,6 +4,7 @@ from __future__ import annotations
 import enum
 import json
 import os
+import re
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,6 +19,7 @@ from juggletrack.data.practice_intake import (
 )
 
 if TYPE_CHECKING:
+    from juggletrack.pipeline.live import PracticeScore
     from juggletrack.practice.patterns import RunPattern
     from juggletrack.types import Detection, SessionResult
 
@@ -176,6 +178,28 @@ def _atomic_report(out: Path, *, overwrite: bool = True):
             # Both names are on the same filesystem; link publishes atomically
             # and fails if another writer created the requested NEW output.
             os.link(path, out)
+
+
+def _set_aside(path: Path) -> Path | None:
+    """Rename an existing file to name-N, with N one above the highest number in its folder."""
+    if not path.exists():
+        return None
+    name = re.compile(rf"{re.escape(path.stem)}-(\d+){re.escape(path.suffix)}")
+    numbers = [int(m[1]) for p in path.parent.iterdir() if (m := name.fullmatch(p.name))]
+    return path.rename(path.with_stem(f"{path.stem}-{max(numbers, default=0) + 1}"))
+
+
+def _print_streaks(practice: PracticeScore) -> None:
+    practice_runs = practice.primary_run_catches
+    for i, run in enumerate(practice.primary_runs):
+        span = f"{run.start_t:.2f}s"
+        if run.last_catch_t is not None:
+            span += f" to {run.last_catch_t:.2f}s"
+        corrected = practice_runs[i] if practice_runs else run.catches
+        edited = f" (corrected to {corrected})" if corrected != run.catches else ""
+        # A streak can go on after a drop, so do not say that the drop ended it.
+        ending = f"drops {run.drops}" if run.drops else "no drop seen"
+        typer.echo(f"run {i + 1}: {span}  catches {run.catches}{edited}  {ending}")
 
 
 def _write_patterns(out: Path, evidence: list[RunPattern]) -> None:
@@ -435,9 +459,12 @@ def analyze(
         render_overlay(video, session, out_dir / "overlay.mp4",
                        detections=analysed, dots=dots.value, patterns=evidence, motion=motion)
 
+    from juggletrack.pipeline.framing import first_leaving_throws, hands_too_low
     from juggletrack.practice.activity import run_activity
     from juggletrack.practice.streak_stats import describe
+    from juggletrack.types import run_hand_line
 
+    hands_low = False
     activity = run_activity(session)
     stats = {s.run_number: s for s in session.streak_stats or []}
     for i, run in enumerate(session.runs):
@@ -448,6 +475,10 @@ def analyze(
         pattern = f"  pattern={evidence[i].family}" if show_patterns else ""
         # "stop" is what is left when no drop was found, and drops get missed.
         ending = "no drop seen" if run.end_reason == "stop" else f"end={run.end_reason}"
+        if hands_too_low(run_hand_line(run, session.hand_line_y), run.catches):
+            hands_low = True
+            if run.end_reason == "stop":
+                ending += " (hands too low to tell)"
         typer.echo(f"run {i + 1}: {span}  catches {run.catches}  {ending}{pattern}")
         if i + 1 in stats:
             typer.echo(f"  throws: {describe(stats[i + 1])}")
@@ -468,12 +499,18 @@ def analyze(
         f"{len(session.runs)} run(s), {len(session.drops)} drop(s); "
         f"results in {out_dir}"
     )
-    from juggletrack.pipeline.framing import first_leaving_throws
-
+    if hands_low:
+        typer.echo(
+            "Your hands were close to the lower edge of the picture, so a dropped ball can fall "
+            "out of it unseen. Next time, move the camera back until a quarter of the picture is "
+            "free below your hands.",
+            err=True,
+        )
     if left := first_leaving_throws(analysed):
         # An answer at the side can come from balls carried out in the hands.
         edge = "top" if "top" in left else "side"
-        advice = ("move the camera back, about one and a half times as far away, or tilt it up"
+        # Tilting the camera up would push the hands towards the lower edge.
+        advice = ("move the camera back, about one and a half times as far away"
                   if edge == "top" else "move the camera further back")
         typer.echo(
             f"Balls left the picture at the {edge}, for example at {left[edge]:.1f}s. "
@@ -1656,7 +1693,7 @@ def live(
              "Space starts practice.",
     ),
     max_frames: int | None = typer.Option(None, min=1),
-    out: Path | None = typer.Option(None, help="Directory to write live_session.json into"),
+    out: Path | None = typer.Option(None, help="Directory to write live_session.json into. An earlier one is kept under a number"),
     catch_events: bool = typer.Option(False, help="Save individual catch fits and confirmation frames in --out"),
     catch_matching: CatchMatching = typer.Option(
         CatchMatching.flight,
@@ -1780,7 +1817,7 @@ def live(
         try:
             if drop_timeline is not None:
                 _check_report_output(drop_timeline, protected + (
-                    [out / "live_session.json"] if out is not None else []
+                    [out / "live_session.json", *out.glob("live_session-*.json")] if out is not None else []
                 ))
                 if out is not None and (out.resolve().is_relative_to(drop_timeline.resolve()) or
                         (out / "live_session.json").resolve() in drop_timeline.resolve().parents):
@@ -1884,75 +1921,86 @@ def live(
         else:
             message = f"could not open source {src}"
         raise typer.BadParameter(message, param_hint="source") from exc
-    if (timeline is not None or trace_catches) and local and sha256_file(src) != provenance["source_sha256"]:
-        raise typer.BadParameter("source changed during the timeline recording", param_hint="source")
-    if (detector_info and "weights_sha256" in detector_info
-            and sha256_file(selected_model) != detector_info["weights_sha256"]):
-        raise typer.BadParameter("weights changed during the catch recording", param_hint="--model")
-    if timeline is not None:
-        timeline.report.update(provenance)
-        with _atomic_report(drop_timeline) as temporary:
-            temporary.write_text(json.dumps(timeline.report, indent=2) + "\n")
-    practice_total = final.catches_total - practice.removed
     practice_runs = practice.primary_run_catches
-    practice_drops = practice.drop_total(final)
-    if calibration_info is not None:
-        enrollment["calibration_detector"] = calibration_info
-    if out is not None:
-        with _atomic_report(out / "live_session.json") as temporary:
-            if (practice.primary_runs or practice.removed or practice.has_drop_edits
-                    or catch_events or catch_matching != CatchMatching.time or profiles or learn_colors_for is not None):
-                report = final.model_dump()
-                if practice.primary_runs:
-                    report["primary_runs"] = dict(
-                        schema_version=1, records=[r.model_dump() for r in practice.primary_runs],
-                    )
-                if practice.removed or practice.has_drop_edits:
-                    report["practice"] = dict(catches_total=practice_total,
-                                              manually_removed=practice.removed)
-                    if practice.has_drop_edits:
-                        report["practice"]["drops_total"] = practice_drops
-                    if practice.removed_drops:
-                        report["practice"]["manually_removed_drops"] = practice.removed_drops
-                    if practice.added_drops:
-                        report["practice"]["manually_added_drops"] = practice.added_drops
-                    if practice_runs:
-                        report["practice"]["primary_run_catches"] = practice_runs
-                if preview is not None:
-                    report["color_catch_previews"] = dict(schema_version=1, source=src,
-                        clock="live_source_relative_seconds", events=preview.records, **provenance)
-                    if detector_info is not None:
-                        report["color_catch_previews"]["detector"] = detector_info
-                if support:
-                    report["attached_support"] = support
-                if learn_colors_for is not None:
-                    report["color_enrollment"] = {**enrollment, **provenance}
-                    if detector_info is not None:
-                        report["color_enrollment"]["detector"] = detector_info
-                    report["throws_and_runs_scope"] = "primary_detector_only"
-                if profiles:
-                    report["live_recovery_profiles"] = [p.model_dump() for p in profiles]
-                    report["live_recovery_after"] = live_recovery_after
-                    report["live_recovery_clock"] = "live_source_relative_seconds"
-                    report["throws_and_runs_scope"] = "primary_detector_only"
-                if catch_matching != CatchMatching.time:
-                    report["catch_matching"] = catch_matching.value
-                if catch_events:
-                    from juggletrack.pipeline.catch_timing import summarize_catch_timing
-
-                    report["catch_events"] = dict(schema_version=1, source=src,
-                        config=config.model_dump(), confirmations=confirmations,
-                        confirmation_timing=summarize_catch_timing(confirmations), **provenance)
+    # Save before printing: the program that reads the output can be gone by now.
+    try:
+        if (timeline is not None or trace_catches) and local and sha256_file(src) != provenance["source_sha256"]:
+            raise typer.BadParameter("source changed during the timeline recording", param_hint="source")
+        if (detector_info and "weights_sha256" in detector_info
+                and sha256_file(selected_model) != detector_info["weights_sha256"]):
+            raise typer.BadParameter("weights changed during the catch recording", param_hint="--model")
+        if timeline is not None:
+            timeline.report.update(provenance)
+            with _atomic_report(drop_timeline) as temporary:
+                temporary.write_text(json.dumps(timeline.report, indent=2) + "\n")
+        practice_total = final.catches_total - practice.removed
+        practice_drops = practice.drop_total(final)
+        if calibration_info is not None:
+            enrollment["calibration_detector"] = calibration_info
+        earlier = None
+        if out is not None:
+            with _atomic_report(out / "live_session.json") as temporary:
+                if (practice.primary_runs or practice.removed or practice.has_drop_edits
+                        or catch_events or catch_matching != CatchMatching.time or profiles or learn_colors_for is not None):
+                    report = final.model_dump()
+                    if practice.primary_runs:
+                        report["primary_runs"] = dict(
+                            schema_version=1, records=[r.model_dump() for r in practice.primary_runs],
+                        )
+                    if practice.removed or practice.has_drop_edits:
+                        report["practice"] = dict(catches_total=practice_total,
+                                                  manually_removed=practice.removed)
+                        if practice.has_drop_edits:
+                            report["practice"]["drops_total"] = practice_drops
+                        if practice.removed_drops:
+                            report["practice"]["manually_removed_drops"] = practice.removed_drops
+                        if practice.added_drops:
+                            report["practice"]["manually_added_drops"] = practice.added_drops
+                        if practice_runs:
+                            report["practice"]["primary_run_catches"] = practice_runs
+                    if preview is not None:
+                        report["color_catch_previews"] = dict(schema_version=1, source=src,
+                            clock="live_source_relative_seconds", events=preview.records, **provenance)
+                        if detector_info is not None:
+                            report["color_catch_previews"]["detector"] = detector_info
+                    if support:
+                        report["attached_support"] = support
                     if learn_colors_for is not None:
-                        report["catch_events"]["color_enrollment"] = enrollment
+                        report["color_enrollment"] = {**enrollment, **provenance}
+                        if detector_info is not None:
+                            report["color_enrollment"]["detector"] = detector_info
+                        report["throws_and_runs_scope"] = "primary_detector_only"
                     if profiles:
-                        report["catch_events"]["live_recovery_after"] = live_recovery_after
-                        report["catch_events"]["live_recovery_clock"] = "live_source_relative_seconds"
-                    if detector_info is not None:
-                        report["catch_events"]["detector"] = detector_info
-                temporary.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-            else:
-                temporary.write_text(final.model_dump_json(indent=2))
+                        report["live_recovery_profiles"] = [p.model_dump() for p in profiles]
+                        report["live_recovery_after"] = live_recovery_after
+                        report["live_recovery_clock"] = "live_source_relative_seconds"
+                        report["throws_and_runs_scope"] = "primary_detector_only"
+                    if catch_matching != CatchMatching.time:
+                        report["catch_matching"] = catch_matching.value
+                    if catch_events:
+                        from juggletrack.pipeline.catch_timing import summarize_catch_timing
+
+                        report["catch_events"] = dict(schema_version=1, source=src,
+                            config=config.model_dump(), confirmations=confirmations,
+                            confirmation_timing=summarize_catch_timing(confirmations), **provenance)
+                        if learn_colors_for is not None:
+                            report["catch_events"]["color_enrollment"] = enrollment
+                        if profiles:
+                            report["catch_events"]["live_recovery_after"] = live_recovery_after
+                            report["catch_events"]["live_recovery_clock"] = "live_source_relative_seconds"
+                        if detector_info is not None:
+                            report["catch_events"]["detector"] = detector_info
+                    temporary.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+                else:
+                    temporary.write_text(final.model_dump_json(indent=2))
+                # A practice session cannot be repeated, so never replace one.
+                earlier = _set_aside(out / "live_session.json")
+    finally:
+        _print_streaks(practice)
+    if out is not None:
+        typer.echo(f"results in {out / 'live_session.json'}")
+    if earlier is not None:
+        typer.echo(f"earlier session kept as {earlier}")
     typer.echo(
         f"{final.runs_completed} runs, {final.catches_total} catches, "
         f"{final.drops_total} drops @ {fps:.0f} fps"

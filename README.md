@@ -55,14 +55,19 @@ throws need more room. An upright phone works as long as your throws stay in
 the picture. To count throws of 1 m or more to the side, show about four times
 that distance from side to side.
 
+Leave at least a quarter of the picture free below your hands. A dropped ball
+counts only when the tracker sees it fall well below them. In a test of ten
+recordings with a newer detector, `live` found 12 of 25 drops as filmed. It found
+3 after the balls were moved down until the hands were a tenth of the picture
+above its lower edge. The number of catches in a streak hardly changed.
+
 When two throws leave the picture at the top, or two at the sides, within four
 seconds, the terminal says so, once for each. The live window shows the advice
 while no streak is being counted and hides it when the next streak starts.
 Without a hint, some throws can still leave the picture: the check doesn't
-notice all of them, and it says nothing about the bottom edge. A hint about the
-sides can be wrong when you walk out of the picture with balls in your hands or
-a dropped ball rolls out. A camera needs at least 20 frames a second for the
-check.
+notice all of them. A hint about the sides can be wrong when you walk out of the
+picture with balls in your hands or a dropped ball rolls out. A camera needs at
+least 20 frames a second for the check.
 
 `analyze` makes the same check on a recording. When it notices such throws, one
 line after the totals names the edge, gives an example time and tells you how
@@ -70,18 +75,25 @@ to place the camera next time. When throws left at the top and at the sides, it
 names the top. If the line is missing, that does not prove that every throw
 stayed in the picture.
 
+Both commands also say when your hands were too close to the lower edge during a
+streak of at least three catches. `live` prints it once, after the first such
+streak, and its window shows it after each one. `analyze` prints it after the
+totals. Check the room below your hands yourself, because this hint often stays
+away. It works only when the tracker follows the balls down to your hands. When
+it loses them higher up, for example because they blur, it takes that height for
+your hands. In two test videos where that happened, it also missed many catches.
+
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears
-near an edge, the preview may suggest tilting up or stepping back. When
-the background shifts across both sides of the preview, the check can
-clear the old hint and start fresh. If the hint sticks after you move
-the camera, press `r` to reset it. **Inconclusive** means you
-check your framing yourself.
+near an edge, the preview may suggest stepping back. When the background
+shifts across both sides of the preview, the check can clear the old hint
+and start fresh. If the hint sticks after you move the camera, press `r` to
+reset it. **Inconclusive** means you check your framing yourself.
 
 If the detector loses a faint ball near the top, the preview can follow
 its outline for up to 0.15 seconds after the first missed detection.
-A visible turn back into the picture can prevent an unnecessary tilt
-suggestion. Keep tossing one ball at a time. A similar object or a
+A visible turn back into the picture can prevent an unnecessary suggestion
+to step back. Keep tossing one ball at a time. A similar object or a
 busy background can still fool the check.
 
 The warm-up and replay show the whole throw with instructions underneath.
@@ -153,9 +165,17 @@ difference appears as `other catches`. The next streak can still take such a
 catch when it opens. These catches are already in the total.
 
 After a streak closes, the live window shows your best completed primary
-run. Stopping practice also finishes an open run. The terminal prints the
-last and best primary counts, including that final run. These are automatic
-estimates. Color recovery and manual corrections stay separate.
+run. Stopping practice also finishes an open run. The terminal then lists
+every streak with its start, last catch, count and drops, and ends with the
+last and best primary counts. These are automatic estimates. Color recovery
+stays separate. A count that you corrected with `s` shows both numbers. A
+streak with `drops 1` can still have catches after that drop.
+
+`live --out DIR` saves the session as `live_session.json` and prints its
+path. You can use the same folder for every practice. The new session gets
+that name, and the one before it is renamed to `live_session-1.json`, the
+next one to `live_session-2.json`, and so on. Do not let two practices write
+to one folder at the same time. If both end at the same moment, one can be lost.
 
 With `live --out DIR`, sessions with completed runs include
 `primary_runs` in `live_session.json`. Version 1 records when each streak
@@ -312,7 +332,8 @@ uv run juggletrack analyze path/to/video.mp4 --model models/juggletrack-v3/best.
 Each run gets a line. It shows `end=drop` when the tracker saw a drop, and
 `end=video_end` when the recording ends before the last throw comes down. When
 it says `no drop seen`, you can still have dropped a ball: the tracker misses
-some drops, so look at the end of the run in the video.
+some drops, so look at the end of the run in the video. `(hands too low to tell)`
+after it means that a dropped ball could have left the picture unseen.
 
 Below each run with enough throws, a line describes them, with what stands out
 first. This example is simulated:
@@ -722,10 +743,10 @@ schema of record.
 | File | Written by | Contents |
 |---|---|---|
 | `analysis.json` | `analyze` | Runs, drops, fitted arcs, optional throw measures for each run, hand height, optional per-catch timing, schema version and metadata |
-| `overlay.mp4` | `analyze` | The input video with the hand line, arc tails, drop markers, and a counter |
+| `overlay.mp4` | `analyze` | The input video with the hand line, arc tails, drop markers, and a counter. After a run, its final count and how it ended stay until the next run starts |
 | `detections.jsonl` | `analyze --save-intermediates` | One detection per line: `frame_idx`, `t`, `x`, `y`, `w`, `h`, `confidence` |
 | `drop-timeline.json` | `live --drop-timeline FILE` | Confirmation estimates, surfaced frames/source times, HUD changes, clock modes, finalization and stop reason |
-| `live_session.json` | `live --out DIR` | The final live state, including the run, catch, and drop counters |
+| `live_session.json` | `live --out DIR` | The final live state, including the run, catch, and drop counters. Earlier sessions keep a number, such as `live_session-1.json` |
 
 Each run in `analysis.json` has `start_t`, `end_t`, `catches`, `throws`,
 `end_reason` (`drop`, `stop`, or `video_end`), `period_s`, and the ids of its

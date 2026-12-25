@@ -10,8 +10,8 @@ from typer.testing import CliRunner
 
 from juggletrack.detect.fake import FakeDetector
 from juggletrack.pipeline.offline import save_detections_jsonl
-from juggletrack.sim import simulate_cascade
-from juggletrack.types import Detection, DropEvent, SessionResult
+from juggletrack.sim import CascadeParams, simulate_cascade
+from juggletrack.types import ColorRecoveredRun, Detection, DropEvent, SessionResult
 from juggletrack.video.reader import VideoReader
 from tests.helpers import write_test_video
 from tests.test_live_run_records import HAND, _flight
@@ -653,6 +653,108 @@ def test_live_command_file_replay(workspace):
     assert record["end_t"] == saved["t"]
 
 
+def test_live_names_every_streak_before_the_totals(tmp_path):
+    from juggletrack.cli import app
+
+    video, dets, out = tmp_path / "three.mp4", tmp_path / "dets.jsonl", tmp_path / "live_out"
+    detections, end = [], 0
+    for throws, drop in ((12, 11), (20, None), (7, None)):
+        streak = simulate_cascade(n_throws=throws, drop_at_throw=drop).detections
+        detections += [d.model_copy(update={"frame_idx": d.frame_idx + end, "t": d.t + end / 30}) for d in streak]
+        end = detections[-1].frame_idx + 120
+    write_test_video(video, n_frames=end, fps=30.0)
+    save_detections_jsonl(detections, dets)
+    result = runner.invoke(app, [
+        "live", str(video), "--detections", str(dets), "--no-display", "--out", str(out),
+    ])
+    assert result.exit_code == 0, result.output
+    saved = json.loads((out / "live_session.json").read_text())["primary_runs"]["records"]
+    spans = [f"{r['start_t']:.2f}s to {r['last_catch_t']:.2f}s" for r in saved]
+    *new, totals, best = result.stdout.splitlines()
+    assert new == [
+        f"run 1: {spans[0]}  catches 11  drops 1",
+        f"run 2: {spans[1]}  catches 20  no drop seen",
+        f"run 3: {spans[2]}  catches 7  no drop seen",
+        f"results in {out / 'live_session.json'}",
+    ]
+    assert totals.startswith("3 runs, 38 catches, 1 drops @ ")
+    assert best == "Primary runs: last 7 catches, best 20 catches"
+
+
+def test_live_names_the_streaks_when_saving_fails(workspace, monkeypatch):
+    import juggletrack.cli as cli
+    import juggletrack.pipeline.live as live
+    from juggletrack.pipeline.realtime import RealtimeState, RunRecord
+
+    def practiced(*args, practice, **kwargs):
+        practice.primary_runs = (
+            RunRecord(start_t=1, end_t=9, catches=5, throws=6, drops=0, end_reason="close", last_catch_t=7),
+            RunRecord(start_t=12, end_t=15, catches=0, throws=1, drops=1, end_reason="close"),
+        )
+        return RealtimeState(t=15, runs_completed=2, catches_total=5, drops_total=1), 30.0
+
+    def disk_full(*args, **kwargs):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(live, "run_live", practiced)
+    monkeypatch.setattr(cli, "_atomic_report", disk_full)
+    _, video, dets, tmp = workspace
+    result = runner.invoke(cli.app, [
+        "live", str(video), "--detections", str(dets), "--no-display", "--out", str(tmp / "live_out"),
+    ])
+    assert result.exit_code == 1
+    assert result.stdout.splitlines() == [
+        "run 1: 1.00s to 7.00s  catches 5  no drop seen",
+        "run 2: 12.00s  catches 0  drops 1",
+    ]
+
+
+def test_live_saves_the_session_when_printing_fails(workspace, monkeypatch):
+    import juggletrack.cli as cli
+
+    def reader_gone(*args, **kwargs):
+        raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(cli.typer, "echo", reader_gone)
+    _, video, dets, tmp = workspace
+    result = runner.invoke(cli.app, [
+        "live", str(video), "--detections", str(dets), "--no-display",
+        "--out", str(tmp / "live_out"), "--drop-timeline", str(tmp / "drops.json"),
+    ])
+    assert result.exit_code == 1
+    saved = json.loads((tmp / "live_out" / "live_session.json").read_text())
+    assert [r["catches"] for r in saved["primary_runs"]["records"]] == [12]
+    assert json.loads((tmp / "drops.json").read_text())["confirmations"] == []
+
+
+def test_live_keeps_the_sessions_already_in_the_folder(workspace):
+    from juggletrack.cli import app
+
+    _, video, dets, tmp = workspace
+    out = tmp / "practice"
+
+    def practice(frames, kept=None):
+        result = runner.invoke(app, [
+            "live", str(video), "--detections", str(dets), "--no-display",
+            "--max-frames", str(frames), "--out", str(out),
+        ])
+        assert result.exit_code == 0, result.output
+        assert re.findall("earlier session kept as (.*)", result.stdout) == ([str(out / kept)] if kept else [])
+        return (out / "live_session.json").read_bytes()
+
+    first, second, third = practice(60), practice(120, "live_session-1.json"), practice(180, "live_session-2.json")
+    assert len({first, second, third}) == 3
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == {
+        "live_session-1.json": first, "live_session-2.json": second, "live_session.json": third,
+    }
+    # A deleted session leaves a gap. The highest number stays the newest.
+    (out / "live_session-1.json").unlink()
+    newest = practice(60, "live_session-3.json")
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == {
+        "live_session-2.json": second, "live_session-3.json": third, "live_session.json": newest,
+    }
+
+
 def test_live_preview_is_a_separate_hud_line_only(workspace, monkeypatch):
     from juggletrack.cli import app
 
@@ -1210,7 +1312,8 @@ def test_analyze_says_once_that_balls_left_the_picture(tmp_path, in_view, edges,
     [hint] = _picture_hints(*_leaving(tmp_path, edges, keep=keep, in_view=in_view),
                             tmp_path / "out", *args)
     assert hint.startswith(f"Balls left the picture at the {at}. ")
-    assert hint.endswith("or tilt it up." if "top" in at else "move the camera further back.")
+    assert hint.endswith("one and a half times as far away." if "top" in at
+                         else "move the camera further back.")
 
 
 @pytest.mark.parametrize("args", [
@@ -1231,6 +1334,79 @@ def test_analyze_without_detections_does_not_mention_the_picture(tmp_path):
     video, dets = _leaving(tmp_path)
     dets.write_text("")
     assert not _picture_hints(video, dets, tmp_path / "out")
+
+
+def _hands_at(y, n_throws=12, until=np.inf, after=0., **drop):
+    """Throws with the hands at ``y`` and the floor far below the picture, seen up to ``until``."""
+    sim = simulate_cascade(n_throws=n_throws, params=CascadeParams(hand_y=y, floor_y=2.), **drop)
+    return [d.model_copy(update={"frame_idx": d.frame_idx + round(after * 30), "t": d.t + after})
+            for d in sim.detections if d.t <= until]
+
+
+def _analyze_hands(tmp_path, detections):
+    """The saved runs, their printed lines and what went to stderr."""
+    from juggletrack.cli import app
+
+    video, dets = tmp_path / "hands.mp4", tmp_path / "hands.jsonl"
+    write_test_video(video, n_frames=max(d.frame_idx for d in detections) + 60, fps=30.0)
+    save_detections_jsonl(detections, dets)
+    result = runner.invoke(app, ["analyze", str(video), "--detections", str(dets),
+                                 "--out", str(tmp_path / "out"), "--no-overlay"])
+    assert result.exit_code == 0, result.output
+    runs = json.loads((tmp_path / "out" / "analysis.json").read_text())["runs"]
+    lines = [line for line in result.stdout.splitlines() if line.startswith("run ")]
+    return runs, lines, result.stderr
+
+
+@pytest.mark.parametrize("n_throws", [3, 12])
+def test_analyze_says_that_low_hands_hide_a_drop(tmp_path, n_throws):
+    [run], [line], hint = _analyze_hands(
+        tmp_path, _hands_at(.93, n_throws, drop_at_throw=n_throws - 1))
+    assert run["end_reason"] == "stop"
+    assert line.endswith("no drop seen (hands too low to tell)")
+    assert "close to the lower edge" in hint and "a quarter of the picture" in hint
+
+
+def test_analyze_leaves_a_drop_it_saw_with_low_hands_as_it_is(tmp_path):
+    _, [line], hint = _analyze_hands(tmp_path, _hands_at(.88, drop_at_throw=11))
+    assert line.endswith("end=drop") and "lower edge" in hint
+
+
+def test_analyze_judges_low_hands_only_after_three_catches(tmp_path):
+    two = _hands_at(.93, 3, until=2.)
+    [run], _, hint = _analyze_hands(tmp_path, two)
+    assert run["catches"] == 2 and "lower edge" not in hint
+    # Another streak with enough catches brings the hint, whatever comes after it.
+    twelve = _hands_at(.93)
+    pause = _hands_at(.93, 3, until=2., after=15.)
+    runs, lines, hint = _analyze_hands(tmp_path, twelve + pause)
+    assert [run["catches"] for run in runs] == [12, 2] and "lower edge" in hint
+    assert ["too low" in line for line in lines] == [True, False]
+
+
+@pytest.mark.parametrize("y,drop,ending", [
+    (.84, {}, "no drop seen"),
+    (.65, {"drop_at_throw": 11}, "end=drop"),
+])
+def test_analyze_does_not_mention_hands_with_room(tmp_path, y, drop, ending):
+    _, [line], hint = _analyze_hands(tmp_path, _hands_at(y, **drop))
+    assert line.endswith(ending) and "lower edge" not in hint
+
+
+@pytest.mark.parametrize("own,session,low", [(.93, .65, True), (.65, .93, False)])
+def test_analyze_judges_a_recovered_run_by_its_own_hands(tmp_path, monkeypatch, own, session, low):
+    from juggletrack.pipeline import offline
+
+    analyse = offline.run_offline
+
+    def recovered(*args, **kwargs):
+        result, *rest = analyse(*args, **kwargs)
+        runs = [ColorRecoveredRun(**run.model_dump(), hand_line_y=own) for run in result.runs]
+        return result.model_copy(update={"runs": runs, "hand_line_y": session}), *rest
+
+    monkeypatch.setattr(offline, "run_offline", recovered)
+    _, [line], hint = _analyze_hands(tmp_path, _hands_at(.65))
+    assert ("too low" in line, "lower edge" in hint) == (low, low)
 
 
 def test_analyze_link_max_dist_reaches_the_linker(sparse_workspace):
@@ -1318,6 +1494,8 @@ def test_live_break_correction_keeps_automatic_counts(workspace, monkeypatch, co
     assert f"Primary runs: last {counts[-1]} catches, best {max(counts)} catches" in result.output
     assert any(line.startswith(f"Practice {total - 1} ") for line in lines)
     adjusted = [*counts[:-1], counts[-1] - 1]
+    edited = f"catches {counts[-1]} (corrected to {adjusted[-1]})  no drop seen"
+    assert (edited in result.output) == (correction == "s" and not undo)
     if correction == "s":
         recent = ", ".join(str(count) for count in adjusted[-5:])
         assert any("[s]" in line for line in lines)
