@@ -278,6 +278,16 @@ def test_live_drops_the_hint_when_the_next_streak_starts_soon(monkeypatch, capsy
     assert not any(shown[second:])
 
 
+def test_live_prints_each_edge_once(monkeypatch, capsys):
+    side = [Detection(frame_idx=i, t=i / 30, x=.8 + .045 * i, y=.5) for i in range(5)]
+    top = [Detection(frame_idx=i, t=i / 30, x=.5, y=(4.5 - i) / 30) for i in range(5)]
+    detections = [d for start, out in enumerate((side, side, top, top, side, side, top, top))
+                  for d in _later(out, 30 * start)]
+    _, printed, _ = _live_hints(monkeypatch, capsys, detections, 30 * 9)
+    assert ["at the side" in printed[0], "at the top" in printed[1]] == [True, True]
+    assert len(printed) == 2
+
+
 @pytest.mark.parametrize("drop_at_throw", [None, 6])
 def test_live_says_nothing_about_throws_in_the_picture(monkeypatch, capsys, drop_at_throw):
     sim = simulate_cascade(n_throws=12, drop_at_throw=drop_at_throw)

@@ -124,8 +124,9 @@ class LeavingThrows:
     def feed(self, t: float, detections: list[Detection]) -> str | None:
         """Return "top" or "side" when a throw leaves there, the second in four seconds.
 
-        Both sides count together. A ball lowered or dropped out at the bottom costs no catch, so it is
-        not reported.
+        Both sides count together. The bottom is left out: hands that work just below the
+        picture lower balls out of it all the time, and most of those catches still count.
+        Balls carried out in the hands, or rolling out, can look like throws at the side.
         """
         boxes, resting = self._at_rest.split(t, detections)
         paths = []

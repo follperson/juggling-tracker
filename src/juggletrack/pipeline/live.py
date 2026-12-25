@@ -492,6 +492,7 @@ def run_live(
     leaving = LeavingThrows()
     framing_hint = ""
     framing_hint_t = 0.0
+    printed_edges: set[str] = set()
     stream_ended = False
     stop_reason = "source_end"
     last_frame_idx: int | None = None
@@ -715,7 +716,8 @@ def run_live(
                     hud.append(f"Recent: {cue.label}")
             if edge := leaving.feed(t, dets):
                 advice = "step back" if edge == "side" else "step back or tilt up"
-                if not framing_hint:
+                if edge not in printed_edges:
+                    printed_edges.add(edge)
                     print(f"hint: throws leave the picture at the {edge}, which can cost "
                           f"catches: {advice}", file=sys.stderr)
                 framing_hint = f"Throws leave at the {edge}: {advice}"
