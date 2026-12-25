@@ -1595,7 +1595,7 @@ def live(
     display: bool = typer.Option(True, "--display/--no-display"),
     review_score: bool = typer.Option(
         False, "--review-score",
-        help="Adjust practice totals after capture stops. Press Enter to finish.",
+        help="Adjust practice totals after capture stops. Press a to add a missed drop, Enter to finish.",
     ),
     check_framing: bool = typer.Option(
         False, "--check-framing", help="Experimental webcam warm-up. Z toggles detail, P replays up to two seconds. "
@@ -1841,24 +1841,27 @@ def live(
             temporary.write_text(json.dumps(timeline.report, indent=2) + "\n")
     practice_total = final.catches_total - practice.removed
     practice_runs = practice.primary_run_catches
-    practice_drops = final.drops_total - practice.removed_drops
+    practice_drops = practice.drop_total(final)
     if calibration_info is not None:
         enrollment["calibration_detector"] = calibration_info
     if out is not None:
         with _atomic_report(out / "live_session.json") as temporary:
-            if (practice.primary_runs or practice.removed or practice.removed_drops
+            if (practice.primary_runs or practice.removed or practice.has_drop_edits
                     or catch_events or catch_matching != CatchMatching.time or profiles or learn_colors_for is not None):
                 report = final.model_dump()
                 if practice.primary_runs:
                     report["primary_runs"] = dict(
                         schema_version=1, records=[r.model_dump() for r in practice.primary_runs],
                     )
-                if practice.removed or practice.removed_drops:
+                if practice.removed or practice.has_drop_edits:
                     report["practice"] = dict(catches_total=practice_total,
                                               manually_removed=practice.removed)
+                    if practice.has_drop_edits:
+                        report["practice"]["drops_total"] = practice_drops
                     if practice.removed_drops:
-                        report["practice"].update(drops_total=practice_drops,
-                                                  manually_removed_drops=practice.removed_drops)
+                        report["practice"]["manually_removed_drops"] = practice.removed_drops
+                    if practice.added_drops:
+                        report["practice"]["manually_added_drops"] = practice.added_drops
                     if practice_runs:
                         report["practice"]["primary_run_catches"] = practice_runs
                 if preview is not None:
@@ -1906,8 +1909,13 @@ def live(
         other = getattr(final, "primary_catches_total", final.catches_total) - sum(counts)
         if other:
             typer.echo(f"Other primary catches already in the total: {other}")
-    if practice.removed_drops:
-        typer.echo(f"Practice drops: {practice_drops} ({practice.removed_drops} manually removed)")
+    if practice.has_drop_edits:
+        edits = []
+        if practice.added_drops:
+            edits.append(f"{practice.added_drops} manually added")
+        if practice.removed_drops:
+            edits.append(f"{practice.removed_drops} manually removed")
+        typer.echo(f"Practice drops: {practice_drops} ({', '.join(edits)})")
     if practice.removed:
         typer.echo(f"Practice total: {practice_total} catches ({practice.removed} manually removed)")
         if practice_runs:

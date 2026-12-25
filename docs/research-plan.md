@@ -437,3 +437,21 @@ catch reports, their issue times and the automatic drop timelines stayed
 identical. The script knew which balls were saved. This measures whether
 a juggler can correct the score, and leaves automatic recognition untested
 beyond these cases.
+
+### Adding a drop the tracker missed (#133, #21)
+
+A loss can disappear from the saved score if the juggler stops before
+the next run. On one reviewed phone recording, three early stops all
+showed zero drops. The second gravity check discarded the falling
+ball's path. Later throws changed the estimated gravity enough for the
+same path to survive.
+
+A trial that looked for the ball bouncing at the bottom edge found the
+loss at two of the three stops. It also called a deliberate low throw a
+drop in a cropped view. Another ball could take over the path while the
+first was hidden in the hand. The automatic decision stays unchanged.
+
+With `live --review-score`, press `a` once on the final screen to add
+a missed drop. This edits the practice total after all pending decisions
+have settled. If a slip also earned a catch, correct that separately
+with `s` for the last run or `-` for the session total alone.
