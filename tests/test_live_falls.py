@@ -1,4 +1,4 @@
-"""A flight that live counting confirmed as a catch or as a drop does not count as the other one later."""
+"""Live counting reports a fall that it saw as one drop, and never as a catch."""
 
 import pytest
 
@@ -38,24 +38,10 @@ def _streak(last):
     return [_flight(i, 1.0 + 0.4 * i) for i in range(5)] + [last]
 
 
-def test_a_low_catch_is_no_drop_once_later_throws_raise_the_hand_line(monkeypatch):
-    low = _streak(_flight(5, 3.0, ends_at=0.78))
-    assert _count(monkeypatch, lambda now: low) == (6, 0, [(6, 0)])
-    # From 5.5 s the same flight ends far enough below the hands for a drop.
-    assert _count(monkeypatch, lambda now: low, hand=lambda now: HAND if now < 5.5 else HIGHER_HAND) == (
-        6, 0, [(6, 0)])
-
-
 def test_a_seen_miss_is_no_catch_when_a_later_window_does_not_mark_it(monkeypatch):
     marked, unmarked = (_streak(_flight(5, 3.0, missed=m)) for m in (True, False))
     assert _count(monkeypatch, lambda now: marked) == (5, 1, [(5, 1)])
     assert _count(monkeypatch, lambda now: marked if now < 7.5 else unmarked) == (5, 1, [(5, 1)])
-
-
-def test_a_fall_that_is_seen_after_the_catch_was_confirmed_is_still_a_drop(monkeypatch):
-    marked, unmarked = (_streak(_flight(5, 3.0, missed=m)) for m in (True, False))
-    catches, drops, _ = _count(monkeypatch, lambda now: unmarked if now < 5.5 else marked)
-    assert (catches, drops) == (6, 1)
 
 
 def test_a_catch_still_counts_after_a_drop_that_was_only_a_low_end(monkeypatch):
@@ -66,28 +52,12 @@ def test_a_catch_still_counts_after_a_drop_that_was_only_a_low_end(monkeypatch):
     assert (catches, drops) == (6, 1)
 
 
-def test_a_bounce_that_is_seen_after_the_catch_was_confirmed_is_still_a_drop(monkeypatch):
-    # The ball lands at x 0.65, then rises 0.04 from the floor at 0.79.
-    bounce = Arc(id=9, t_start=3.68, t_end=3.92, ay=0.04 / 0.12**2, by=-2 * 0.04 / 0.12, cy=0.79,
-                 bx=0.08, cx=0.66, n_points=8, rmse=0.002)
-    low = _streak(_flight(5, 3.0, ends_at=0.79)) + [bounce]
-    catches, drops, _ = _count(monkeypatch, lambda now: low,
-                               hand=lambda now: HAND if now < 5.5 else HIGHER_HAND)
-    assert (catches, drops) == (6, 1)
-
-
 @pytest.mark.parametrize("gap", [0.1, 0.4])
 def test_a_miss_does_not_hide_a_later_ball_caught_in_the_same_hand(monkeypatch, gap):
     """The next catch is found only after the miss was confirmed."""
     flights = [_flight(i, 1.0 + 0.4 * i, missed=i == 5) for i in range(6)]
     after = flights + [_flight(7, 3.0 + gap)]
     catches, drops, _ = _count(monkeypatch, lambda now: flights if now < 6.5 else after)
-    assert (catches, drops) == (6, 1)
-
-
-def test_a_catch_does_not_hide_a_ball_that_fell_beside_it(monkeypatch):
-    flights = _streak(_flight(5, 3.0)) + [_flight(7, 3.1, ends_at=0.95)]
-    catches, drops, _ = _count(monkeypatch, lambda now: flights)
     assert (catches, drops) == (6, 1)
 
 

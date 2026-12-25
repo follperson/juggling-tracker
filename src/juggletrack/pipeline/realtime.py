@@ -814,23 +814,7 @@ class RealtimeAnalyzer:
         return accepted
 
     def _confirm_drops(self, drops: list[DropEvent], arcs: list[Arc], horizon: float) -> None:
-        """Confirm each loss once, and none for a flight that `_confirm_flights` took as a catch.
-
-        Later throws move the hand line, and an old catch can then end below
-        it. That alone is no loss. A fall or a bounce that was observed is
-        one, even after the catch was confirmed.
-        """
-        by_id = {a.id: a for a in arcs}
-        candidates: list[tuple[DropEvent, _CatchObservation | None]] = []
-        for drop in drops:
-            arc = by_id.get(drop.arc_id) if drop.arc_id is not None else None
-            fall = None if arc is None else _CatchObservation(
-                drop, arc, arc.y_at(drop.t), self._source_frame, self._now)
-            if fall is not None and not {"tracked_descent", "bounce"} & set(drop.signals) and any(
-                    self._same_flight(fall, caught) for caught in self._issued_flights["catch"]):
-                continue
-            candidates.append((drop, fall))
-
+        """Confirm each loss once, however its fit and hand crossing move."""
         # Keep simultaneous losses distinct. Only confirmations from
         # earlier cycles suppress reports, never pending candidates.
         prior = [(d, k) for d, k in self._issued_drops if d.t >= self._now - 2 * self.cfg.window_s]
@@ -843,8 +827,14 @@ class RealtimeAnalyzer:
                 or fall is not None and k is not None and self._same_flight(fall, k)
                 for d, k in prior)
 
-        accepted = [(drop, fall) for drop, fall in candidates
-                    if drop.t <= horizon + _CLOCK_EPS_S and not reported(drop, fall)]
+        by_id = {a.id: a for a in arcs}
+        accepted: list[tuple[DropEvent, _CatchObservation | None]] = []
+        for drop in drops:
+            arc = by_id.get(drop.arc_id) if drop.arc_id is not None else None
+            fall = None if arc is None else _CatchObservation(
+                drop, arc, arc.y_at(drop.t), self._source_frame, self._now)
+            if drop.t <= horizon + _CLOCK_EPS_S and not reported(drop, fall):
+                accepted.append((drop, fall))
         self._issued_drops = prior + [
             (drop.model_copy(), None if fall is None else fall._replace(arc=fall.arc.model_copy()))
             for drop, fall in accepted]
