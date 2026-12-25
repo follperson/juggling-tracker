@@ -122,6 +122,24 @@ portrait and landscape. One step back showed the exact frame in all
 eight cases. Zoom showed the matching source crop. This can recover a
 frame skipped during playback only if the camera captured it.
 
+### When a faint ball stays in view
+
+During `live --check-framing`, losing the detection near the top twice
+can trigger an unnecessary tilt suggestion. The preview now looks for
+the same color moving down inside the picture in both of the next two
+frames. A possible return can delay a hint by one frame.
+
+In 36 simulated warm-ups where the ball was already descending on the
+first missed detection, unnecessary tilt prompts fell from 36 to zero.
+The tests varied orientation, frame rate, contrast, grain and compression.
+All 72 full and partial top exits still prompted at the original time.
+A brief lookalike delayed the warning by one frame in 36 other cases.
+
+The check still prompted on all 36 simulated stalls and all six turns
+where the ball was still rising on the missed frame against clutter.
+These tests used scripted detections. We haven't measured how many
+attempts a juggler needs to set up a physical camera.
+
 ## Low saves at the end of a take
 
 On eight new **simulated** endings, the tracker reported a drop every time
