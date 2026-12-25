@@ -251,7 +251,7 @@ def analyze(
     recover_low_catches: bool = typer.Option(False, "--recover-low-catches",
         help="Experimentally check the video for a low save mistaken for a drop."),
     recover_noisy_flights: bool = typer.Option(False, "--recover-noisy-flights",
-        help="Experimentally recover noisy throws, joined flights or a cascade hidden by a stationary ball."),
+        help="Experimentally recover noisy or joined throws and flights or drops hidden by a stationary ball."),
     detections: Path | None = typer.Option(
         None, exists=True, dir_okay=False,
         help="Replay saved detections.jsonl instead of running the detector",
