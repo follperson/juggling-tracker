@@ -89,3 +89,21 @@ def test_a_catch_does_not_hide_a_ball_that_fell_beside_it(monkeypatch):
     flights = _streak(_flight(5, 3.0)) + [_flight(7, 3.1, ends_at=0.95)]
     catches, drops, _ = _count(monkeypatch, lambda now: flights)
     assert (catches, drops) == (6, 1)
+
+
+def test_two_falls_close_together_stay_two_when_the_hands_rise_later(monkeypatch):
+    """The higher hand line moves the second miss next to the time of the first one."""
+    def slow(i, launch, ends_at=HAND, points=18):
+        half = 0.1**0.5
+        return Arc(id=i, t_start=launch, t_end=launch + half + (ends_at - 0.6) ** 0.5, ay=1.0,
+                   by=-2 * half, cy=HAND, bx=(0.15 if i % 2 else -0.15) / half,
+                   cx=0.35 if i % 2 else 0.65, n_points=points, rmse=0.002)
+
+    def visible(now):
+        # The last window fits the second fall with one more point.
+        falls = [slow(6, 3.0, 0.95), slow(7, 3.2, 0.95, points=18 if now < 10.3 else 19)]
+        return [a for a in [slow(i, 0.6 + 0.4 * i) for i in range(6)] + falls if a.t_start >= now - 8]
+
+    _, drops, _ = _count(monkeypatch, visible, until=11.0,
+                         hand=lambda now: HAND if now < 9.0 else 0.62)
+    assert drops == 2

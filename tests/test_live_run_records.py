@@ -254,7 +254,7 @@ def _flight(i, launch, landing, seen_from=None, seen_until=None, height=0.3):
     )
 
 
-def _replay_flights(monkeypatch, visible, until, analyzer=None, parallel=()):
+def _replay_flights(monkeypatch, visible, until, analyzer=None, parallel=(), hand=lambda now: HAND):
     """Analyze scripted flights. ``visible`` gives those a window at the current time finds.
 
     ``parallel`` are flights that every window rejects as duplicates.
@@ -265,8 +265,8 @@ def _replay_flights(monkeypatch, visible, until, analyzer=None, parallel=()):
         if rejected_parallel is not None:
             rejected_parallel.extend(parallel)
         return SessionResult(
-            arcs=[a for a in visible(analyzer._now) if a.t_end <= analyzer._now], hand_line_y=HAND,
-            meta={"t_last": analyzer._now},
+            arcs=[a for a in visible(analyzer._now) if a.t_end <= analyzer._now],
+            hand_line_y=hand(analyzer._now), meta={"t_last": analyzer._now},
         )
 
     monkeypatch.setattr(realtime, "analyze_detections", analyze)
@@ -415,15 +415,17 @@ def test_first_ball_seen_just_after_it_passed_the_hands_keeps_its_catch(monkeypa
     assert (record.catches, record.throws) == (8, 8)
 
 
-def test_first_ball_seen_just_after_it_passed_the_hands_keeps_its_drop(monkeypatch):
+@pytest.mark.parametrize("hands_rise", [0.0, 0.002, -0.002])
+def test_first_ball_seen_just_after_it_passed_the_hands_keeps_its_drop(monkeypatch, hands_rise):
     missed = _flight(0, 1.4, 2.0, seen_from=2.01, seen_until=2.17, height=0.06)
     missed = missed.model_copy(update={"missed_fall_t": 2.45})
     flights = [missed] + [
         _flight(i, 1.75 + 0.3 * i, 2.35 + 0.3 * i, height=0.06) for i in range(1, 8)
     ]
-    record, = _replay_flights(monkeypatch, lambda now: flights, until=9.0).run_records
-    assert record.start_t == pytest.approx(2.0)
-    assert (record.catches, record.drops) == (7, 1)
+    record, = _replay_flights(monkeypatch, lambda now: flights, until=9.0,
+                              hand=lambda now: HAND - hands_rise * now).run_records
+    assert record.start_t == pytest.approx(2.01, abs=0.001)
+    assert (record.catches, record.throws, record.drops) == (7, 8, 1)
 
 
 def test_late_catch_from_the_middle_of_a_streak_does_not_move_its_last_catch(monkeypatch):

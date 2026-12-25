@@ -244,12 +244,10 @@ class RealtimeAnalyzer:
         self._now = 0.0
         self._confirmed: dict[str, list[float]] = {"throw": [], "catch": [], "drop": []}
         self._source_frame = 0
-        self._confirmed_drop_fits: set[tuple[float, ...]] = set()
         self._confirmed_catch_fits: set[tuple[float, ...]] = set()
         self._issued_arcs: list[Arc] = []
         self._issued_flights: dict[str, list[_CatchObservation]] = {"throw": [], "catch": []}
-        self._seen_falls: list[_CatchObservation] = []  # confirmed drops whose fall was observed
-        self._issued_drops: list[tuple[DropEvent, Arc | None]] = []
+        self._issued_drops: list[tuple[DropEvent, _CatchObservation | None]] = []
         self._slipped_fits: set[tuple[float, ...]] = set()
         self._pending_catches: list[_CatchObservation] = []
         self._persistent_known: list[_CatchObservation] = []
@@ -502,7 +500,7 @@ class RealtimeAnalyzer:
         # line -- computed BEFORE the truncation filter so it reflects
         # every event-bearing arc in the window, truncated or not.
         seen_from = {a.id: a.t_start for a in session.arcs}
-        landings = {e.arc_id: e.t for e in (*catches, *ema_session.drops)}
+        landings = {e.arc_id: e.t for e in catches}
         launches = {
             e.arc_id: min(max(e.t, seen_from[e.arc_id]), landings.get(e.arc_id, float("inf")))
             for e in throws
@@ -822,51 +820,39 @@ class RealtimeAnalyzer:
         it. That alone is no loss. A fall or a bounce that was observed is
         one, even after the catch was confirmed.
         """
-        # A moving hand line can shift a miss beyond event_match_tol or
-        # move it to the fitted endpoint. The same fitted descent still
-        # represents one loss. Arc IDs are local to this window.
-        self._confirmed_drop_fits = {
-            key for key in self._confirmed_drop_fits if key[1] >= self._now - self.cfg.window_s
-        }
-        self._seen_falls = [o for o in self._seen_falls
-                            if o.arc.t_end >= self._now - 2 * self.cfg.window_s]
         by_id = {a.id: a for a in arcs}
         candidates: list[tuple[DropEvent, _CatchObservation | None]] = []
         for drop in drops:
             arc = by_id.get(drop.arc_id) if drop.arc_id is not None else None
-            fall = None
-            if arc is not None:
-                if _fit_key(arc) in self._confirmed_drop_fits:
-                    continue
-                fall = _CatchObservation(drop, arc, self._hand_line_ema, self._source_frame, self._now)
-                if not {"tracked_descent", "bounce"} & set(drop.signals) and any(
-                        self._same_flight(fall, caught) for caught in self._issued_flights["catch"]):
-                    continue
+            fall = None if arc is None else _CatchObservation(
+                drop, arc, arc.y_at(drop.t), self._source_frame, self._now)
+            if fall is not None and not {"tracked_descent", "bounce"} & set(drop.signals) and any(
+                    self._same_flight(fall, caught) for caught in self._issued_flights["catch"]):
+                continue
             candidates.append((drop, fall))
 
         # Keep simultaneous losses distinct. Only confirmations from
         # earlier cycles suppress reports, never pending candidates.
-        prior = self._issued_drops = [
-            (d, arc) for d, arc in self._issued_drops if d.t >= self._now - 2 * self.cfg.window_s]
+        prior = [(d, k) for d, k in self._issued_drops if d.t >= self._now - 2 * self.cfg.window_s]
 
-        def reported(drop: DropEvent) -> bool:
-            # A refit can move the miss along the ball's path, so compare
-            # with where the earlier ball was at this drop's time.
-            return any(abs(drop.t - d.t) <= self.cfg.event_match_tol
-                       and abs(drop.x - (d.x if arc is None else arc.x_at(drop.t))) <= _SAME_PLACE
-                       for d, arc in prior)
+        def reported(drop: DropEvent, fall: _CatchObservation | None) -> bool:
+            # A moving hand line or a refit can shift the miss of one flight
+            # beyond event_match_tol. Arc IDs are local to this window.
+            return any(
+                abs(drop.t - d.t) <= self.cfg.event_match_tol and abs(drop.x - d.x) <= _SAME_PLACE
+                or fall is not None and k is not None and self._same_flight(fall, k)
+                for d, k in prior)
 
         accepted = [(drop, fall) for drop, fall in candidates
-                    if drop.t <= horizon + _CLOCK_EPS_S and not reported(drop)]
+                    if drop.t <= horizon + _CLOCK_EPS_S and not reported(drop, fall)]
         self._issued_drops = prior + [
-            (drop.model_copy(), None if fall is None else fall.arc.model_copy()) for drop, fall in accepted]
+            (drop.model_copy(), None if fall is None else fall._replace(arc=fall.arc.model_copy()))
+            for drop, fall in accepted]
         for drop, fall in sorted(accepted, key=lambda a: a[0].t):
             self._confirmed["drop"].append(drop.t)
-            self._unsaved_drops.append(drop.t)
-            if fall is not None:
-                self._confirmed_drop_fits.add(_fit_key(fall.arc))
-                if "tracked_descent" in drop.signals:
-                    self._seen_falls.append(fall._replace(arc=fall.arc.model_copy()))
+            # A streak can start with the first sight of a ball that had
+            # already passed the hands. Its miss belongs to that streak.
+            self._unsaved_drops.append(drop.t if fall is None else max(drop.t, fall.arc.t_start))
 
     def _carry_ids(self, thrown: list[_CatchObservation], caught: list[_CatchObservation]) -> set[int]:
         """Find a weak rise joined across an unwitnessed apex to a slowing hand."""
@@ -947,7 +933,8 @@ class RealtimeAnalyzer:
         """
         prior = self._issued_flights[kind] = [
             o for o in self._issued_flights[kind] if o.arc.t_end >= self._now - 2 * self.cfg.window_s]
-        falls = self._seen_falls if kind == "catch" else []
+        falls = [k for d, k in self._issued_drops
+                 if k is not None and "tracked_descent" in d.signals] if kind == "catch" else []
         accepted = [i for i, o in enumerate(observations) if o.event.t <= horizon + _CLOCK_EPS_S
                     and not any(self._same_event(o, k) for k in prior)
                     and not any(self._same_flight(o, k) for k in falls)]
