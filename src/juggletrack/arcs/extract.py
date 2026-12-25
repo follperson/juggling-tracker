@@ -6,6 +6,7 @@ switches upstream cannot corrupt results (spec section 4).
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterator
 from itertools import compress
 from struct import pack
@@ -45,6 +46,17 @@ _MAX_WIDTHS_PER_S = 0.6
 _MAX_SIDEWAYS_M_S = 1.6
 # Width over height of the picture where no detection has a box to read it from.
 _USUAL_SHAPE = 16 / 9
+# Distance in ball widths from which two flights at the same time are two balls
+# (see side_by_side). Two boxes on one ball were at most 1.31 apart on the
+# labelled clips.
+_BALLS_APART = 1.5
+# Share of the confidence of one ball that a second ball reaches (see equally_sure).
+_AS_SURE = 2 / 3
+# A shadow or a reflection keeps the same gap to its ball, within this many ball
+# widths. The gap between two balls thrown together changed by more than 1 in the
+# saved videos. It takes this many pairs to tell (see shows_copies).
+_SAME_GAP = 0.3
+_ENOUGH_PAIRS = 3
 
 # A bin's detections only chain into one "occupancy run" while consecutive
 # timestamps are within this many seconds of each other (see
@@ -168,6 +180,8 @@ def extract_arcs(
     smooth_velocity: bool = False,
     before_stitch: list[Arc] | None = None,
     before_gravity: list[Arc] | None = None,
+    used: list[Detection] | None = None,
+    joined_pairs: list[tuple[Arc, Arc]] | None = None,
 ) -> list[Arc]:
     """Fit flights, optionally recovering constituents of gravity-rejected merges.
 
@@ -179,6 +193,9 @@ def extract_arcs(
     the optional offline check for two throws incorrectly joined as one.
     The first gravity check can discard every crossing throw. Keep its
     inputs on request so offline recovery can check for a missed cascade.
+    ``used`` receives the detections that a flight can be built from, without
+    the ones that stand still. With ``joined_pairs``, two balls that move side by
+    side are still joined into one flight, and the list receives each such pair.
     """
     if recovery_mode not in {"whole-recording", "streaming", "off"}:
         raise ValueError(f"unknown fragment recovery mode: {recovery_mode}")
@@ -187,10 +204,13 @@ def extract_arcs(
     values = values_of(dets, "t", "x", "y", "confidence", "w", "h")
     moving = ~_is_static(values[:, :3], static_cell, static_max_span_s)
     dets, values = list(compress(dets, moving.tolist())), values[moving]
+    if used is not None:
+        used.extend(dets)
     if len(dets) < min_points:
         return []
     shape = _shape_of(values[:, 4:])
     arr = values[:, :4].copy()
+    ball = ball_box(dets)
     # Sort by t; break ties deterministically on content
     # (x, y, confidence) so results never depend on input ordering/identity.
     # This only guarantees order-independence for rows that differ in
@@ -256,7 +276,7 @@ def extract_arcs(
         arcs = _merge_pass(
             arr, arcs, resid_tol, merged_flights=merged_flights,
             lineage=stationary_lineage, stationary_candidates=stationary_candidates,
-            recovery_mode=recovery_mode, margin=margin,
+            recovery_mode=recovery_mode, margin=margin, ball=ball, joined_pairs=joined_pairs,
         )
         arcs = _prune(arcs, g_range, resid_tol, min_points, min_duration, shape)
         if merged_flights:
@@ -354,6 +374,103 @@ def _shape_of(boxes: np.ndarray) -> float:
     w, h = boxes.T
     boxed = (w > 0) & (h > 0)
     return float(np.median(h[boxed] / w[boxed])) if boxed.any() else _USUAL_SHAPE
+
+
+def ball_box(dets: list[Detection]) -> tuple[float, float] | None:
+    """Median width and height of the boxes, or None if no detection has one."""
+    boxes = [(d.w, d.h) for d in dets if d.w > 0 and d.h > 0]
+    if not boxes:
+        return None
+    w, h = np.median(boxes, axis=0)
+    return float(w), float(h)
+
+
+def side_by_side(a: Arc, b: Arc, ball: tuple[float, float] | None, samples: int = 5, *,
+                 together: bool = False) -> bool:
+    """Whether two flights at the same time are two balls, not one ball seen twice.
+
+    A detector can put two boxes on one ball, and each box can get its own
+    flight. Those flights stay within about one ball width of each other. Two
+    balls that are thrown together keep a gap. The distance is the mean over
+    the time that both are seen, in ball widths across and ball heights down.
+
+    Both flights must show their top. A shorter piece can belong to any flight
+    near it. They must also share most of the shorter flight.
+
+    ``together`` asks for two balls thrown at the same time. The longer flight
+    must then come down to where the shorter one ends at about the same time.
+    A hand that swings up under a ball also looks like a flight, but it is back
+    while the ball is still in the air. A missed ball only falls on further.
+
+    Without boxes (``ball`` is None) the answer is no.
+    """
+    if ball is None or not all(f.ay > 0 and f.t_start < f.apex_t() < f.t_end for f in (a, b)):
+        return False
+    # Seen for equally long, the ball that ends higher counts as the shorter one.
+    shorter, longer = sorted((a, b), key=lambda f: (round(f.duration(), 6), f.y_at(f.t_end)))
+    needed = shorter.duration()
+    if together:
+        _, down = hand_line_crossings(longer, shorter.y_at(shorter.t_end))
+        needed = max(needed, down - longer.t_start)
+    lo, hi = max(a.t_start, b.t_start), min(a.t_end, b.t_end)
+    if hi - lo <= ARC_DEDUP_OVERLAP_FRAC * needed:
+        return False
+    return _apart(a, b, ball, samples) > _BALLS_APART
+
+
+def _apart(a: Arc, b: Arc, ball: tuple[float, float], samples: int) -> float:
+    """Mean distance of two flights while both are seen, in balls."""
+    times = np.linspace(max(a.t_start, b.t_start), min(a.t_end, b.t_end), samples)
+    return float(np.mean([math.hypot(*_gap(a, b, t, ball)) for t in times]))
+
+
+def _gap(a: Arc, b: Arc, t: float, ball: tuple[float, float]) -> tuple[float, float]:
+    """From one flight to the other at ``t``, in ball widths across and heights down."""
+    w, h = ball
+    return (a.x_at(t) - b.x_at(t)) / w, (a.y_at(t) - b.y_at(t)) / h
+
+
+def equally_sure(a: Arc, b: Arc, dets: list[Detection], ball: tuple[float, float]) -> bool:
+    """Whether the detector is about as sure of one flight as of the other.
+
+    A shadow or a reflection moves with its ball and can keep a gap to it, so
+    it passes ``side_by_side``. But it looks less like a ball. Two boxes that
+    are closer than ``side_by_side`` allows can both lie on both flights, so
+    this test does not tell them apart. ``dets`` must be sorted by time.
+    """
+    low, high = sorted(_confidence(f, dets, ball) for f in (a, b))
+    return low > _AS_SURE * high
+
+
+def _confidence(flight: Arc, dets: list[Detection], ball: tuple[float, float]) -> float:
+    """Median confidence of the best box in each frame within half a ball of the flight."""
+    best = _best_boxes(flight, dets, ball).values()
+    seen = [c for c in best if c is not None]
+    return float(np.median(seen)) if seen else 0.0
+
+
+def _follows_a_ball(flight: Arc, dets: list[Detection], ball: tuple[float, float]) -> bool:
+    """Whether most frames have a box within half a ball of the flight.
+
+    A flight that joins two balls runs between them and meets a box only now and then.
+    """
+    best = _best_boxes(flight, dets, ball).values()
+    return 2 * sum(c is not None for c in best) > len(best)
+
+
+def _best_boxes(
+    flight: Arc, dets: list[Detection], ball: tuple[float, float],
+) -> dict[float, float | None]:
+    """For each frame with boxes, the best confidence within half a ball of the flight."""
+    w, h = ball
+    best: dict[float, float | None] = {}
+    first = bisect_left(dets, flight.t_start, key=lambda d: d.t)
+    last = bisect_right(dets, flight.t_end, key=lambda d: d.t)
+    for d in dets[first:last]:
+        kept = best.setdefault(d.t, None)
+        if math.hypot((d.x - flight.x_at(d.t)) / w, (d.y - flight.y_at(d.t)) / h) < 0.5:
+            best[d.t] = max(kept or 0.0, d.confidence)
+    return best
 
 
 def crosses_too_fast(arc: Arc, shape: float) -> bool:
@@ -1328,7 +1445,8 @@ def _merge_pass(
     lineage: list[Arc] | None = None,
     stationary_candidates: list[Arc] | None = None,
     recovery_mode: MergeRecoveryMode = "whole-recording",
-    margin: float | None = None,
+    margin: float | None = None, ball: tuple[float, float] | None = None,
+    joined_pairs: list[tuple[Arc, Arc]] | None = None,
 ) -> list[Arc]:
     """Merge same-ball fragments split by a crossing with another ball's arc.
 
@@ -1350,6 +1468,9 @@ def _merge_pass(
     outright when the two fragments' fitted x-velocities point in opposite
     directions with meaningful magnitude -- the structural signature of a
     crossing rather than one continuous flight.
+
+    Two balls thrown together from close hands pass both tests, because they
+    move alike. ``ball``, the size of a ball box, tells them apart (side_by_side).
 
     ``merged_flights`` records candidates for the actual cohort's gravity gate.
     Whole-recording mode retains the earlier distorted two-apex constituent;
@@ -1431,7 +1552,14 @@ def _merge_pass(
                 union = fit_union()
             else:
                 union = memory.recall((settings, names[i], names[j]), fit_union)
-            if union is not None and (best_union is None or union.rmse < best_union.rmse):
+            # Not remembered: the size of a ball box changes with the window.
+            if union is None:
+                continue
+            if side_by_side(a, arcs[j], ball):
+                if joined_pairs is None:
+                    continue
+                joined_pairs.append((a, arcs[j]))
+            if best_union is None or union.rmse < best_union.rmse:
                 best_j, best_union = j, union
         if best_j is not None:
             best_union = best_union.model_copy()
@@ -1655,6 +1783,7 @@ ARC_DEDUP_TRAJ_TOL = 0.15
 def dedup_parallel_arcs(
     arcs: list[Arc], *, overlap_frac: float = ARC_DEDUP_OVERLAP_FRAC,
     traj_tol: float = ARC_DEDUP_TRAJ_TOL, samples: int = 5,
+    ball: tuple[float, float] | None = None,
 ) -> list[Arc]:
     """Collapse arcs that trace the same physical flight (Plan 5 task 2b).
 
@@ -1688,6 +1817,11 @@ def dedup_parallel_arcs(
     broken by lower ``rmse`` -- mirrors detect/cluster.py's own tie-break
     preference for "more real evidence wins").
 
+    Two balls thrown together also trace nearly the same parabola, up to
+    ``traj_tol`` apart. ``ball``, the size of a ball box, tells the two cases
+    apart (see ``side_by_side``). Without it such a pair counts as one flight.
+    A shadow passes for a second ball here (see ``without_shadows``).
+
     Applied greedily best-witnessed-first, mirroring detect/cluster.py's
     confidence-first greedy absorption: arcs are visited in
     ``(n_points desc, rmse asc)`` order, and a visited, still-surviving arc
@@ -1714,9 +1848,128 @@ def dedup_parallel_arcs(
             j = order[oj]
             if dropped[j]:
                 continue
-            if _same_flight(a, arcs[j], overlap_frac, traj_tol, samples):
+            if (_same_flight(a, arcs[j], overlap_frac, traj_tol, samples)
+                    and not side_by_side(a, arcs[j], ball, samples, together=True)):
                 dropped[j] = True
     return [a for a, d in zip(arcs, dropped) if not d]
+
+
+def without_shadows(
+    arcs: list[Arc], dets: list[Detection], *, overlap_frac: float = ARC_DEDUP_OVERLAP_FRAC,
+    traj_tol: float = ARC_DEDUP_TRAJ_TOL, samples: int = 5,
+) -> list[Arc]:
+    """Leave out flights beside a ball that the detector is much surer of.
+
+    Only pairs that ``dedup_parallel_arcs`` keeps because of their gap are
+    compared. A second box on one ball can lie closer to the next ball than its
+    own ball does. If that ball is in the air together with the next one, but too
+    far from it to be compared, the box leaves the next one alone. ``dets`` are
+    the boxes without the ones that stand still, because those show the size of
+    something else.
+    """
+    dets = sorted(dets, key=lambda d: d.t)
+    ball = ball_box(dets)
+
+    def reaches_past_its_ball(box, other):
+        return any(
+            _same_flight(own, box, overlap_frac, traj_tol, samples)
+            and _apart(own, box, ball, samples) <= _BALLS_APART
+            and _same_flight(own, other, overlap_frac, math.inf, samples)  # at the same time
+            and not _same_flight(own, other, overlap_frac, traj_tol, samples)
+            and _confidence(own, dets, ball) >= _confidence(box, dets, ball)
+            for own in arcs)
+
+    shadows = set()
+    for i, a in enumerate(arcs):
+        for j in range(i + 1, len(arcs)):
+            if (_same_flight(a, arcs[j], overlap_frac, traj_tol, samples)
+                    and side_by_side(a, arcs[j], ball, samples, together=True)
+                    and not equally_sure(a, arcs[j], dets, ball)):
+                weak, sure = sorted((i, j), key=lambda k: _confidence(arcs[k], dets, ball))
+                if not reaches_past_its_ball(arcs[sure], arcs[weak]):
+                    shadows.add(weak)
+    return [a for i, a in enumerate(arcs) if i not in shadows]
+
+
+def shows_copies(arcs: list[Arc], dets: list[Detection]) -> bool:
+    """Whether the flights that pass for two balls thrown together are one ball and its copy.
+
+    The detector can be as sure of a reflection, or of a sharp shadow, as of the
+    ball. It keeps its gap to the ball from the throw to the catch. Two hands do
+    not throw that evenly for long, but they can by chance, so a few pairs do not
+    tell. ``dets`` is as in ``without_shadows``.
+    """
+    dets = sorted(dets, key=lambda d: d.t)
+    ball = ball_box(dets)
+    pairs = same = 0
+    for i, a in enumerate(arcs):
+        for b in arcs[i + 1:]:
+            if (_same_flight(a, b, ARC_DEDUP_OVERLAP_FRAC, math.inf, 5)
+                    and _two_balls(a, b, dets, ball, 5)):
+                lo, hi = max(a.t_start, b.t_start), min(a.t_end, b.t_end)
+                pairs += 1
+                same += math.dist(_gap(a, b, lo, ball), _gap(a, b, hi, ball)) < _SAME_GAP
+    return pairs >= _ENOUGH_PAIRS and 2 * same >= pairs
+
+
+def without_repeats(
+    arcs: list[Arc], known: int, dets: list[Detection], *,
+    overlap_frac: float = ARC_DEDUP_OVERLAP_FRAC, samples: int = 5,
+) -> list[Arc]:
+    """Leave out later flights that can show the same ball as an earlier one.
+
+    The first ``known`` flights stay. A later one that is in the air together with
+    a flight before it must keep the gap of a second ball, at any distance, and the
+    detector must be about as sure of it. One with nothing beside it stays without
+    a check. ``dets`` is as in ``without_shadows``.
+    """
+    dets = sorted(dets, key=lambda d: d.t)
+    ball = ball_box(dets)
+    kept = arcs[:known]
+    for flight in arcs[known:]:
+        beside = [a for a in kept if _same_flight(flight, a, overlap_frac, math.inf, samples)]
+        if all(_two_balls(flight, a, dets, ball, samples)
+               and (_follows_a_ball(flight, dets, ball) or not _follows_a_ball(a, dets, ball))
+               for a in beside):
+            kept.append(flight)
+    return kept
+
+
+def second_flights(
+    arcs: list[Arc], flights: list[Arc], dets: list[Detection],
+) -> tuple[list[Arc], list[Arc]]:
+    """Match each of ``arcs`` to the nearest of ``flights``, and return those left over,
+    the best seen first.
+
+    An arc that joins two balls runs between them, so few boxes lie on it. The
+    flight that it is matched to takes its place in the first list.
+    """
+    dets = sorted(dets, key=lambda d: d.t)
+    ball = ball_box(dets)
+    near = []
+    for i, a in enumerate(arcs):
+        for j, b in enumerate(flights):
+            lo, hi = max(a.t_start, b.t_start), min(a.t_end, b.t_end)
+            if hi - lo > ARC_DEDUP_OVERLAP_FRAC * min(a.duration(), b.duration()):
+                near.append((abs(a.x_at(hi) - b.x_at(hi)) + abs(a.y_at(hi) - b.y_at(hi)), i, j))
+    of: dict[int, int] = {}
+    taken: set[int] = set()
+    for gap, i, j in sorted(near):
+        if gap < ARC_DEDUP_TRAJ_TOL and i not in of and j not in taken:
+            of[i] = j
+            taken.add(j)
+    first = [
+        flights[of[i]].model_copy(update={"id": a.id})
+        if ball and i in of and not _follows_a_ball(a, dets, ball) else a
+        for i, a in enumerate(arcs)]
+    left = [b for j, b in enumerate(flights) if j not in taken]
+    return first, sorted(left, key=lambda a: (-a.n_points, a.rmse))
+
+
+def _two_balls(a: Arc, b: Arc, dets: list[Detection], ball: tuple[float, float] | None,
+               samples: int) -> bool:
+    return (side_by_side(a, b, ball, samples, together=True)
+            and equally_sure(a, b, dets, ball))
 
 
 def _same_flight(
@@ -1726,19 +1979,8 @@ def _same_flight(
     per-pair predicate behind `dedup_parallel_arcs` -- see its own
     docstring for the acceptance rule this implements).
 
-    Known limitation (columns patterns, not the async-siteswap set this
-    stage was tuned/gated against): the premise above -- that two arcs
-    which agree closely across their ENTIRE shared window must be one
-    flight seen twice, because two genuinely different balls only ever
-    agree briefly -- fails for synchronous columns. Two real balls thrown
-    in parallel columns, less than `traj_tol` apart and moving in lockstep
-    (~100% temporal overlap, near-identical trajectories throughout, not
-    just a brief crossing), would read exactly like a duplicate-box storm
-    to this check and incorrectly collapse to one arc. Out of scope here:
-    every video in the Meschke oracle validation set (the evidence base
-    for `dedup_parallel_arcs`'s `overlap_frac`/`traj_tol` defaults) is
-    async, so this gap is undiagnosed by that evidence, not closed by this
-    predicate.
+    Two balls thrown together from hands less than `traj_tol` apart also
+    pass. `side_by_side` tells them from one ball seen twice.
     """
     ov_start = max(a.t_start, b.t_start)
     ov_end = min(a.t_end, b.t_end)

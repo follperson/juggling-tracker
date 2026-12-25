@@ -639,6 +639,12 @@ The catch record identifies that evidence as `paired_landing`. The estimate
 is still a hand-line crossing. The color check alone leaves throws, drop
 decisions and run boundaries unchanged.
 
+The video decides only when the two flights are less than 1.5 ball widths
+apart or have no boxes. Flights that are farther apart
+[count as two balls](parameter-tuning.md#two-balls-thrown-at-the-same-time)
+from the boxes alone, in every catch mode. The record then does not name
+`paired_landing`.
+
 In 12 scripted 24 and 25 fps clips with known fourth catches, the count
 went from 2 to 8 correct fourths. The six additions were estimated 28–33 ms
 early and appeared 1.90–2.03 s after contact. All 80 earlier confirmations
@@ -654,6 +660,9 @@ Paired issued it at closure around 4.8 seconds and counted it once.
 The subsequent streak retained its catches. Two additional scenes
 showed the ball reversing sideways before it fell. Following that motion
 beyond the initial turn avoided giving credit for either deflection.
+That holds when the ball boxes are at least 0.03 of the picture wide, which
+puts the two flights 1.4 widths apart. With boxes of 0.022 or less, the last
+flight counts without the video, and so does a deflection.
 
 These are rendered scenes with scripted detections. There is no measured
 gain on new jugglers. The option needs matching source frames even when
