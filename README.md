@@ -153,9 +153,16 @@ difference appears as `other catches`. The next streak can still take such a
 catch when it opens. These catches are already in the total.
 
 After a streak closes, the live window shows your best completed primary
-run. Stopping practice also finishes an open run. The terminal prints the
-last and best primary counts, including that final run. These are automatic
-estimates. Color recovery and manual corrections stay separate.
+run. Stopping practice also finishes an open run. The terminal then lists
+every streak with its start, last catch, count and drops, and ends with the
+last and best primary counts. These are automatic estimates. Color recovery
+stays separate. A count that you corrected with `s` shows both numbers. A
+streak with `drops 1` can still have catches after that drop.
+
+`live --out DIR` saves the session as `live_session.json` and prints its
+path. You can use the same folder for every practice. The new session gets
+that name, and the one before it is renamed to `live_session-1.json`, the
+next one to `live_session-2.json`, and so on. No session is replaced.
 
 With `live --out DIR`, sessions with completed runs include
 `primary_runs` in `live_session.json`. Version 1 records when each streak
@@ -725,7 +732,7 @@ schema of record.
 | `overlay.mp4` | `analyze` | The input video with the hand line, arc tails, drop markers, and a counter. After a run, its final count and how it ended stay until the next run starts |
 | `detections.jsonl` | `analyze --save-intermediates` | One detection per line: `frame_idx`, `t`, `x`, `y`, `w`, `h`, `confidence` |
 | `drop-timeline.json` | `live --drop-timeline FILE` | Confirmation estimates, surfaced frames/source times, HUD changes, clock modes, finalization and stop reason |
-| `live_session.json` | `live --out DIR` | The final live state, including the run, catch, and drop counters |
+| `live_session.json` | `live --out DIR` | The final live state, including the run, catch, and drop counters. Earlier sessions keep a number, such as `live_session-1.json` |
 
 Each run in `analysis.json` has `start_t`, `end_t`, `catches`, `throws`,
 `end_reason` (`drop`, `stop`, or `video_end`), `period_s`, and the ids of its
