@@ -10,6 +10,7 @@ from math import hypot
 from juggletrack.analyze import AnalyzeConfig
 from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import FLOOR_MARGIN
+from juggletrack.events.catches import hand_line_crossings
 from juggletrack.practice.patterns import PatternFlight, RunPattern, recognize_patterns
 from juggletrack.types import Arc, Detection, SessionResult
 
@@ -20,6 +21,17 @@ class MotionCue:
     end_t: float
     high_right: bool
     last_high_id: int | None = None  # local to this analysis window
+    pending: Arc | None = None
+
+    def visible(self, t: float, points: list[Detection], tol: float) -> bool:
+        if not self.start_t <= t < self.end_t:
+            return False
+        # The fit is refreshed less often than the display. A pickup can
+        # interrupt a pending throw between two analyses.
+        arc = self.pending
+        return arc is None or any(
+            abs(p.x - arc.x_at(t)) <= tol and abs(p.y - arc.y_at(t)) <= tol for p in points
+        )
 
     @property
     def label(self) -> str:
@@ -230,6 +242,37 @@ def opposing_motion(
     return result
 
 
+def _high_in_progress(
+    arc: Arc, previous: PatternFlight, hand: float, now: float, cfg: AnalyzeConfig,
+) -> PatternFlight | None:
+    """Use an observed ascent for screen direction only, never for a catch."""
+    if arc.id == previous.arc_id or arc.t_end < now - cfg.link_max_dt:
+        return None
+    crossings = hand_line_crossings(arc, hand)
+    if crossings is None:
+        return None
+    launch, landing = crossings
+    if not (previous.launch_t < launch < previous.landing_t and now < landing):
+        return None
+    # The fit must agree with the previous throw at both hands.
+    start, end = arc.x_at(launch), arc.x_at(landing)
+    if (not (0 <= start <= 1 and 0 <= end <= 1)
+            or abs(start - previous.launch_x) > cfg.resid_tol
+            or abs(end - previous.landing_x) > cfg.resid_tol):
+        return None
+    # Require observations from launch into the upper half of the throw
+    # and at least as far across as the middle of the previous flight.
+    middle = (previous.launch_x + previous.landing_x) / 2
+    progress = (arc.x_at(arc.t_end) - middle) * (1 if end > start else -1)
+    if (arc.t_start > launch + (landing - launch) / 4
+            or progress < -cfg.resid_tol
+            or arc.y_at(arc.t_end) > (hand + arc.apex_y()) / 2):
+        return None
+    return PatternFlight(
+        arc_id=arc.id, launch_t=launch, landing_t=landing, launch_x=start, landing_x=end,
+    )
+
+
 def recent_motion(
     session: SessionResult, detections: list[Detection], cfg: AnalyzeConfig, now: float,
 ) -> MotionCue | None:
@@ -241,11 +284,22 @@ def recent_motion(
         return None
     points = [d for d in detections if run.start_t <= d.t <= now]
     pattern = recognize_patterns(session.model_copy(update={"runs": [run]}))[0]
-    if pattern.hand_line_y is None or len(pattern.flights) < 3:
+    if pattern.hand_line_y is None or len(pattern.flights) < 2:
         return None
     cues = opposing_motion([pattern], session.arcs, points, cfg).get(pattern.run_number)
+    pending = None
     if not cues:
-        return None
+        # An exchange can finish before its high throw comes down. Try
+        # the newest arc with the same two-return check as a full flight.
+        ids = set(run.arc_ids)
+        pending = max((a for a in session.arcs if a.id in ids), key=lambda a: a.t_start)
+        ascent = _high_in_progress(pending, pattern.flights[-1], pattern.hand_line_y, now, cfg)
+        if ascent is None:
+            return None
+        pattern.flights.append(ascent)
+        cues = opposing_motion([pattern], session.arcs, points, cfg).get(pattern.run_number)
+        if not cues:
+            return None
     cue = cues[-1]
     # Keep the actual high flight that witnessed the last return.
     # Another overlapping throw could have a different landing time.
@@ -261,4 +315,4 @@ def recent_motion(
         return None
     # Give the next exchange at most one beat after this landing.
     end = min(flight.landing_t + run.period_s, run.end_t + cfg.link_max_dt, seen + cfg.link_max_dt)
-    return MotionCue(now, end, cue.high_right, cue.last_high_id) if now < end else None
+    return MotionCue(now, end, cue.high_right, cue.last_high_id, pending) if now < end else None

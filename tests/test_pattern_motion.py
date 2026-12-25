@@ -213,6 +213,40 @@ def test_live_motion_waits_for_returns_and_clears_before_the_restart(tmp_path, m
     assert dict(before, last_analysis_ms=0) == dict(after, last_analysis_ms=0)
 
 
+@pytest.mark.parametrize("mirror", [False, True])
+def test_live_motion_can_use_the_ascent_before_the_last_high_lands(mirror):
+    from juggletrack.practice.motion import recent_motion
+
+    # At frame 86 both returns have crossed. The current high throw
+    # has reached the middle, but has no observed landing yet.
+    points = sequence(mirror=mirror)
+    prefix = [d for d in points if d.frame_idx <= 86]
+    cfg = AnalyzeConfig()
+    session = analyze_detections(prefix)
+    before = session.model_dump()
+    assert not opposing_motion(recognize_patterns(session), session.arcs, prefix, cfg)
+    cue = recent_motion(session, prefix, cfg, 86 / 30)
+    assert cue is not None and cue.high_right is not mirror
+    assert session.model_dump() == before
+
+    # The preview refreshes between analyses. If the high ball vanishes
+    # the next frame, neither an empty view nor a hand can sustain it.
+    t = 87 / 30
+    assert cue.visible(t, [d for d in points if d.frame_idx == 87], cfg.resid_tol)
+    assert not cue.visible(t, [], cfg.resid_tol)
+    hand = Detection(frame_idx=87, t=t, x=.5, y=.69)
+    assert not cue.visible(t, [hand], cfg.resid_tol)
+
+
+@pytest.mark.parametrize("returns, through", [([0], 86), ([1], 86), ([0, 1], 81)])
+def test_live_motion_still_needs_both_returns_and_a_high_ball_near_the_middle(returns, through):
+    from juggletrack.practice.motion import recent_motion
+
+    prefix = [d for d in sequence(returns=returns) if d.frame_idx <= through]
+    session = analyze_detections(prefix)
+    assert recent_motion(session, prefix, AnalyzeConfig(), through / 30) is None
+
+
 def test_live_motion_expires_even_with_a_spare_near_the_hand():
     from juggletrack.practice.motion import recent_motion
 
