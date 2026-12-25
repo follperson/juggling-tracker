@@ -345,6 +345,7 @@ def _recover_restarts(
 def analyze_detections(
     dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True,
     recover_merged_flights: bool = True, rejected_parallel: list[Arc] | None = None,
+    join_short_falls: bool = False,
 ) -> SessionResult:
     """Count a recording, or analyze a rolling window with causal fragment recovery."""
     cfg = config or AnalyzeConfig()
@@ -426,7 +427,9 @@ def analyze_detections(
                 result = candidate
                 result.meta["crossing_flights_recovered"] = 1
     # Last, on the final flights. The passes above skip a recording that has a drop.
-    marked = mark_missed_flights(dets, result.arcs, result.hand_line_y, cfg.resid_tol)
+    marked = mark_missed_flights(
+        dets, result.arcs, result.hand_line_y, cfg.resid_tol, join_short_falls=join_short_falls,
+    )
     if any(a.missed_fall_t is not None for a in marked):
         meta = result.meta
         result = _events_from_arcs(marked, t_last, cfg, hand_line_override=result.hand_line_y)

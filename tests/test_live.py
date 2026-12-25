@@ -406,6 +406,46 @@ def test_run_live_webcam_source_retries_transient_read_failures(monkeypatch):
     )
 
 
+def test_score_review_preserves_edits_when_the_window_closes(monkeypatch):
+    import cv2
+
+    from juggletrack.pipeline.live import PracticeScore, _review_score
+    from juggletrack.pipeline.realtime import RunRecord
+
+    run = RunRecord(start_t=0, end_t=5, catches=3, throws=4, drops=1, end_reason="finalize")
+    score = PracticeScore(primary_runs=(run,))
+    state = RealtimeState(t=5, catches_total=3, drops_total=1, runs_completed=1)
+    score.handle_key(ord("-"), state)
+    keys = iter([ord("u"), ord("s"), -1])
+    visible = iter([1, 1, 0])
+    monkeypatch.setattr(cv2, "imshow", lambda *args: None)
+    monkeypatch.setattr(cv2, "waitKey", lambda _: next(keys))
+    monkeypatch.setattr(cv2, "getWindowProperty", lambda *args: next(visible))
+    monkeypatch.setattr(cv2, "destroyWindow", lambda title: None)
+    _review_score(score, state)
+    assert score.primary_run_catches == [2]
+    assert score.removed == 1
+    assert score.primary_runs == (run,)
+
+
+def test_score_review_skips_a_failed_display(sim_video, monkeypatch):
+    import cv2
+
+    from juggletrack.pipeline.live import PracticeScore
+
+    def fail(*args):
+        raise cv2.error("display unavailable")
+
+    shown = []
+    monkeypatch.setattr(cv2, "imshow", fail)
+    monkeypatch.setattr("juggletrack.pipeline.live._review_score", lambda *args: shown.append(1))
+    sim, video = sim_video
+    final, _ = run_live(str(video), FakeDetector(sim.detections), max_frames=3,
+                        practice=PracticeScore(), review_score=True)
+    assert not shown
+    assert final.t > 0
+
+
 def test_practice_only_adjusts_between_runs_and_within_bounds():
     from juggletrack.pipeline.live import PracticeScore
 
@@ -548,3 +588,35 @@ def test_idle_hud_distinguishes_older_streaks_from_other_catches():
         "history: 1, 2, 3, 4, 5", "catches in earlier runs: 10", "other catches: 5",
     ]
     assert _hud_lines(RealtimeState(t=2, catches_total=1), [], 30)[-1] == "other catches: 1"
+
+
+def test_live_window_adds_a_late_catch_to_the_streak_it_belongs_to(tmp_path, monkeypatch):
+    """Four landings are confirmed 2.6 s after the streak closed on screen with two."""
+    import cv2
+
+    import juggletrack.pipeline.live as live_module
+    from juggletrack.pipeline.live import PracticeScore
+
+    sim = simulate_cascade(n_throws=8, noise=0.008, dropout=0.25, seed=8)
+    video = tmp_path / "late.mp4"
+    write_test_video(video, n_frames=330, fps=30.0)
+    frames, lines, keys = [], [], [ord("s")]
+
+    def press(_delay):
+        frames.append(list(lines))
+        lines.clear()
+        return keys.pop() if keys and "history: 2" in frames[-1] else -1
+
+    monkeypatch.setattr(live_module, "draw_hud", lambda frame, line, y: lines.append(line))
+    monkeypatch.setattr(cv2, "imshow", lambda *_: None)
+    monkeypatch.setattr(cv2, "waitKey", press)
+    monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
+    practice = PracticeScore()
+    final, _ = run_live(str(video), FakeDetector(sim.detections), practice=practice)
+
+    shown = [line for frame in frames for line in frame if line.startswith(("history", "Best", "other"))]
+    assert list(dict.fromkeys(shown)) == [
+        "history: 2", "Best primary run: 2 catches", "history: 6", "Best primary run: 6 catches",
+    ]
+    assert any("Practice runs: 5  best 5" in frame for frame in frames)
+    assert [r.catches for r in practice.primary_runs] == [final.catches_total] == [6]

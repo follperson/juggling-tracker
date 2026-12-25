@@ -25,10 +25,10 @@ def wrong_header(monkeypatch, frame_count, *, pts_fps=None):
             self.real = real_capture(*args)
             self.decoded = 0
 
-        def read(self):
-            ok, frame = self.real.read()
+        def grab(self):
+            ok = self.real.grab()
             self.decoded += int(ok)
-            return ok, frame
+            return ok
 
         def get(self, prop):
             if prop == cv2.CAP_PROP_FRAME_COUNT:
@@ -127,16 +127,29 @@ def test_completed_span_avoids_phantom_trailing_gap_and_another_pixel_pass(monke
     assert supplement_color_runs('unused.mp4', info, flights(), base, AnalyzeConfig()) is base
 
 
-def test_last_observed_source_frame_is_inside_half_open_recovery_gap():
-    from juggletrack.pipeline.color_recovery import _in_gaps, uncovered_intervals
-    from juggletrack.video.reader import DecodedSpan
+def test_last_observed_source_frame_is_inside_half_open_recovery_gap(tmp_path):
+    from juggletrack.pipeline.color_recovery import _gap_frames, uncovered_intervals
 
-    # The last frame may be far from idx/header_fps and contain no detection.
-    span = DecodedSpan(4, 0., 1.7)
-    frames = [(0, 0., None), (1, .05, None), (2, .2, None), (3, 1.7, None)]
-    gap = uncovered_intervals(SessionResult(), span.end_exclusive_t)
-    assert list(_in_gaps(frames, gap)) == frames
+    video = tmp_path / 'clip.mp4'
+    write_test_video(video, n_frames=60, fps=30.)
+    with VideoReader(video) as reader:
+        times = [t for _, t, _ in reader.frames()]
+        span = reader.decoded_span
+        gap = uncovered_intervals(SessionResult(), span.end_exclusive_t)
+        assert [t for _, t, _ in _gap_frames(reader, gap)] == times
+        assert reader.decoded_span == span
     assert span.end_exclusive_t - span.last_t < 1e-14
+
+
+def test_recovery_pass_reads_only_the_gaps_and_stops_after_the_last(tmp_path):
+    from juggletrack.pipeline.color_recovery import _gap_frames
+
+    video = tmp_path / 'clip.mp4'
+    write_test_video(video, n_frames=60, fps=30.)
+    with VideoReader(video) as reader:
+        rows = list(_gap_frames(reader, [(.2, .5), (1., 1.4)]))
+        assert reader.decoded_span is None
+    assert [i for i, _, _ in rows] == [*range(6, 15), *range(30, 42)]
 
 
 @pytest.mark.parametrize('header_frames', [15, 450])
@@ -215,6 +228,76 @@ def test_no_gain_decode_metadata_does_not_skip_broader_second_profile(tmp_path, 
     assert trials[1][0].saturation_min == 85.
 
 
+@pytest.mark.parametrize(('enrolled_size', 'larger_size', 'recovered'), [(6, 8, 6), (0, 8, 8)])
+def test_larger_ball_size_counts_only_when_the_enrolled_size_adds_nothing(
+    tmp_path, monkeypatch, enrolled_size, larger_size, recovered,
+):
+    from juggletrack.detect.registered import BallProfile
+    from juggletrack.pipeline import color_recovery
+
+    video = tmp_path / 'later.mp4'
+    write_test_video(video, n_frames=300, fps=30.)
+    base = add_color_runs(SessionResult(), flights(), [(0., 3.)], AnalyzeConfig())
+
+    def later(count):
+        return [d.model_copy(update={'frame_idx': d.frame_idx + 150, 't': d.t + 5})
+                for d in flights(count)]
+
+    monkeypatch.setattr(color_recovery, 'discover_profiles', lambda *args, **kwargs: [
+        BallProfile(hue=h, saturation_min=100., value_min=100., radius_fraction=.02)
+        for h in (0., 60.)])
+    found = iter([later(enrolled_size), later(larger_size)])
+    monkeypatch.setattr(color_recovery, 'registered_proposals', lambda *args, **kwargs: next(found))
+    with VideoReader(video) as reader:
+        info = reader.info
+    result = supplement_color_runs(video, info, flights(), base, AnalyzeConfig())
+    assert [r.catches for r in result.runs] == [6, recovered]
+
+
+def test_colors_are_learned_only_from_practice_frames_with_a_detection(tmp_path, monkeypatch):
+    from juggletrack.pipeline import color_recovery
+
+    video = tmp_path / 'late.mp4'
+    write_test_video(video, n_frames=150, fps=30.)
+    base = add_color_runs(SessionResult(), flights(), [(0., 3.)], AnalyzeConfig())
+    boxes = [d for d in flights() if d.frame_idx % 3]
+    boxes += [boxes[0].model_copy(update={'frame_idx': i, 't': i/30}) for i in (119, 120, 121)]
+    seen = []
+
+    def enrollment(frames, *args, **kwargs):
+        seen.extend((i, t) for i, t, _ in frames)
+        return []
+
+    monkeypatch.setattr(color_recovery, 'discover_profiles', enrollment)
+    with VideoReader(video) as reader:
+        times = {i: t for i, t, _ in reader.frames()}
+        info, span = reader.info, reader.decoded_span
+    indices = sorted({d.frame_idx for d in boxes})
+    base = base.model_copy(update={
+        'meta': {'analysis_from_s': times[indices[5]], 'analysis_to_s': times[120]}})
+    result = supplement_color_runs(video, info, boxes, base, AnalyzeConfig())
+    assert seen == [(i, times[i]) for i in indices[5:-2]]
+    assert result.meta['decoded_end_exclusive_t'] == span.end_exclusive_t
+
+
+def test_first_search_that_finds_no_gap_left_ends_recovery_without_error(tmp_path, monkeypatch):
+    from juggletrack.detect.registered import BallProfile
+    from juggletrack.pipeline import color_recovery
+
+    video = tmp_path / 'short.mp4'
+    write_test_video(video, n_frames=75, fps=30.)
+    base = add_color_runs(SessionResult(), flights(), [(0., 3.)], AnalyzeConfig())
+    # The recorded end leaves room for a run after the last frame, which the first search corrects.
+    base = base.model_copy(update={'meta': {**base.meta, 'decoded_end_exclusive_t': 6.}})
+    monkeypatch.setattr(color_recovery, 'discover_profiles', lambda *args, **kwargs: [
+        BallProfile(hue=h, saturation_min=100., value_min=100., radius_fraction=.02)
+        for h in (0., 60.)])
+    with VideoReader(video) as reader:
+        result = supplement_color_runs(video, reader.info, flights(), base, AnalyzeConfig())
+    assert result.runs == base.runs
+    assert result.meta['frames_decoded'] == 75
+
+
 def test_partial_enrollment_finishes_same_pass_and_skips_absent_tail(tmp_path, monkeypatch):
     from juggletrack.pipeline import color_recovery
 
@@ -243,9 +326,9 @@ def test_explicit_pixels_reuses_required_decode_and_skips_ineligible_replay(tmp_
     original = VideoReader.frames
     passes = []
 
-    def observed(self):
+    def observed(self, **kwargs):
         passes.append(self.info.path)
-        yield from original(self)
+        yield from original(self, **kwargs)
 
     monkeypatch.setattr(VideoReader, 'frames', observed)
     args = ['analyze', str(video), '--detections', str(empty), '--no-overlay']

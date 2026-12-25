@@ -426,8 +426,10 @@ def analyze(
                        detections=analysed, dots=dots.value, patterns=evidence, motion=motion)
 
     from juggletrack.practice.activity import run_activity
+    from juggletrack.practice.streak_stats import describe
 
     activity = run_activity(session)
+    stats = {s.run_number: s for s in session.streak_stats or []}
     for i, run in enumerate(session.runs):
         # A negative start_t is a throw extrapolated to before the first frame.
         span = f"{max(run.start_t, 0.0):.2f}s to {run.end_t:.2f}s"
@@ -435,6 +437,8 @@ def analyze(
             span += " (began before the clip)"
         pattern = f"  pattern={evidence[i].family}" if show_patterns else ""
         typer.echo(f"run {i + 1}: {span}  catches {run.catches}  end={run.end_reason}{pattern}")
+        if i + 1 in stats:
+            typer.echo(f"  throws: {describe(stats[i + 1])}")
         for cue in motion.get(i + 1, []):
             typer.echo(f"  Screen motion {cue.start_t:.2f}s to {cue.end_t:.2f}s  {cue.label}")
         owned = activity[i]
@@ -1590,8 +1594,13 @@ def live(
     imgsz: int = typer.Option(640, min=32),
     device: str | None = typer.Option(None),
     display: bool = typer.Option(True, "--display/--no-display"),
+    review_score: bool = typer.Option(
+        False, "--review-score",
+        help="Adjust practice totals after capture stops. Press Enter to finish.",
+    ),
     check_framing: bool = typer.Option(
-        False, "--check-framing", help="Experimental webcam warm-up. P replays up to two seconds. Space starts practice.",
+        False, "--check-framing", help="Experimental webcam warm-up. Z toggles detail, P replays up to two seconds. "
+             "Space starts practice.",
     ),
     max_frames: int | None = typer.Option(None, min=1),
     out: Path | None = typer.Option(None, help="Directory to write live_session.json into"),
@@ -1652,6 +1661,8 @@ def live(
     # digits first so `source` only ever takes the int() branch for what a
     # user actually typed as an ordinary webcam index.
     src: int | str = int(source) if source.isascii() and source.isdigit() else source
+    if review_score and not display:
+        raise typer.BadParameter("requires a display", param_hint="--review-score")
     if check_framing and (not isinstance(src, int) or not display):
         raise typer.BadParameter("requires a webcam and display", param_hint="--check-framing")
     # S7: --detections replays a saved detections.jsonl keyed by frame_idx
@@ -1792,6 +1803,7 @@ def live(
         final, fps = run_live(
             src, detector, config=config,
             display=display, max_frames=max_frames, practice=practice,
+            **({"review_score": True} if review_score else {}),
             **({"check_framing": True} if check_framing else {}),
             **({"preview_catches": True} if preview_catches else {}),
             **({"recovery_profiles": profiles, "recovery_after": live_recovery_after} if profiles else {}),

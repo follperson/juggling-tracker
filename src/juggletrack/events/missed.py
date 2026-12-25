@@ -13,13 +13,15 @@ that hand to count as missed.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from statistics import median
 
 import numpy as np
 
+from juggletrack.arcs.fit import parabola_and_line, values_of
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import hand_line_crossings
+from juggletrack.step_memory import step_memory
 from juggletrack.types import Arc, Detection
 
 # The flight must have ended at the hand: at most this long before the hand line. A
@@ -52,6 +54,9 @@ _STOP_SHARE = 0.6
 # Distance in x that tells the two hands apart. A hand stays within it while it stops a ball.
 _HAND_REACH = 0.1
 
+# Most boxes times paths compared in one array operation.
+_BLOCK_CELLS = 500_000
+
 
 @dataclass(frozen=True)
 class _Fall:
@@ -66,6 +71,7 @@ class _Fall:
     start_vy: float
     # Distance between its first box and the flight's own continuation.
     offset: float
+    joined: bool = False
 
     def at(self, t: float) -> tuple[float, float]:
         dt = t - self.times[0]
@@ -80,69 +86,119 @@ class _Fall:
         )
 
 
-def _path_from(boxes: np.ndarray, first: int, gravity: float, tol: float) -> np.ndarray:
-    """Rows on the best supported descending path of known gravity from ``first``."""
-    dt = boxes[:, 0] - boxes[first, 0]
-    second = np.flatnonzero((dt > _SEED_SPAN_S[0]) & (dt <= _SEED_SPAN_S[1]))
-    vx = (boxes[second, 1] - boxes[first, 1]) / dt[second]
-    vy = (boxes[second, 2] - boxes[first, 2]) / dt[second] - gravity * dt[second]
-    descends = vy > -0.15
-    vx, vy = vx[descends, None], vy[descends, None]
-    near = ((dt >= 0) & (np.abs(boxes[first, 1] + vx * dt - boxes[:, 1]) < tol)
-            & (np.abs(boxes[first, 2] + vy * dt + gravity * dt**2 - boxes[:, 2]) < tol))
-    best, frames = np.empty(0, dtype=int), 0
-    for on_path in near[np.argsort(-near.sum(axis=1), kind="stable")]:
-        rows = np.flatnonzero(on_path)
-        if len(rows) <= frames:
-            break
-        times = np.unique(boxes[rows, 0])
-        dropouts = np.flatnonzero(np.diff(times) > _MAX_DROPOUT_S)
-        if len(dropouts):
-            times = times[:dropouts[0] + 1]
-            rows = rows[boxes[rows, 0] <= times[-1]]
-        if len(times) > frames:
-            best, frames = rows, len(times)
+def _best_path(boxes: np.ndarray, firsts: np.ndarray, gravity: float, tol: float,
+               min_frames: int = _MIN_FRAMES) -> tuple[np.ndarray, int] | None:
+    """The best supported descending path of known gravity from one of ``firsts``:
+    its rows and its first box. The first of equally good ones, and None if fewer
+    than ``min_frames`` frames show it."""
+    t, x, y = boxes[:, 0], boxes[:, 1], boxes[:, 2]
+    frame_starts = np.flatnonzero(np.diff(t, prepend=-np.inf))
+    best, frames = None, min_frames - 1
+    # A first box has fewer second boxes than there are boxes.
+    block = max(1, _BLOCK_CELLS // max(1, len(boxes)) ** 2)
+    for begin in range(0, len(firsts), block):
+        first = firsts[begin : begin + block]
+        dt = t - t[first, None]
+        # A path for each first box and each second box
+        start, second = np.nonzero((dt > _SEED_SPAN_S[0]) & (dt <= _SEED_SPAN_S[1]))
+        step = dt[start, second]
+        first = first[start]
+        vx = (x[second] - x[first]) / step
+        vy = (y[second] - y[first]) / step - gravity * step
+        descends = vy > -0.15
+        first, vx, vy = first[descends, None], vx[descends, None], vy[descends, None]
+        dt = dt[start[descends]]
+        near = ((dt >= 0)
+                & (np.abs(x[first] + vx * dt - x) < tol)
+                & (np.abs(y[first] + vy * dt + gravity * dt**2 - y) < tol))
+        seen = np.logical_or.reduceat(near, frame_starts, axis=1)
+        support = seen.sum(axis=1)
+        order = np.lexsort((-near.sum(axis=1), first[:, 0]))
+        for path in order[support[order] > frames].tolist():
+            if support[path] <= frames:
+                continue
+            shown = np.flatnonzero(seen[path])
+            dropouts = np.flatnonzero(np.diff(t[frame_starts[shown]]) > _MAX_DROPOUT_S)
+            if len(dropouts):
+                shown = shown[:dropouts[0] + 1]
+            if len(shown) > frames:
+                frames = len(shown)
+                end = np.searchsorted(t, t[frame_starts[shown[-1]]], side="right")
+                best = np.flatnonzero(near[path, :end]), int(first[path, 0])
     return best
 
 
+def _joined_path(boxes: np.ndarray, firsts: np.ndarray, gravity: float,
+                 tol: float) -> tuple[np.ndarray, int] | None:
+    """Two paths of one frame too few as one path, where no path is long enough.
+
+    A deflection can take the last box outside the first seed's path. Only join
+    two short paths if they agree on every intervening detection. Each must start
+    near contact and have just one box per frame.
+    """
+    best = [_best_path(boxes, firsts[i : i + 1], gravity, tol, _MIN_FRAMES - 1)
+            for i in range(len(firsts))]
+    short = [path for path in best if path is not None and len(path[0]) == _MIN_FRAMES - 1]
+    if len(short) != 2:
+        return None
+    (head, start), (tail, _) = short
+    return (np.append(head, tail[-1]), start) if np.array_equal(head[1:], tail[:-1]) else None
+
+
 def _fall_after(arc: Arc, arcs: list[Arc], boxes: np.ndarray, gravity: float,
-                tol: float) -> _Fall | None:
+                tol: float, *, join_short_falls: bool = False) -> _Fall | None:
     """The best supported free fall that starts where ``arc`` ends."""
-    x_end, y_end = arc.x_at(arc.t_end), arc.y_at(arc.t_end)
     lo, hi = np.searchsorted(
         boxes[:, 0], [arc.t_end + 1e-6, arc.t_end + _FOLLOW_WINDOW_S], side="right")
     after = boxes[lo:hi]
+    # Boxes on a flight that was already under way show another ball.
+    others = [a for a in arcs
+              if a.id != arc.id and a.t_start <= arc.t_end - 0.1 and a.t_end >= arc.t_end]
+    memory = step_memory.get()
+    if memory is None:
+        fall = _find_fall(arc, others, after, gravity, tol, join_short_falls)
+    else:
+        paths = np.array([(a.t_start, a.t_end, a.ay, a.by, a.cy, a.bx, a.cx)
+                          for a in [arc, *others]])
+        fall = memory.recall(
+            ("fall", paths.tobytes(), gravity, tol, join_short_falls, after.tobytes()),
+            lambda: _find_fall(arc, others, after, gravity, tol, join_short_falls))
+    return None if fall is None else replace(fall, rows=tuple(int(lo) + r for r in fall.rows))
+
+
+def _find_fall(arc: Arc, others: list[Arc], after: np.ndarray, gravity: float,
+               tol: float, join_short_falls: bool) -> _Fall | None:
+    """`_fall_after` in the boxes ``after`` the flight, less those on ``others``."""
+    x_end, y_end = arc.x_at(arc.t_end), arc.y_at(arc.t_end)
     free = after[:, 2] >= y_end - tol
-    for other in arcs:
-        # Boxes on a flight that was already under way show another ball.
-        if other.id != arc.id and other.t_start <= arc.t_end - 0.1 and other.t_end >= arc.t_end:
-            dt = after[:, 0] - other.t_start
-            y = other.ay * dt**2 + other.by * dt + other.cy
-            free &= ~((after[:, 0] <= other.t_end + 0.1)
-                      & (np.abs(other.bx * dt + other.cx - after[:, 1]) < 2 * tol)
-                      & (np.abs(y - after[:, 2]) < 2 * tol))
-    source = lo + np.flatnonzero(free)
+    for other in others:
+        dt = after[:, 0] - other.t_start
+        y = other.ay * dt**2 + other.by * dt + other.cy
+        free &= ~((after[:, 0] <= other.t_end + 0.1)
+                  & (np.abs(other.bx * dt + other.cx - after[:, 1]) < 2 * tol)
+                  & (np.abs(y - after[:, 2]) < 2 * tol))
+    source = np.flatnonzero(free)
     after = after[free]
     dt = after[:, 0] - arc.t_end
     lead = after[:, 2] - y_end - arc.vy_at(arc.t_end) * dt - gravity * dt**2
     offset = np.hypot(after[:, 1] - x_end, np.maximum(0.0, lead))
 
-    best, start, frames = np.empty(0, dtype=int), 0, _MIN_FRAMES - 1
-    for first in np.flatnonzero((dt <= _START_WINDOW_S) & (offset <= _START_REACH)):
-        rows = _path_from(after, first, gravity, tol)
-        seen = len(np.unique(after[rows, 0]))
-        if seen > frames:
-            best, start, frames = rows, first, seen
-    if not len(best):
+    firsts = np.flatnonzero((dt <= _START_WINDOW_S) & (offset <= _START_REACH))
+    path, joined = _best_path(after, firsts, gravity, tol), False
+    if path is None and join_short_falls:
+        path, joined = _joined_path(after, firsts, gravity, tol), True
+    if path is None:
         return None
+    best, start = path
     t, x, y, confidence = after[best].T
     dt = t - t[0]
     weight = np.maximum(confidence, 0.05)
+    parabola, line = parabola_and_line(dt, x, y, weight)
     return _Fall(
         rows=tuple(source[best].tolist()), times=tuple(np.unique(t).tolist()),
-        x=np.polyfit(dt, x, 1, w=weight), y=np.polyfit(dt, y, 2, w=weight),
+        x=line, y=parabola,
         start_vy=float(np.polyfit(dt, y - gravity * dt**2, 1, w=weight)[0]),
-        offset=float(offset[start]),
+        offset=float(offset[start]), joined=joined,
     )
 
 
@@ -168,8 +224,15 @@ def _may_have_stopped(fall: _Fall, boxes: np.ndarray, gravity: float, window: fl
     t_end = fall.times[-1]
     if boxes[-1, 0] < t_end + window:
         return True
+    # A different ball can supply the last box of a joined path while the
+    # first ball stays in the hand. Look for a stop at either endpoint.
+    ends = fall.times[-2:] if fall.joined else fall.times[-1:]
+    return any(_held_after(fall, boxes, gravity, t, t_end + window) for t in ends)
+
+
+def _held_after(fall: _Fall, boxes: np.ndarray, gravity: float, t_end: float, until: float) -> bool:
     x, y = fall.at(t_end)
-    lo, hi = np.searchsorted(boxes[:, 0], [t_end + 1e-6, t_end + window], side="right")
+    lo, hi = np.searchsorted(boxes[:, 0], [t_end + 1e-6, until], side="right")
     dt = boxes[lo:hi, 0] - t_end
     moved = boxes[lo:hi, 2] - y
     speed = float(np.polyval(np.polyder(fall.y), t_end - fall.times[0]))
@@ -194,7 +257,7 @@ def _hand_below(fall: _Fall, arc: Arc, arcs: list[Arc], hand: float) -> float:
 
 
 def mark_missed_flights(dets: list[Detection], arcs: list[Arc], hand: float,
-                        tol: float) -> list[Arc]:
+                        tol: float, *, join_short_falls: bool = False) -> list[Arc]:
     """Mark each flight that ended at the hand while its ball fell on.
 
     A separate fit of the same fall is the end of that flight and not another
@@ -205,11 +268,12 @@ def mark_missed_flights(dets: list[Detection], arcs: list[Arc], hand: float,
         return arcs
     gravity = median(a.ay for a in whole)
     stop_window = _STOP_WINDOW_S * max(1.0, median(a.t_end - a.t_start for a in whole))
-    boxes = np.array(sorted((d.t, d.x, d.y, d.confidence) for d in dets))
+    boxes = values_of(dets, "t", "x", "y", "confidence")
+    boxes = boxes[np.lexsort(boxes.T[::-1])]
     found = []
     for arc in arcs:
         if _ends_at_hand(arc, hand):
-            fall = _fall_after(arc, arcs, boxes, gravity, tol)
+            fall = _fall_after(arc, arcs, boxes, gravity, tol, join_short_falls=join_short_falls)
             if (fall is not None
                     and _passes_hand(fall, arc, _hand_below(fall, arc, arcs, hand), gravity)
                     and not _may_have_stopped(fall, boxes, gravity, stop_window)):

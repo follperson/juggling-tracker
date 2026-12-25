@@ -198,12 +198,16 @@ def tracked(
                 continue
             if not _supported(matched, r):
                 continue
+            # A grip seen across one step covers both frames, including
+            # the last frame before release. Comparing nonconsecutive
+            # frames can confuse two balls passing each other with a grip.
+            grips = [_has_grip(a, b, r) for a, b in zip(matched, matched[1:])]
             for i, j in enumerate(indices, start=1):
                 _, cx, cy = matched[i]
                 # Even a rejected detector box may be another prop.
                 if any(hypot(cx - d.x * w, cy - d.y * h) <= 2 * r for d in occupied[j]):
                     continue
-                held = _has_grip(matched[i], matched[i + 1], r)
+                held = grips[i - 1] or grips[i]
                 pending[j].append((cx, cy, r, held))
         marks = pending.pop(idx, [])
         for x, y, r, held in marks:

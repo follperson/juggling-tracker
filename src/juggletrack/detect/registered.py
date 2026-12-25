@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from functools import lru_cache
 import math
 from typing import Iterable, Iterator, Literal
 
@@ -86,6 +87,17 @@ def register_ball(
     )
 
 
+@lru_cache
+def _color_table(profile: BallProfile) -> np.ndarray:
+    """255 where a profile accepts an 8-bit (hue, saturation, value), for cv2.LUT."""
+    level = np.arange(256)
+    return np.stack([
+        _hue_distance(level.astype(float), profile.hue) <= profile.hue_halfwidth,
+        level >= profile.saturation_min,
+        level >= profile.value_min,
+    ], axis=-1)[np.newaxis].astype(np.uint8)*255
+
+
 @dataclass
 class _Candidate:
     detection: Detection
@@ -109,9 +121,8 @@ def _components(frame, previous, profiles, index, t):
     kernel = np.ones((3, 3), np.uint8)
     for profile_id, profile in enumerate(profiles):
         radius = profile.radius_fraction * min(h, w)
-        mask = ((_hue_distance(hsv[:, :, 0].astype(float), profile.hue)
-                 <= profile.hue_halfwidth) & (hsv[:, :, 1] >= profile.saturation_min)
-                & (hsv[:, :, 2] >= profile.value_min)).astype(np.uint8)*255
+        hue, saturation, value = cv2.split(cv2.LUT(hsv, _color_table(profile)))
+        mask = cv2.min(cv2.min(hue, saturation), value)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         _, labels, stats, centers = cv2.connectedComponentsWithStats(mask)

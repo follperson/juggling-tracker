@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from juggletrack.analyze import AnalyzeConfig, analyze_detections
 from juggletrack.detect import BallDetector, BatchBallDetector
+from juggletrack.practice.streak_stats import streak_stats
 from juggletrack.types import Detection, SessionResult
 from juggletrack.video.reader import READ_AHEAD, Frame, VideoInfo, VideoReader
 
@@ -276,6 +277,8 @@ def run_offline(
     )
     if frames_decoded is not None:
         session.meta["frames_decoded"] = frames_decoded
+
+    session.streak_stats = streak_stats(session)
 
     if out_dir is not None:
         if bind_detector and sha256_file(video_path) != source_digest:
