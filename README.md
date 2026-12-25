@@ -58,13 +58,19 @@ clear the old hint and start fresh. If the hint sticks after you move
 the camera, press `r` to reset it. **Inconclusive** means you
 check your framing yourself. Poor contrast can look like clipping.
 
-The warm-up and replay show the same camera view with instructions
-underneath. The longer side of the preview is at most 640 pixels.
-The detector still sees the original camera frame.
+The warm-up and replay show the whole throw with instructions underneath.
+The overview fits within 640 pixels. The detector sees the original camera frame.
+
+If the ball looks small, press `z` during warm-up or replay. The side panel
+shows a 128 × 128 crop from the original frame at twice its size. Look for
+space between the ball and the blue area outside the camera view. The panel
+follows the highest-scoring detection, which can be the wrong object. Check
+it against the full view. With no detection or a tie, the panel stays blank.
+Press `z` again to hide it.
 
 After a catch, press `p` to see the last two seconds of warm-up at half
 speed. Check for space above the ball and around your hands. Replay uses
-up to 121 preview frames held in memory. It cannot show anything outside
+up to 121 preview frames and their detail crops held in memory. It cannot show anything outside
 the camera view. Press `p` again or let the replay finish to return to
 the live camera. Returning to live or pressing `r` clears the replay
 and the old hint.

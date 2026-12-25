@@ -216,7 +216,8 @@ def test_setup_message_survives_opencv_without_windows(monkeypatch, ok, message)
 
 
 @pytest.mark.parametrize("during_replay", [False, True])
-def test_space_after_warmup_replay_preserves_practice_events(monkeypatch, during_replay):
+@pytest.mark.parametrize("first_key", [-1, ord("z")])
+def test_space_after_warmup_replay_preserves_practice_events(monkeypatch, during_replay, first_key):
     sim = simulate_cascade(n_throws=12, fps=30., drop_at_throw=6, seed=1)
     n = max(d.frame_idx for d in sim.detections) + 1
     monkeypatch.setattr(live.cv2, "imshow", lambda *args: None)
@@ -242,7 +243,7 @@ def test_space_after_warmup_replay_preserves_practice_events(monkeypatch, during
         assert events and shown[0] == (0., 42)
         return events, shown, state.catches_total, state.drops_total, fps
 
-    prefix = [-1] * 10 + [ord("p")] + [-1] * (3 if during_replay else 25)
+    prefix = [first_key] + [-1] * 9 + [ord("p")] + [-1] * (3 if during_replay else 25)
     assert session(prefix + [ord(" ")]) == session([])
 
 
@@ -310,3 +311,57 @@ def test_warmup_leaves_the_throw_visible_above_the_controls(monkeypatch, height,
         assert all(line.any() for line in np.split(footer, 3))
     assert not np.array_equal(shown[1], shown[2])
     assert np.array_equal(raw, original)
+
+
+@pytest.mark.parametrize("shape", [(1080, 1920), (1920, 1080)])
+def test_zoom_during_replay_shows_original_edge_pixels(monkeypatch, shape):
+    # On the full preview a single pixel of clearance blends into the ball.
+    # Press Z only after replay has started. The camera reuses one buffer.
+    raw = np.empty((*shape, 3), np.uint8)
+    shown = []
+    ticks = iter([0., 0., .125, .25, .375, .5])
+    keys = iter([-1, ord("p"), ord("Z"), ord("z"), ord(" ")])
+    values = iter([40, 80, 120, 160, 200])
+
+    def read():
+        raw.fill(next(values))
+        raw[1:10, 5:14] = 240
+        return True, raw
+
+    def detect(frame, i, t):
+        assert i < 2
+        h, w = shape
+        return [Detection(frame_idx=i, t=t, x=9/w, y=5/h)]
+
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(live.cv2, "imshow", lambda _, view: shown.append(view))
+    monkeypatch.setattr(live.cv2, "waitKey", lambda _: next(keys))
+    live._camera_setup(SimpleNamespace(read=read), SimpleNamespace(detect=detect))
+
+    # At half speed, the first two replay ticks show the first capture.
+    a, zoom, b = shown[2:]
+    assert a.shape == b.shape
+    np.testing.assert_array_equal(zoom[:, :a.shape[1]], a)
+    panel = zoom[:, a.shape[1]:]
+    detail = panel[38:294, 12:268]
+    assert np.all(detail[128, 128] == 240)
+    # Two rows of the actual background between the ball and the camera edge.
+    assert np.all(detail[118:120, 128] == 40)
+    assert np.all(detail[116:118, 128] == live._OUTSIDE_CAMERA)
+    assert np.all(detail[120, 128] == 240)
+
+
+def test_detail_needs_a_unique_leader_and_never_borrows_the_camera_buffer():
+    frame = np.zeros((180, 320, 3), np.uint8)
+    frame[-1, -1] = 217
+    a = Detection(frame_idx=0, t=0., x=.2, y=.3, confidence=.4)
+    b = Detection(frame_idx=0, t=0., x=1., y=1., confidence=.8)
+    assert live._ball_detail(frame, []) is None
+    assert live._ball_detail(frame, [a, a]) is None
+    assert live._ball_detail(frame, [a.model_copy(update={"x": -1.})]) is None
+    patch = live._ball_detail(frame, [a, b])
+    assert patch is not None and patch.shape == (128, 128, 3)
+    frame.fill(51)
+    assert np.all(patch[64, 64] == 217)
+    assert np.all(patch[65:, :] == live._OUTSIDE_CAMERA)
+    assert np.all(patch[:, 65:] == live._OUTSIDE_CAMERA)
