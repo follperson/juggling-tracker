@@ -14,7 +14,7 @@ from juggletrack.sim import CascadeParams, scheduled_flight
 from juggletrack.types import Arc, Detection, SessionResult
 
 
-def _finish(video, *, slip=False, hide=False, shift=0., pause=0.):
+def _finish(video, *, slip=False, hide=False, shift=0., pause=0., other=None):
     """Toss 12 lands low. The detector misses five frames at the bottom of the turn."""
     params = CascadeParams(g=2.2)
     flights = [scheduled_flight(params, i, .5 + i * params.period_s, caught=True) for i in range(13)]
@@ -47,6 +47,18 @@ def _finish(video, *, slip=False, hide=False, shift=0., pause=0.):
                         y += .5 * params.g * max(0, dt - 1.08)**2
                     if y > .95:
                         continue
+                    if other and dt > .72 + .27:
+                        # One ball remains visible at the hand. Another
+                        # emerges below it after 270 ms of occlusion.
+                        age = dt - .72
+                        lower = y + .5 * params.g * age**2
+                        if other == "passing":
+                            lower = y - .06 + .5 * params.g * (age + .14)**2
+                        if lower < .96:
+                            color = (30, 215, 245) if other == "different" else (40, 30, 30)
+                            if other != "boxes-only":
+                                cv2.circle(frame, (round(x * 640), round(lower * 480)), 7, color, -1)
+                            dets.append(Detection(frame_idx=idx, t=t, x=x, y=lower, w=14/640, h=14/480))
                 y += shift
                 if y >= 1:
                     continue
@@ -91,6 +103,26 @@ def test_recover_low_catch_on_video_without_moving_other_reports(tmp_path, shift
     for invalid in [-1, float("inf")]:
         with pytest.raises(ValidationError):
             Arc.model_validate({**target.model_dump(), "returned_to_hand_t": invalid})
+
+
+def test_a_matching_ball_falling_from_the_hold_keeps_the_original_drop(tmp_path):
+    video = tmp_path / "slip.mp4"
+    dets, _ = _finish(video, other="slip")
+    original = run_offline(video, dets).session
+    assert len(original.drops) == 1 and original.runs[-1].catches == 12
+    assert run_offline(video, dets, recover_low_catches=True).session == original
+
+
+@pytest.mark.parametrize("other", ["passing", "different", "boxes-only"])
+def test_a_separate_descent_does_not_take_away_a_low_save(tmp_path, other):
+    video = tmp_path / "save.mp4"
+    dets, _ = _finish(video, other=other)
+    original = run_offline(video, dets).session
+    assert len(original.drops) == 1
+    result = run_offline(video, dets, recover_low_catches=True).session
+    assert result.meta["low_catch_recovered"] == original.drops[0].arc_id
+    assert result.runs[-1].catches == 13 and not result.drops
+    assert all(c in reported_catches(result) for c in reported_catches(original))
 
 
 def test_a_pickup_after_reaching_the_supplied_floor_keeps_the_drop(tmp_path):

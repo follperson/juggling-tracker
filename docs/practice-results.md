@@ -228,6 +228,28 @@ the same row as the floor can lose credit. A floor set too low can let a
 pickup count. Neither option alone has changed. These results cover
 offline replay and have yet to be verified on independent jugglers.
 
+### When a slipping ball passes behind another
+
+After a low catch, one ball can stay in the hand while an identical one
+slips out of sight. Following the ball in the hand alone can erase the
+drop. The experimental `analyze --recover-low-catches` check now looks for
+a second ball of the same color below the hand. It uses the gravity of
+the incoming flight to trace that fall back to where it started. If the
+fall could have started inside the held ball during the final hold,
+the tracker keeps the original drop.
+
+In 16 simulated overlaps at 24–60 fps, the tracker credited ten slips as
+catches before this check and none after it. The other 120 catch reports
+in those ten takes kept their times. Both versions counted 14 of 16 paired
+saves. The drop time still estimates the original reception, which can
+precede the slip by about a second.
+
+This check needs consecutive detections and visible motion. In 16 more
+simulated slips with lateral movement, missing boxes or very short
+appearances, false credits fell from 12 to nine. A different ball
+released from the same spot can look like a slip. These simulations
+share a motion model. The effect on real jugglers is still unknown.
+
 ## Missed catches in a steady run
 
 On one familiar 30 fps recording replayed with every second frame, the
