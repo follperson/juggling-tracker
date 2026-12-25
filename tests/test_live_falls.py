@@ -52,6 +52,16 @@ def test_a_catch_still_counts_after_a_drop_that_was_only_a_low_end(monkeypatch):
     assert (catches, drops) == (6, 1)
 
 
+def test_a_ball_that_bounced_is_no_catch_when_the_hands_are_lower_later(monkeypatch):
+    fall = _flight(5, 3.0, ends_at=0.78)
+    hop = Arc(id=6, t_start=fall.t_end + 0.03, t_end=fall.t_end + 0.23, ay=4.0, by=-0.8, cy=0.78,
+              bx=0.0, cx=fall.x_at(fall.t_end), n_points=7, rmse=0.002)
+    bounced = _streak(fall) + [hop]
+    catches, drops, _ = _count(monkeypatch, lambda now: bounced,
+                               hand=lambda now: HIGHER_HAND if now < 7.5 else HAND)
+    assert (catches, drops) == (5, 1)
+
+
 @pytest.mark.parametrize("gap", [0.1, 0.4])
 def test_a_miss_does_not_hide_a_later_ball_caught_in_the_same_hand(monkeypatch, gap):
     """The next catch is found only after the miss was confirmed."""
