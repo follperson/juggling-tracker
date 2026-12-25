@@ -178,6 +178,22 @@ def test_throws_leave_while_other_balls_are_in_the_air(edge, leaves, fps):
     assert seen[fps + 4] == leaves
 
 
+@pytest.mark.parametrize("top,leaves", [(-.05, {None, "top"}), (.05, {None})])
+def test_cascade_near_the_top_with_objects_at_rest(top, leaves):
+    params = CascadeParams(g=5, period_s=.3)
+    params.hand_y = top + params.v0 ** 2 / (2 * params.g)
+    sim = simulate_cascade(n_throws=60, params=params, noise=.004, dropout=.1)
+    boxes = [[] for _ in range(600)]
+    for d in sim.detections:
+        boxes[d.frame_idx].append(d)
+    shake = np.random.default_rng(0).normal(0, .002, (600, 3, 2))
+    lamps = np.array([(.5, .05), (.42, .08), (.55, .03)])
+    leaving = LeavingThrows()
+    assert {leaving.feed(i / 30, boxes[i] + [Detection(frame_idx=i, t=i / 30, x=x, y=y)
+                                             for x, y in lamps + shake[i]])
+            for i in range(600)} == leaves
+
+
 def test_one_throw_with_two_boxes_does_not_count_twice():
     leaving = LeavingThrows()
     for i in range(30):
