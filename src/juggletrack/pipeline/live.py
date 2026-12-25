@@ -26,6 +26,7 @@ from juggletrack.pipeline.draw import (
     draw_hud,
 )
 from juggletrack.pipeline.drop_timeline import DropTimeline
+from juggletrack.pipeline.framing import LeavingThrows
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState, RunRecord
 from juggletrack.types import Arc, CatchEvent, Detection
 
@@ -473,6 +474,9 @@ def run_live(
     frame_ts: list[float] = []
     fps_ema = 0.0
     run_history: list[int] = []
+    leaving = LeavingThrows()
+    framing_hint = ""
+    framing_hint_run = 0
     stream_ended = False
     stop_reason = "source_end"
     last_frame_idx: int | None = None
@@ -694,6 +698,17 @@ def run_live(
                 cue = analyzer.motion_cue
                 if cue is not None and cue.start_t <= t < cue.end_t:
                     hud.append(f"Recent: {cue.label}")
+            if edge := leaving.feed(t, dets):
+                advice = "step back" if edge == "side" else "step back or tilt up"
+                if not framing_hint:
+                    print(f"hint: throws leave the picture at the {edge}, which can cost "
+                          f"catches: {advice}", file=sys.stderr)
+                framing_hint = f"Throws leave at the {edge}: {advice}"
+                # The number of runs once the current one has ended.
+                framing_hint_run = state.runs_completed + state.run_active
+            # Only in the break after those throws, when the juggler can act on it.
+            if framing_hint and not state.run_active and state.runs_completed == framing_hint_run:
+                hud.append(framing_hint)
             for i, line in enumerate(hud):
                 draw_hud(frame, line, y=24 + 24 * i)
 
