@@ -455,3 +455,24 @@ With `live --review-score`, press `a` once on the final screen to add
 a missed drop. This edits the practice total after all pending decisions
 have settled. If a slip also earned a catch, correct that separately
 with `s` for the last run or `-` for the session total alone.
+
+### Passing an object of the same color (#135, #51)
+
+The registered-color detector fills small gaps in each color mask to keep
+a highlight from splitting one ball. That step can also join a ball to a
+strip on the wall or a passing sleeve. The result is too large to be a ball,
+even when the original image shows open space between the two.
+
+The experimental `balls propose --separate-neighbors` checks the original
+mask for a round component in that oversized region. It adds an observed
+position only between two confirmed positions with an unambiguous motion
+match. One added point cannot support another. The detector waits one
+extra frame when exporting these proposals.
+
+In simulated portrait and landscape passes with a one-pixel gap at the
+working resolution, this restored the missing apex position. A square
+patch at the same location failed the shape check. A moving round mark
+can still impersonate the ball. Two frames of missing evidence or actual
+contact can leave the gap open. Review the export before relying on
+a refitted path. Automatic counts and live color recovery use the original
+detector.
