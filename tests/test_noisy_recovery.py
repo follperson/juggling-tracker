@@ -491,7 +491,7 @@ def test_replay_announces_a_catch_changed_to_a_drop(tmp_path, monkeypatch):
     assert "1 drop(s)" in revised.stdout
 
     # A save confirmed in the picture takes the drop back.
-    monkeypatch.setattr(low_catches, "_verify", lambda _, seen, *rest: seen[-1].t)
+    monkeypatch.setattr(low_catches, "_verify", lambda *_, **__: dets[-1].t)
     saved = analyze("saved", "--recover-noisy-flights", "--recover-low-catches")
     assert "0 drop(s)" in saved.stdout and line not in saved.stderr
 
