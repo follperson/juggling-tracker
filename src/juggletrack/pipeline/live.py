@@ -707,7 +707,7 @@ def run_live(
                 hud.append(f"Tentative color catches: {color_preview.pending}")
             if pattern_motion and state.run_active:
                 cue = analyzer.motion_cue
-                if cue is not None and cue.start_t <= t < cue.end_t:
+                if cue is not None and cue.visible(t, dets, analyzer.cfg.analyze.resid_tol):
                     hud.append(f"Recent: {cue.label}")
             for i, line in enumerate(hud):
                 draw_hud(frame, line, y=24 + 24 * i)

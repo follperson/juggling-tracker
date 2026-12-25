@@ -38,9 +38,11 @@ Mirroring the input reverses both directions. A carried ball can produce
 the same cue. It cannot tell you whether you released the ball or which
 exact pattern you performed.
 
-The cue needs three high flights with two visible returns. Expect a delay
-of several throws. It can blink or stay blank when the tracker loses sight
-of the high balls or the return. After a break it needs fresh evidence.
+The cue needs three high throws and two visible returns. It can appear
+while the last high ball is still in the air. For that early preview,
+the tracker looks for a ball about halfway between the hands, traveling
+the same way as the previous high throw. Losing sight of the ball clears
+the early cue. After a break the tracker needs fresh evidence.
 This experimental option requires the live display. It leaves the catch
 count, drop history and saved results unchanged.
 
