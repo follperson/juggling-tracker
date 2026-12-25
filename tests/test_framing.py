@@ -108,6 +108,20 @@ def test_objects_at_rest_do_not_hide_the_exits(fps):
     assert hints[second_exit].startswith("Tilt up")
 
 
+@pytest.mark.parametrize("fps", [15, 30, 60])
+def test_ball_that_passes_an_object_at_rest_has_not_left(fps):
+    check, leaving = FramingCheck(), LeavingThrows()
+    toss = (.17, .13, .09, .05, .03, .05, .09, .13, .17)
+    for i in range(6 * fps):
+        t = i / fps
+        places = [(.02, .514)]
+        if i >= 2 * fps and i % (2 * fps) < len(toss):
+            places.append((toss[i % (2 * fps)], .5))
+        boxes = [Detection(frame_idx=i, t=t, x=x, y=y) for x, y in places]
+        assert check.feed(t, boxes).startswith("Inconclusive")
+        assert leaving.feed(t, boxes) is None
+
+
 @pytest.mark.parametrize("returns", [True, False])
 def test_return_at_the_top_is_judged_on_the_ball_beside_an_object_at_rest(returns):
     import cv2

@@ -20,10 +20,15 @@ class _ObjectsAtRest:
         # box, its time, and the time of the last one.
         self._visits: list[list[float]] = []
 
-    def leave_out(self, t: float, detections: list[Detection]) -> list[Detection]:
-        """Leave out objects at rest, judged by the frames so far."""
+    def split(self, t: float, detections: list[Detection],
+              ) -> tuple[list[Detection], list[Detection]]:
+        """The boxes that move and those at rest, judged by the frames so far.
+
+        A ball that passes an object at rest is among the second. It has not
+        left the picture while one of them lies where it should be.
+        """
         self._visits = [v for v in self._visits if t - v[3] <= _STATIC_RUN_GAP_S]
-        moving = []
+        moving, resting = [], []
         for d in detections:
             near = [v for v in self._visits if abs(d.x - v[0]) <= _REST_REACH
                     and abs(d.y - v[1]) <= _REST_REACH]
@@ -32,9 +37,8 @@ class _ObjectsAtRest:
                 self._visits += near
             for visit in near:
                 visit[3] = t
-            if t - near[0][2] <= _REST_S:
-                moving.append(d)
-        return moving
+            (moving if t - near[0][2] <= _REST_S else resting).append(d)
+        return moving, resting
 
 
 class FramingCheck:
@@ -70,7 +74,7 @@ class FramingCheck:
         return message
 
     def feed(self, t: float, detections: list[Detection], *, frame=None) -> str:
-        detections = self._at_rest.leave_out(t, detections)
+        detections, resting = self._at_rest.split(t, detections)
         if self._last_seen is not None and t - self._last_seen > .15:
             self._path.clear()
         if self._turn is not None:
@@ -81,7 +85,7 @@ class FramingCheck:
             if not 0 < t - when <= .15 or _descending_row(patch, frame, row) is None:
                 self._exits.append((when, "top"))
         if not detections and len(self._path) == 4:
-            edge = _exit(self._path, t)
+            edge = None if _following(self._path, t, resting) else _exit(self._path, t)
             if edge and (not self._exits or t - self._exits[-1][0] > .35):
                 row = _descending_row(self._apex, frame) if edge == "top" else None
                 if row is None:
@@ -123,7 +127,7 @@ class LeavingThrows:
         A ball lowered or dropped out at the bottom costs no catch, so it is
         not reported.
         """
-        boxes = self._at_rest.leave_out(t, detections)
+        boxes, resting = self._at_rest.split(t, detections)
         paths = []
         # Longer paths choose first: their next place is known better.
         for path in sorted(self._paths, key=len, reverse=True):
@@ -134,7 +138,8 @@ class LeavingThrows:
                 boxes = [box for box in boxes if box is not following]
                 path.append(following)
                 paths.append(path)
-            elif len(path) == 4 and (edge := _exit(path, t)) in ("top", "side"):
+            elif (len(path) == 4 and (edge := _exit(path, t)) in ("top", "side")
+                    and not _following(path, t, resting)):
                 if not self._exits or t - self._exits[-1][0] > .35:
                     self._exits.append((t, edge))
         self._paths = paths + [deque([box], maxlen=4) for box in boxes]
