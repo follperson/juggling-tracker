@@ -455,11 +455,6 @@ def analyze(
             from juggletrack.practice.motion import opposing_motion
 
             motion = opposing_motion(evidence, session.arcs, analysed, config)
-    if overlay:
-        from juggletrack.pipeline.overlay import render_overlay
-
-        render_overlay(video, session, out_dir / "overlay.mp4",
-                       detections=analysed, dots=dots.value, patterns=evidence, motion=motion)
 
     from juggletrack.pipeline.framing import first_leaving_throws, hands_too_low, run_ending
     from juggletrack.practice.activity import run_activity
@@ -514,6 +509,13 @@ def analyze(
             f"Next time, {advice}.",
             err=True,
         )
+    # Last, so that nobody waits for a count that is already known.
+    if overlay:
+        from juggletrack.pipeline.overlay import render_overlay
+
+        typer.echo(f"making the marked video {out_dir / 'overlay.mp4'}", err=True)
+        render_overlay(video, session, out_dir / "overlay.mp4",
+                       detections=analysed, dots=dots.value, patterns=evidence, motion=motion)
 
 
 def _read_analysis(analysis_json: Path, *, data: bytes | None = None) -> SessionResult:
