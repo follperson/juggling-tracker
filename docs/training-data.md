@@ -23,21 +23,27 @@ the list lacks. More pictures of a room that is already covered add little.
 audit. A reader compared a random sample of pictures with their boxes, without
 knowing which sources they came from. Copies with planted errors were mixed in
 to measure how many errors the reader finds: every extra and every missing box,
-16 of 17 shifted boxes and 11 of 17 boxes that were too large.
+16 of 17 shifted boxes and 11 of 17 boxes that were too large. `home` was read
+later the same way: every extra, missing and shifted box, 4 of 6 too large ones.
+Of the 288 frames read for it, 119 were left out because a hand or a blur stayed
+unclear.
 
 | Source | Balls without a box | Boxes without a ball | Use |
 |---|---|---|---|
 | `meschke` | 2.1% | 0% | Yes, at most 6 pictures a recording from the sports court |
 | `owner` | 1.7% | 1.2% | Yes, the closest to real use |
 | `universe` | 3.6% | 0% | Yes, after undoing the squeezed picture shape |
+| `home` | 0% | 0% | Yes, one to four frames a video: the only source with many people and rooms |
 | `outdoor` | 0.6% | 0.6% | Yes |
 | `tutorial` | 0% | 0% | Yes, thinned: one video |
 | `one-cycle` | 5.3% | 10.7% | No. One clip, squeezed, noise burnt in, worst labels |
 
 Known gaps:
 
-- few pictures without a ball, few webcam pictures with three balls, and no room
-  with only lamps on,
+- few pictures without a ball: about 45 that really differ. The contamination
+  gates pass almost nothing from recordings of practice, so this needs footage of
+  empty rooms,
+- few webcam pictures with three balls, and no room with only lamps on,
 - most `universe` pictures no longer say which clip they came from. They count as
   one recording, so they belong in training only.
 

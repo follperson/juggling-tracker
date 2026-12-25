@@ -44,6 +44,15 @@ missing = 0.006
 wrong = 0.006
 shifted = 0.006
 
+[home]
+title = "Single frames of 86 home videos from the Kinetics action set, many people and rooms"
+labels = "model proposals, corrected by a reader"
+audited = 2026-12-24
+pictures = 140
+missing = 0.0
+wrong = 0.0
+shifted = 0.005
+
 [tutorial]
 title = "One Creative Commons video tutorial"
 labels = "model proposals, corrected by a reader"
