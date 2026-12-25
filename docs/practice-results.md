@@ -1,4 +1,4 @@
-# Practice counter results through December 24, 2026
+# Practice counter results through December 25, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -292,6 +292,31 @@ the portrait replay showed a ring just before release on seven fewer
 throws. A compressed landscape replay still marked 72 of 112 held
 positions. These tests measure the saved overlay. They do not establish
 an improvement in counts or performance on new jugglers.
+
+### When compression breaks up the outline of a finger
+
+A few noisy pixels can hide a grip in the middle of a throw. The optional
+`--dots tracked` overlay now compares small patches in adjacent frames
+when the estimated ball radius exceeds three pixels. If the patches appear
+to move together, the tracker checks the original pixels at the rim. They
+must match the moving strip farther out. The strip must also stand out from
+both the ball and the background. Otherwise two crossing balls can expose
+the same background and look like a grip.
+
+On the simulated holds, catches, releases and close passes above, fewer
+orange rings appeared while the hand was still touching the ball.
+
+| Simulated video | Held positions marked before | Held positions marked after | Airborne positions marked in both |
+| --- | ---: | ---: | ---: |
+| Compressed landscape | 72/112 | 67/112 | 54/80 |
+| Lossless portrait | 26/112 | 23/112 | 42/80 |
+
+Both replays kept every previously marked airborne center and all 128
+catch reports with their original trajectories and times. An earlier
+version hid 18 genuine marks in simulated crossings between balls of
+different colors. The background check preserved all 1,091 marks across
+those 432 crossing variants. These are simulated results for replay.
+They do not establish better counting or performance on new cameras.
 
 ## Ending before a ball is parked
 
