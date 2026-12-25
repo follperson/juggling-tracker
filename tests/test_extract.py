@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 import pytest
 
@@ -17,6 +19,7 @@ from juggletrack.arcs.extract import (
     _merge_pass,
     _merge_preserves_arc,
     _Moments,
+    _prefix_misses,
     _seed_pieces,
     _sink_end,
     _split_ballistic,
@@ -1447,6 +1450,70 @@ def _ref_merge_pass(arr, arcs, resid_tol):
     return merged
 
 
+def _ref_link_fragments(
+    arr: np.ndarray, max_dt: float, max_dist: float, *, smooth_velocity: bool = False,
+) -> list[list[int]]:
+    open_frags: list[dict] = []
+    done: list[list[int]] = []
+    for i in range(len(arr)):
+        t, x, y = arr[i, 0], arr[i, 1], arr[i, 2]
+        still = []
+        for fr in open_frags:
+            if t - fr["t"] > max_dt:
+                done.append(fr["idxs"])
+            else:
+                still.append(fr)
+        open_frags = still
+        best, best_d = None, max_dist
+        for fr in open_frags:
+            dt = t - fr["t"]
+            if dt <= 0:
+                continue
+            d = math.hypot(x - (fr["x"] + fr["vx"] * dt), y - (fr["y"] + fr["vy"] * dt))
+            if d < best_d:
+                best, best_d = fr, d
+        if best is None:
+            open_frags.append({"idxs": [i], "t": t, "x": x, "y": y, "vx": 0.0, "vy": 0.0})
+        else:
+            t0, x0, y0 = best["t"], best["x"], best["y"]
+            if smooth_velocity:
+                indices = best["idxs"]
+                start = indices[max(0, len(indices) - 4)]
+                t0, x0, y0 = arr[start, :3]
+            dt = t - t0
+            best["vx"], best["vy"] = (x - x0) / dt, (y - y0) / dt
+            best["t"], best["x"], best["y"] = t, x, y
+            best["idxs"].append(i)
+    done.extend(fr["idxs"] for fr in open_frags)
+    return [f for f in done if len(f) >= 4]
+
+
+def _ref_filter_static_detections(dets, cell, max_span_s):
+    bins: dict[tuple[int, int], list[float]] = {}
+    keys: list[tuple[int, int]] = []
+    for d in dets:
+        k = (math.floor(d.x / cell), math.floor(d.y / cell))
+        keys.append(k)
+        bins.setdefault(k, []).append(d.t)
+
+    static_bin: dict[tuple[int, int], bool] = {}
+    for k, ts in bins.items():
+        ts = sorted(ts)
+        run_start = ts[0]
+        prev = ts[0]
+        is_static = False
+        for t in ts[1:]:
+            if t - prev > extract._STATIC_RUN_GAP_S:
+                run_start = t  # gap breaks the run: start a fresh one
+            elif t - run_start > max_span_s:
+                is_static = True
+                break
+            prev = t
+        static_bin[k] = is_static
+
+    return [d for d, k in zip(dets, keys) if not static_bin[k]]
+
+
 def _sorted_points(dets):
     arr = points_array(dets)
     return arr[np.lexsort((arr[:, 3], arr[:, 2], arr[:, 1], arr[:, 0]))]
@@ -1544,16 +1611,58 @@ _FRAGMENTS = (
 )
 
 
+@pytest.fixture(params=[False, True], ids=["one-block", "small-blocks"])
+def blocks(request, monkeypatch):
+    """The stages work through long recordings in blocks. The clouds here fit in
+    one block, so also run them with blocks of a few arcs, pairs or prefixes."""
+    if request.param:
+        monkeypatch.setattr(extract, "_BLOCK", 3)
+        monkeypatch.setattr(extract, "_PREFIXES", 2)
+
+
+@pytest.mark.parametrize("cloud", sorted(_CLOUDS))
+@pytest.mark.parametrize("smooth_velocity", [False, True])
+def test_linking_matches_reference(cloud, smooth_velocity):
+    arr = _sorted_points(_CLOUDS[cloud]())
+    coarse = arr.copy()
+    coarse[:, 1:3] = arr[:, 1:3].round(2)  # some boxes are equally near to two fragments
+    for max_dt, max_dist in ((0.18, 0.08), (0.05, 0.03), (0.4, 0.3)):
+        for rows in (arr, coarse):
+            fragments = _link_fragments(rows, max_dt, max_dist, smooth_velocity=smooth_velocity)
+            assert fragments == _ref_link_fragments(
+                rows, max_dt, max_dist, smooth_velocity=smooth_velocity)
+
+
+def test_static_filter_matches_reference(monkeypatch):
+    # Times on a grid of 1/32 s, whose differences are exact, meet both limits exactly.
+    monkeypatch.setattr(extract, "_STATIC_RUN_GAP_S", 0.125)
+    rng = np.random.default_rng(17)
+    kept = []
+    for _ in range(60):
+        t = np.sort(rng.integers(0, 320, size=200)) / 32.0
+        spots = rng.uniform(-0.2, 1.2, (6, 2))
+        # Boxes beside the spots move from cell to cell, some of them on a cell's edge.
+        x, y = (spots[rng.integers(0, 6, 200)] + rng.normal(0, 0.02, (200, 2))).round(2).T
+        dets = [Detection(frame_idx=i, t=t[i], x=x[i], y=y[i]) for i in rng.permutation(200)]
+        cell, max_span_s = rng.choice([0.03, 0.05, 0.2]), rng.choice([-1.0, 0.0, 0.25, 0.5, 2.0])
+        moving = filter_static_detections(dets, cell=cell, max_span_s=max_span_s)
+        assert [id(d) for d in moving] == [
+            id(d) for d in _ref_filter_static_detections(dets, cell, max_span_s)]
+        kept.append(len(moving))
+    assert 0 < np.mean(kept) < 200
+    assert filter_static_detections([]) == []
+
+
 @pytest.mark.parametrize("cloud", sorted(_CLOUDS))
 @pytest.mark.parametrize("resid_tol", [0.005, 0.02, 0.08])
-def test_split_matches_reference_on_linked_fragments(cloud, resid_tol):
+def test_split_matches_reference_on_linked_fragments(cloud, resid_tol, blocks):
     arr = _sorted_points(_CLOUDS[cloud]())
     for frag in _link_fragments(arr, 0.18, 0.08):
         assert _split_ballistic(arr, frag, resid_tol) == _ref_split_ballistic(arr, frag, resid_tol)
 
 
 @pytest.mark.parametrize("resid_tol", [0.001, 0.004, 0.02])
-def test_split_matches_reference_on_synthetic_fragments(resid_tol):
+def test_split_matches_reference_on_synthetic_fragments(resid_tol, blocks):
     for arr in _FRAGMENTS:
         idxs = list(range(len(arr)))
         assert _split_ballistic(arr, idxs, resid_tol) == _ref_split_ballistic(arr, idxs, resid_tol)
@@ -1589,7 +1698,7 @@ def test_split_matches_reference_when_a_statistic_ties_its_threshold(stat):
 
 
 @pytest.mark.parametrize("seed", range(20))
-def test_running_moments_reproduce_fit_arc_on_every_prefix(seed):
+def test_prefix_misses_reproduce_fit_arc_on_every_prefix(seed):
     """A wrong x line can have a smaller max residual than fit_arc's, so the
     running sums must reproduce fit_arc's statistics, not merely bound them."""
     rng = np.random.default_rng(seed)
@@ -1599,17 +1708,12 @@ def test_running_moments_reproduce_fit_arc_on_every_prefix(seed):
     y = 0.7 - 1.8 * dt + 4.0 * dt**2 + rng.normal(0, 0.01, n)
     x = 0.3 + 0.2 * dt + 0.01 * rng.standard_t(2, n)
     rows = np.column_stack([t, x, y, rng.uniform(0.05, 1.0, n)])
-    mom = _Moments(rows[0, 0])
-    for k, row in enumerate(rows.tolist()):
-        mom.add(*row)
-        if k < 3:
-            continue
-        pts = rows[: k + 1]
-        fast = mom.fit_residuals(pts)
-        assert fast is not None, k
-        arc = fit_arc(pts)
-        assert fast[0] == pytest.approx(arc.rmse, rel=1e-9), k
-        np.testing.assert_allclose(np.abs(fast[1]), x_residuals(arc, pts), rtol=1e-9, atol=1e-12)
+    y_rmse, x_max = _prefix_misses(rows, 4)
+    assert len(y_rmse) == len(x_max) == n - 3
+    for k in range(4, n + 1):
+        arc = fit_arc(rows[:k])
+        assert y_rmse[k - 4] == pytest.approx(arc.rmse, rel=1e-9), k
+        assert x_max[k - 4] == pytest.approx(x_residuals(arc, rows[:k]).max(), rel=1e-9), k
 
 
 def _split_flight(seed, *, y_step, x_step, overlap):
@@ -1886,7 +1990,7 @@ def test_a_continuing_fall_matches_reference_at_its_limits():
 
 @pytest.mark.parametrize("cloud", sorted(_CLOUDS))
 @pytest.mark.parametrize("resid_tol", [0.005, 0.02, 0.08])
-def test_em_and_merge_match_reference_through_extraction(cloud, resid_tol):
+def test_em_and_merge_match_reference_through_extraction(cloud, resid_tol, blocks):
     arr = _sorted_points(_CLOUDS[cloud]())
     arcs = []
     for frag in _link_fragments(arr, 0.18, 0.08):
@@ -1922,11 +2026,15 @@ def test_em_claim_window_includes_points_exactly_at_the_margin():
 
 @pytest.mark.parametrize("cloud", sorted(_CLOUDS))
 @pytest.mark.parametrize("resid_tol", [0.02, 0.2])
-def test_em_and_merge_match_reference_on_arbitrary_spans(cloud, resid_tol):
+def test_em_and_merge_match_reference_on_arbitrary_spans(cloud, resid_tol, blocks):
     arr = _sorted_points(_CLOUDS[cloud]())
     for seed in range(3):
         arcs = _window_arcs(arr, 25, seed)
         assert _em_assign_refit(arr, arcs, resid_tol) == _ref_em_assign_refit(arr, arcs, resid_tol)
+        # Every point is as near to an arc as to its copy, which may be in another block.
+        copies = [a.model_copy() for a in arcs]
+        assert _em_assign_refit(arr, arcs + copies, resid_tol) == _ref_em_assign_refit(
+            arr, arcs + copies, resid_tol)
         assert _merge_pass(arr, arcs, resid_tol) == _ref_merge_pass(arr, arcs, resid_tol)
 
 
@@ -1974,6 +2082,49 @@ def test_fast_paths_spare_most_fit_arc_calls(cloud, monkeypatch):
     merge = count(_merge_pass, arr, arcs, 0.02)
     merge_ref = count(_ref_merge_pass, arr, arcs, 0.02)
     assert merge <= merge_ref / 3, (merge, merge_ref)
+
+
+def _doubtful_tail(seed, ratio, bend=0.01):
+    """The hardest union known for the closed form: a box, three certain ones
+    microseconds apart, and a long tail whose confidence is ``ratio`` times lower.
+    y is one parabola, and x leaves a line by ``bend`` times the time squared."""
+    rng = np.random.default_rng(seed)
+    t = np.concatenate([[0.0], rng.uniform(2e-4, 2e-3) + 1.5e-6 * np.arange(3),
+                        0.19 + 0.15 * np.arange(rng.integers(8, 31))])
+    y = 0.9 - rng.uniform(0.3, 0.8) * t + rng.uniform(0.05, 0.15) * t**2
+    x = 0.4 + rng.uniform(-0.2, 0.2) * t + bend * t**2
+    w = np.full(len(t), 1 / ratio)
+    w[0], w[1:4] = ratio ** -rng.uniform(0.35, 0.65), 1
+    return np.column_stack([t, x, y, w])
+
+
+def _x_rmse(arr):
+    return np.sqrt(np.mean(x_residuals(fit_arc(arr), arr) ** 2))
+
+
+@pytest.mark.parametrize("ratio", [10**3.9, 10**6.9])
+def test_the_closed_form_stays_within_its_margin_where_it_decides(ratio):
+    merged, decided = 0, 0
+    for seed in range(100):
+        arr = _doubtful_tail(seed, ratio)
+        y_rmse, x_max = _prefix_misses(arr, len(arr))
+        margin = _exact_margin(arr)
+        if math.isfinite(margin) and math.isfinite(y_rmse[0]):
+            arc = fit_arc(arr)
+            assert abs(y_rmse[0] - arc.rmse) < margin / 10
+            assert abs(x_max[0] - x_residuals(arc, arr).max()) < margin / 10
+            decided += 1
+
+        # x misses its line by just less than a merge allows, then by just more.
+        limit = 0.01 * 2 * 0.02 / _x_rmse(arr)
+        for bend in (limit * (1 - 1e-7), limit * (1 + 1e-7)):
+            arr = _doubtful_tail(seed, ratio, bend)
+            halves = [fit_arc(arr[:4]), fit_arc(arr[4:])]
+            union = _merge_pass(arr, halves, 0.02)
+            assert union == _ref_merge_pass(arr, halves, 0.02)
+            merged += len(union) == 1
+    assert 0 < merged < 200
+    assert decided == (100 if ratio < 1e4 else 0)
 
 
 @pytest.mark.parametrize("bound", ["weight-ratio", "timestamp-gap"])

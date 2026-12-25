@@ -93,8 +93,14 @@ findings.md`).
 from __future__ import annotations
 
 import math
+from collections import defaultdict
+from operator import attrgetter
 
+from juggletrack.step_memory import step_memory
 from juggletrack.types import Detection
+
+
+_values = attrgetter("frame_idx", "t", "x", "y", "w", "h", "confidence")
 
 
 def cluster_detections(dets: list[Detection], *, merge_dist: float) -> list[Detection]:
@@ -133,7 +139,26 @@ def cluster_detections(dets: list[Detection], *, merge_dist: float) -> list[Dete
         raise ValueError("merge_dist must be >= 0")
     if merge_dist == 0.0:
         return list(dets)
+    by_frame: defaultdict[int, list[Detection]] = defaultdict(list)
     for d in dets:
+        by_frame[d.frame_idx].append(d)
+
+    memory = step_memory.get()
+    out: list[Detection] = []
+    for frame_idx in sorted(by_frame):
+        frame = by_frame[frame_idx]
+        if memory is None:
+            out.extend(_cluster_frame(frame, merge_dist))
+        else:
+            # The key takes 0.0 and -0.0 for the same number. No box turns from
+            # one into the other, because a box stays as it was detected.
+            out.extend(memory.recall(("cluster", merge_dist, *map(_values, frame)),
+                                     lambda: _cluster_frame(frame, merge_dist)))
+    return out
+
+
+def _cluster_frame(frame_dets: list[Detection], merge_dist: float) -> list[Detection]:
+    for d in frame_dets:
         if not math.isfinite(d.confidence):
             raise ValueError(
                 f"non-finite confidence {d.confidence!r} at frame_idx="
@@ -143,17 +168,6 @@ def cluster_detections(dets: list[Detection], *, merge_dist: float) -> list[Dete
                 "descending sort key"
             )
 
-    by_frame: dict[int, list[Detection]] = {}
-    for d in dets:
-        by_frame.setdefault(d.frame_idx, []).append(d)
-
-    out: list[Detection] = []
-    for frame_idx in sorted(by_frame):
-        out.extend(_cluster_frame(by_frame[frame_idx], merge_dist))
-    return out
-
-
-def _cluster_frame(frame_dets: list[Detection], merge_dist: float) -> list[Detection]:
     # Membership is tested against each cluster's fixed ANCHOR -- the
     # position of the first (highest-confidence) detection that started it
     # -- never a running weighted mean. A moving center lets a chain of

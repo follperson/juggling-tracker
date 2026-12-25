@@ -6,15 +6,20 @@ switches upstream cannot corrupt results (spec section 4).
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from itertools import compress
+from struct import pack
 from typing import Literal, NamedTuple
 
 import numpy as np
 
-from juggletrack.arcs.fit import fit_arc, points_array, x_residuals, y_residuals
+from juggletrack.arcs.fit import (
+    fit_arc, points_array, record_members, values_of, x_residuals, y_residuals,
+)
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.events.handline import estimate_hand_line
+from juggletrack.step_memory import UNKNOWN, step_memory
 from juggletrack.types import Arc, Detection
 
 MergeRecoveryMode = Literal["whole-recording", "streaming", "off"]
@@ -103,29 +108,29 @@ def filter_static_detections(
     timing pattern within one split bin could let a few of its points slip
     through. Not handled here.
     """
-    bins: dict[tuple[int, int], list[float]] = {}
-    keys: list[tuple[int, int]] = []
-    for d in dets:
-        k = (math.floor(d.x / cell), math.floor(d.y / cell))
-        keys.append(k)
-        bins.setdefault(k, []).append(d.t)
+    static = _is_static(values_of(dets, "t", "x", "y"), cell, max_span_s)
+    return list(compress(dets, (~static).tolist()))
 
-    static_bin: dict[tuple[int, int], bool] = {}
-    for k, ts in bins.items():
-        ts = sorted(ts)
-        run_start = ts[0]
-        prev = ts[0]
-        is_static = False
-        for t in ts[1:]:
-            if t - prev > _STATIC_RUN_GAP_S:
-                run_start = t  # gap breaks the run: start a fresh one
-            elif t - run_start > max_span_s:
-                is_static = True
-                break
-            prev = t
-        static_bin[k] = is_static
 
-    return [d for d, k in zip(dets, keys) if not static_bin[k]]
+def _is_static(txy: np.ndarray, cell: float, max_span_s: float) -> np.ndarray:
+    """Which rows `filter_static_detections` drops."""
+    if not len(txy):
+        return np.zeros(0, dtype=bool)
+    col, row = np.floor(txy[:, 1:] / cell).T
+    if not (np.isfinite(col).all() and np.isfinite(row).all()):
+        raise ValueError("a detection's position is not finite")
+    order = np.lexsort((txy[:, 0], row, col))
+    t, col, row = txy[order, 0], col[order], row[order]
+    # Each cell's rows are now one stretch, and each occupancy run in it another.
+    new_cell = np.append(True, (np.diff(col) != 0) | (np.diff(row) != 0))
+    new_run = new_cell | np.append(False, np.diff(t) > _STATIC_RUN_GAP_S)
+    run_start = t[new_run][np.cumsum(new_run) - 1]
+    cell_of = np.cumsum(new_cell) - 1
+    parked = np.zeros(cell_of[-1] + 1, dtype=bool)
+    parked[cell_of[~new_run & (t - run_start > max_span_s)]] = True
+    static = np.empty(len(txy), dtype=bool)
+    static[order] = parked[cell_of]
+    return static
 
 
 def extract_arcs(
@@ -179,12 +184,14 @@ def extract_arcs(
         raise ValueError(f"unknown fragment recovery mode: {recovery_mode}")
     # Fits weight points by confidence, and a fit with no weight has no solution.
     dets = [d for d in dets if d.confidence > 0]
-    dets = filter_static_detections(dets, cell=static_cell, max_span_s=static_max_span_s)
-    arr = points_array(dets)
-    if len(arr) < min_points:
+    values = values_of(dets, "t", "x", "y", "confidence", "w", "h")
+    moving = ~_is_static(values[:, :3], static_cell, static_max_span_s)
+    dets, values = list(compress(dets, moving.tolist())), values[moving]
+    if len(dets) < min_points:
         return []
-    shape = picture_shape(dets)
-    # points_array only sorts by t; break ties deterministically on content
+    shape = _shape_of(values[:, 4:])
+    arr = values[:, :4].copy()
+    # Sort by t; break ties deterministically on content
     # (x, y, confidence) so results never depend on input ordering/identity.
     # This only guarantees order-independence for rows that differ in
     # (x, y, confidence); fully-identical rows are interchangeable anyway,
@@ -193,7 +200,7 @@ def extract_arcs(
     arr = arr[order]
 
     fragments = _link_fragments(arr, link_max_dt, link_max_dist, smooth_velocity=smooth_velocity)
-    cuts = [_seed_pieces(arr, frag, resid_tol) for frag in fragments]
+    cuts = [_cut_fragment(arr, frag, resid_tol) for frag in fragments]
     # One fragment's flights are too few and too noisy to say what gravity
     # is, so the fall test reads the median over every grown flight.
     gravities = [g for cut in cuts for g in cut.gravities]
@@ -201,7 +208,7 @@ def extract_arcs(
     g_range = fit_gravity_range(g_range, gravities, [s for cut in cuts for s in cut.seconds])
     if len(gravities) >= 4:  # the quorum `_gravity_prune` needs for its median
         cuts = [
-            _seed_pieces(arr, frag, resid_tol, gravity)
+            _cut_fragment(arr, frag, resid_tol, gravity)
             if any(abs(g - gravity) > _GRAVITY_BAND * gravity for g in cut.gravities) else cut
             for frag, cut in zip(fragments, cuts)
         ]
@@ -241,6 +248,7 @@ def extract_arcs(
     linked_points = arr
     if held:
         arr = np.delete(arr, _in_hand(arr, held, flights, resid_tol), axis=0)
+    margin = _exact_margin(arr) if len(arr) else math.inf
     for iteration in range(em_iters):
         arcs = _em_assign_refit(arr, arcs, resid_tol, lineage=stationary_lineage)
         merged_flights: list[tuple[Arc, Arc]] | None = [] if recovery_mode != "off" else None
@@ -248,7 +256,7 @@ def extract_arcs(
         arcs = _merge_pass(
             arr, arcs, resid_tol, merged_flights=merged_flights,
             lineage=stationary_lineage, stationary_candidates=stationary_candidates,
-            recovery_mode=recovery_mode,
+            recovery_mode=recovery_mode, margin=margin,
         )
         arcs = _prune(arcs, g_range, resid_tol, min_points, min_duration, shape)
         if merged_flights:
@@ -339,8 +347,13 @@ def picture_shape(dets: list[Detection]) -> float:
     shape in picture widths and heights. Every caller has the boxes, and a saved
     detection file does not say what the picture measured.
     """
-    shapes = [d.h / d.w for d in dets if d.w > 0 and d.h > 0]
-    return float(np.median(shapes)) if shapes else _USUAL_SHAPE
+    return _shape_of(values_of(dets, "w", "h"))
+
+
+def _shape_of(boxes: np.ndarray) -> float:
+    w, h = boxes.T
+    boxed = (w > 0) & (h > 0)
+    return float(np.median(h[boxed] / w[boxed])) if boxed.any() else _USUAL_SHAPE
 
 
 def crosses_too_fast(arc: Arc, shape: float) -> bool:
@@ -360,41 +373,42 @@ def _link_fragments(
     arr: np.ndarray, max_dt: float, max_dist: float, *, smooth_velocity: bool = False,
 ) -> list[list[int]]:
     """Greedy constant-velocity linker: detection cloud -> candidate fragments."""
-    open_frags: list[dict] = []
+    rows = arr[:, :3].tolist()
+    # (indices, t, x, y, vx, vy) of each fragment that may still grow
+    open_frags: list[tuple[list[int], float, float, float, float, float]] = []
     done: list[list[int]] = []
-    for i in range(len(arr)):
-        t, x, y = arr[i, 0], arr[i, 1], arr[i, 2]
-        still = []
-        for fr in open_frags:
-            if t - fr["t"] > max_dt:
-                done.append(fr["idxs"])
-            else:
-                still.append(fr)
-        open_frags = still
+    # (position in open_frags, x, y) of each at the time of the current frame,
+    # but for those that already have a point in it
+    ahead: list[tuple[int, float, float]] = []
+    now = -math.inf
+    for i, (t, x, y) in enumerate(rows):
+        if t != now:
+            now = t
+            done.extend(fr[0] for fr in open_frags if t - fr[1] > max_dt)
+            open_frags = [fr for fr in open_frags if not t - fr[1] > max_dt]
+            ahead = [(k, last_x + vx * (t - last_t), last_y + vy * (t - last_t))
+                     for k, (_, last_t, last_x, last_y, vx, vy) in enumerate(open_frags)]
         best, best_d = None, max_dist
-        for fr in open_frags:
-            dt = t - fr["t"]
-            if dt <= 0:
-                continue
-            d = math.hypot(x - (fr["x"] + fr["vx"] * dt), y - (fr["y"] + fr["vy"] * dt))
-            if d < best_d:
-                best, best_d = fr, d
+        for candidate in ahead:
+            dx = x - candidate[1]
+            if -best_d <= dx <= best_d:
+                d = math.hypot(dx, y - candidate[2])
+                if d < best_d:
+                    best, best_d = candidate, d
         if best is None:
-            open_frags.append({"idxs": [i], "t": t, "x": x, "y": y, "vx": 0.0, "vy": 0.0})
+            open_frags.append(([i], t, x, y, 0.0, 0.0))
         else:
             # A jittery last step can swap balls at a crossing. The optional
             # second pass estimates velocity over up to four sample intervals.
             # Predict from the latest center and fit the original points.
-            t0, x0, y0 = best["t"], best["x"], best["y"]
+            ahead.remove(best)
+            indices, t0, x0, y0, _, _ = open_frags[best[0]]
             if smooth_velocity:
-                indices = best["idxs"]
-                start = indices[max(0, len(indices) - 4)]
-                t0, x0, y0 = arr[start, :3]
+                t0, x0, y0 = rows[indices[max(0, len(indices) - 4)]]
             dt = t - t0
-            best["vx"], best["vy"] = (x - x0) / dt, (y - y0) / dt
-            best["t"], best["x"], best["y"] = t, x, y
-            best["idxs"].append(i)
-    done.extend(fr["idxs"] for fr in open_frags)
+            indices.append(i)
+            open_frags[best[0]] = indices, t, x, y, (x - x0) / dt, (y - y0) / dt
+    done.extend(fr[0] for fr in open_frags)
     return [f for f in done if len(f) >= 4]
 
 
@@ -407,10 +421,12 @@ _EXACT_MARGIN = 1e-7
 # coordinate scale: the closed-form statistics stay within 3e-10 of fit_arc's
 # above 1e-6 but reach 4e-7 by 1e-9, and real-session fits sit at 3e-6 and up.
 _MIN_REL_DET = 1e-6
-# Fuzzing found the closed-form solve and fit_arc disagreeing only beyond these
-# bounds, where neither is accurate; points beyond them go to fit_arc.
+# Beyond these bounds the closed-form solve is too inaccurate to decide, so the
+# points go to fit_arc. The worst case known is a few certain boxes microseconds
+# apart among many doubtful ones. It is off by up to 2% of the margin at a weight
+# ratio of 1e4, and by many margins at 1e7.
 _MIN_DISTINCT_DT = 1e-6
-_MAX_WEIGHT_RATIO = 1e7
+_MAX_WEIGHT_RATIO = 1e4
 
 
 def _exact_margin(pts: np.ndarray) -> float:
@@ -424,6 +440,53 @@ def _exact_margin(pts: np.ndarray) -> float:
     ):
         return math.inf
     return _EXACT_MARGIN * float(np.abs(pts[:, 1:3]).max(initial=1.0))
+
+
+def _minors(s0, s1, s2, s3, s4):
+    """What the closed-form solve needs of the sums `_Moments.s`, the determinant
+    last. Floats or arrays, as in the two functions below."""
+    c11 = s2 * s0 - s1 * s1  # also the determinant of the x system
+    c12 = s2 * s1 - s3 * s0
+    c13 = s3 * s1 - s2 * s2
+    return c11, c12, c13, s4 * c11 + s3 * c12 + s2 * c13
+
+
+def _least_determinant(s0, s1, s2, s3, s4):
+    return _MIN_REL_DET * s4 * s2 * s0
+
+
+def _coefficients(s, sy, sx, minors):
+    """ay, by, cy, bx, cx of the fit with the power sums of `_Moments`."""
+    s0, s1, s2, s3, s4 = s
+    c11, c12, c13, det = minors
+    c22 = s4 * s0 - s2 * s2
+    c23 = s3 * s2 - s4 * s1
+    c33 = s4 * s2 - s3 * s3
+    r0, r1, r2 = sy
+    ay = (c11 * r2 + c12 * r1 + c13 * r0) / det
+    by = (c12 * r2 + c22 * r1 + c23 * r0) / det
+    cy = (c13 * r2 + c23 * r1 + c33 * r0) / det
+    bx = (s0 * sx[1] - s1 * sx[0]) / c11
+    cx = (s2 * sx[0] - s1 * sx[1]) / c11
+    return ay, by, cy, bx, cx
+
+
+def _solve_each(
+    total: Callable[[np.ndarray], np.ndarray],
+    dt: np.ndarray, x: np.ndarray, y: np.ndarray, w: np.ndarray,
+) -> tuple[np.ndarray, tuple[np.ndarray, ...]]:
+    """Closed-form fits to many sets of points at once. ``total`` adds up a value
+    per point over each set. Returns each set's sum of w^2 and its coefficients,
+    NaN where `_Moments.solve` would give None."""
+    powers = [w * w]
+    for _ in range(4):
+        powers.append(powers[-1] * dt)
+    s = [total(p) for p in powers]
+    *minors, det = _minors(*s)
+    det = np.where(np.isfinite(det) & (det > _least_determinant(*s)), det, np.nan)
+    c11 = np.where(np.isnan(det), np.nan, minors[0])
+    sy, sx = [total(p * y) for p in powers[:3]], [total(p * x) for p in powers[:2]]
+    return s[0], _coefficients(s, sy, sx, (c11, *minors[1:], det))
 
 
 class _Moments:
@@ -471,33 +534,14 @@ class _Moments:
 
     def solve(self) -> tuple[float, float, float, float, float] | None:
         """Weighted parabola and horizontal-line coefficients at ``t0``."""
-        s0, s1, s2, s3, s4 = self.s
-        c11 = s2 * s0 - s1 * s1  # also the determinant of the x system
-        c12 = s2 * s1 - s3 * s0
-        c13 = s3 * s1 - s2 * s2
-        det = s4 * c11 + s3 * c12 + s2 * c13
-        if not (math.isfinite(det) and det > _MIN_REL_DET * s4 * s2 * s0):
+        minors = _minors(*self.s)
+        if not (math.isfinite(minors[-1]) and minors[-1] > _least_determinant(*self.s)):
             return None
-        c22 = s4 * s0 - s2 * s2
-        c23 = s3 * s2 - s4 * s1
-        c33 = s4 * s2 - s3 * s3
-        r0, r1, r2 = self.sy
-        ay = (c11 * r2 + c12 * r1 + c13 * r0) / det
-        by = (c12 * r2 + c22 * r1 + c23 * r0) / det
-        cy = (c13 * r2 + c23 * r1 + c33 * r0) / det
-        bx = (s0 * self.sx[1] - s1 * self.sx[0]) / c11
-        cx = (s2 * self.sx[0] - s1 * self.sx[1]) / c11
-        return ay, by, cy, bx, cx
+        return _coefficients(self.s, self.sy, self.sx, minors)
 
-    def fit_residuals(self, pts: np.ndarray) -> tuple[float, np.ndarray] | None:
-        """Fit residuals from the running sums, or None for an unstable solve."""
-        fit = self.solve()
-        if fit is None:
-            return None
-        ay, by, cy, bx, cx = fit
-        dt = pts[:, 0] - self.t0
-        ry = ((ay * dt + by) * dt + cy - pts[:, 2]) * pts[:, 3]
-        return math.sqrt(float(ry @ ry) / self.s[0]), bx * dt + cx - pts[:, 1]
+
+# Prefixes of a fragment tested in one array operation.
+_PREFIXES = 64
 
 
 class _EnclosedFlight(NamedTuple):
@@ -519,6 +563,34 @@ class _Cut(NamedTuple):
     gravities: list[float]  # ay of every flight grown here, seeds or not
     seconds: list[float]  # how long each of those flights lasts
     enclosed: tuple[_EnclosedFlight, ...] = ()
+
+    def at(self, idxs: list[int]) -> _Cut:
+        """This cut of a fragment's own rows, with every position replaced by the
+        point it stands for in ``idxs``."""
+        def points(lists: list[list[int]]) -> list[list[int]]:
+            return [[idxs[i] for i in positions] for positions in lists]
+
+        return self._replace(
+            flights=points(self.flights), pieces=points(self.pieces),
+            in_hand=points(self.in_hand), after=[idxs[i] for i in self.after],
+            enclosed=tuple(_EnclosedFlight(*points([e.piece, e.flight]), e.ay)
+                           for e in self.enclosed),
+        )
+
+
+def _cut_fragment(
+    arr: np.ndarray, idxs: list[int], resid_tol: float, gravity: float | None = None,
+) -> _Cut:
+    """`_seed_pieces`, remembered between live windows. A fragment keeps its rows
+    from one window to the next, but not their positions in ``arr``."""
+    memory = step_memory.get()
+    if memory is None:
+        return _seed_pieces(arr, idxs, resid_tol, gravity)
+    rows = arr[idxs]
+    return memory.recall(
+        ("cut", resid_tol, gravity, rows.tobytes()),
+        lambda: _seed_pieces(rows, list(range(len(idxs))), resid_tol, gravity),
+    ).at(idxs)
 
 
 def _seed_pieces(
@@ -590,7 +662,7 @@ def _seed_pieces(
     enclosed: list[_EnclosedFlight] = []
     held = 0  # flights[:held] sit whole inside one scanned piece
     start = 0
-    for piece in _ballistic_pieces(arr, idxs, resid_tol):
+    for piece in _ballistic_pieces(arr, idxs, resid_tol, margin):
         end = start + len(piece) - 1
         while held < len(flights) and start <= flights[held][0] and flights[held][1] <= end:
             lo, hi = flights[held]
@@ -956,8 +1028,8 @@ def _split_ballistic(arr: np.ndarray, idxs: list[int], resid_tol: float) -> list
     check gates on the MAX x-residual (stricter), while `_merge_pass` gates on
     x-RMSE (looser) — deliberate, because rmse dilutes the tail-point signal.
 
-    Most steps skip fit_arc: running moments give the piece's least-squares
-    fit in closed form, and that fit may decide "keep extending" when both
+    Most steps skip fit_arc: running sums give the least-squares fit of every
+    prefix in closed form, and that fit may decide "keep extending" when both
     statistics clear their thresholds by ``_exact_margin``. Every other step,
     including every split, runs fit_arc as before, so the pieces are exactly
     those of a fit_arc call per step. An imperfect solve can only overstate
@@ -968,36 +1040,64 @@ def _split_ballistic(arr: np.ndarray, idxs: list[int], resid_tol: float) -> list
 
 
 def _ballistic_pieces(
-    arr: np.ndarray, idxs: list[int], resid_tol: float,
+    arr: np.ndarray, idxs: list[int], resid_tol: float, margin: float | None = None,
 ) -> Iterator[list[int]]:
     """`_split_ballistic`'s pieces in order, each as soon as it is cut. Every
     point of ``idxs`` is in exactly one, so some are shorter than four."""
-    cur: list[int] = []
     rows = arr[idxs]
-    margin = _exact_margin(rows)
-    for k, (i, row) in enumerate(zip(idxs, rows.tolist())):
-        if not cur:
-            mom = _Moments(row[0])
-        cur.append(i)
-        mom.add(*row)
-        if len(cur) >= 4:
-            # cur is always the run of idxs ending at k, so its rows are a slice
-            fast = mom.fit_residuals(rows[k + 1 - len(cur) : k + 1])
-            if fast is not None:
-                y_rmse, x_res = fast
-                if y_rmse <= resid_tol - margin and np.abs(x_res).max() <= 2 * resid_tol - margin:
-                    continue
-            arc = fit_arc(arr[cur])
-            x_bad = np.max(x_residuals(arc, arr[cur])) > 2 * resid_tol
-            # Known gap: some crossing-ball fusions are invisible to both curvature
-            # and the incremental x-line check here; next locus would be _link_fragments.
-            if arc.rmse > resid_tol or x_bad:
-                yield cur[:-1]
-                cur = [i]
-                mom = _Moments(row[0])
-                mom.add(*row)
-    if cur:
-        yield cur
+    margin = _exact_margin(rows) if margin is None else margin
+    start = 0
+    while len(rows) - start >= 4:
+        size = 4  # rows[start : start + size] is the piece to test next
+        holds = True
+        while holds and start + size <= len(rows):
+            tested = (size - 4) % _PREFIXES
+            if tested == 0:
+                y_rmse, x_max = _prefix_misses(rows[start : start + size + _PREFIXES - 1], size)
+                clear = (y_rmse <= resid_tol - margin) & (x_max <= 2 * resid_tol - margin)
+            holds = clear[tested] or _is_one_piece(rows[start : start + size], resid_tol)
+            if holds:
+                size += 1
+        if holds:
+            break
+        yield idxs[start : start + size - 1]
+        start += size - 1
+    if start < len(rows):
+        yield idxs[start:]
+
+
+def _prefix_misses(rows: np.ndarray, shortest: int) -> tuple[np.ndarray, np.ndarray]:
+    """The closed-form fits to the first ``shortest`` rows, to one row more, and so
+    on to all of them: the weighted y-rmse and the largest x-residual of each. NaN
+    where the sums cannot be solved. ``rows`` ascend in time."""
+    t, x, y, w = rows.T
+    dt = t - t[0]
+    weight, (ay, by, cy, bx, cx) = _solve_each(lambda v: np.cumsum(v)[shortest - 1 :], dt, x, y, w)
+    inside = np.tri(len(weight), len(rows), shortest - 1)
+    with np.errstate(invalid="ignore"):
+        y_res = (np.outer(ay, dt * dt) + np.outer(by, dt) + cy[:, None] - y) * w * inside
+        x_res = np.abs(np.outer(bx, dt) + cx[:, None] - x) * inside
+        return np.sqrt((y_res * y_res).sum(axis=1) / weight), x_res.max(axis=1)
+
+
+def _is_one_piece(pts: np.ndarray, resid_tol: float) -> bool:
+    """Whether one parabola and one x(t) line explain ``pts``."""
+    arc = fit_arc(pts)
+    # Known gap: some crossing-ball fusions are invisible to both curvature
+    # and the incremental x-line check here; next locus would be _link_fragments.
+    return not (arc.rmse > resid_tol or np.max(x_residuals(arc, pts)) > 2 * resid_tol)
+
+
+# Arcs, or pairs of arcs, handled in one array operation. A live window fits in
+# one block. A long recording takes many, so that its memory stays bounded.
+_BLOCK = 512
+
+
+def _ranges(first: np.ndarray, stop: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The numbers of each range ``first[k]:stop[k]`` one after the other, and the k of each."""
+    size = stop - first
+    owner = np.repeat(np.arange(len(size)), size)
+    return owner, np.arange(len(owner)) + np.repeat(first - (np.cumsum(size) - size), size)
 
 
 def _em_assign_refit(
@@ -1012,18 +1112,26 @@ def _em_assign_refit(
         if lineage is not None:
             lineage.clear()
         return []
-    t = arr[:, 0]
+    t, x, y = arr[:, 0], arr[:, 1], arr[:, 2]
+    fits = np.array([(a.t_start, a.t_end, a.ay, a.by, a.cy, a.bx, a.cx) for a in arcs]).T
     best_res = np.full(len(arr), np.inf)
-    best_arc = np.full(len(arr), -1, dtype=int)
-    for k, arc in enumerate(arcs):
-        lo = np.searchsorted(t, arc.t_start - _EM_TIME_MARGIN, side="left")
-        hi = np.searchsorted(t, arc.t_end + _EM_TIME_MARGIN, side="right")
-        win = arr[lo:hi]
-        res = np.maximum(y_residuals(arc, win), x_residuals(arc, win))
-        better = res < best_res[lo:hi]
-        best_res[lo:hi][better] = res[better]
-        best_arc[lo:hi][better] = k
-    best_arc[best_res > 2 * resid_tol] = -1
+    best_arc = np.full(len(arr), len(arcs))  # len(arcs) stands for no arc
+    for block in range(0, len(arcs), _BLOCK):
+        t_start, t_end, ay, by, cy, bx, cx = fits[:, block : block + _BLOCK]
+        arc, point = _ranges(t.searchsorted(t_start - _EM_TIME_MARGIN, side="left"),
+                             t.searchsorted(t_end + _EM_TIME_MARGIN, side="right"))
+        dt = t[point] - t_start[arc]
+        res = np.abs(ay[arc] * dt * dt + by[arc] * dt + cy[arc] - y[point])
+        near = res <= 2 * resid_tol
+        arc, point, dt, res = arc[near], point[near], dt[near], res[near]
+        res = np.maximum(res, np.abs(bx[arc] * dt + cx[arc] - x[point]))
+        claims = (res <= 2 * resid_tol) & (res < best_res[point])
+        arc, point, res = arc[claims], point[claims], res[claims]
+        np.minimum.at(best_res, point, res)
+        best = res == best_res[point]
+        # The first of equally good arcs takes the point.
+        best_arc[point[best]] = len(arcs)
+        np.minimum.at(best_arc, point[best], block + arc[best])
 
     # stable, so each arc's members reach fit_arc in ascending row order, as
     # np.where gave them; fit_arc's own sort is unstable on tied timestamps
@@ -1142,12 +1250,85 @@ def _merge_preserves_arc(union: Arc, arc: Arc, resid_tol: float) -> bool:
     )
 
 
+def _ruled_out(
+    arr: np.ndarray, arcs: list[Arc], pairs: list[tuple[int, int]],
+    lo: np.ndarray, hi: np.ndarray, resid_tol: float, margin: float,
+) -> np.ndarray:
+    """Which ``pairs`` of arcs cannot be one flight: their union has fewer than
+    three points, or its closed-form fit misses an acceptance bound of
+    `_fit_union` by more than ``margin``. Arc k spans the rows ``lo[k]:hi[k]``."""
+    first, last = lo.tolist(), hi.tolist()
+    # The rows that the pairs of each arc span, and which of them lie near its parabola.
+    reach: dict[int, tuple[int, int]] = {}
+    for i, j in pairs:
+        end = max(last[i], last[j])
+        for k in (i, j):
+            start, stop = reach.get(k, (first[i], end))
+            reach[k] = min(start, first[i]), max(stop, end)
+    near = {k: y_residuals(arcs[k], arr[start:stop]) < 2 * resid_tol
+            for k, (start, stop) in reach.items()}
+    members = []
+    for i, j in pairs:
+        start, end = first[i], max(last[i], last[j])
+        near_i, near_j = (near[k][start - reach[k][0] : end - reach[k][0]] for k in (i, j))
+        keep = near_i | near_j
+        if last[i] < first[j]:
+            keep[last[i] - start : first[j] - start] = False  # between the two spans
+        members.append(np.flatnonzero(keep) + start)
+    count = np.array([len(rows) for rows in members])
+    ruled_out = count < 3
+    if ruled_out.all():
+        return ruled_out
+    t, x, y, w = arr[np.concatenate([rows for rows in members if len(rows) >= 3])].T
+    count = count[~ruled_out]
+    starts = np.cumsum(count) - count
+
+    def total(values: np.ndarray) -> np.ndarray:
+        return np.add.reduceat(values, starts)
+
+    def each(per_pair: np.ndarray) -> np.ndarray:
+        return np.repeat(per_pair, count)
+
+    dt = t - each(t[starts])  # a pair's rows ascend in time
+    weight, (ay, by, cy, bx, cx) = _solve_each(total, dt, x, y, w)
+    y_res = ((each(ay) * dt + each(by)) * dt + each(cy) - y) * w
+    x_res = each(bx) * dt + each(cx) - x
+    # NaN misses nothing, so a pair whose sums cannot be solved is not ruled out.
+    misses = ((np.sqrt(total(y_res * y_res) / weight) > resid_tol + margin)
+              | (np.sqrt(total(x_res * x_res) / count) > 2 * resid_tol + margin))
+    ruled_out[~ruled_out] = misses
+    return ruled_out
+
+
+def _fit_union(a: Arc, b: Arc, pts: np.ndarray, resid_tol: float) -> Arc | None:
+    """The one flight that ``a`` and ``b`` are pieces of, or None. ``pts`` are the
+    points of both spans."""
+    keep_a = y_residuals(a, pts) < 2 * resid_tol
+    keep_b = y_residuals(b, pts) < 2 * resid_tol
+    pts = pts[keep_a | keep_b]
+    try:
+        union = fit_arc(pts)
+    except ValueError:
+        return None  # degenerate union (e.g. all-same-timestamp cluster)
+    if union.rmse > resid_tol:
+        return None
+    # x-gate: even when the union's y-fit looks fine, a fused pair of
+    # crossing balls will not lie on one consistent x(t) line. Reject
+    # unions whose x-residuals against their own linear x-fit are too
+    # large to be one ball.
+    dt = pts[:, 0] - union.t_start
+    x_pred = union.bx * dt + union.cx
+    x_rmse = float(np.sqrt(np.mean((x_pred - pts[:, 1]) ** 2)))
+    return None if x_rmse > 2 * resid_tol else union
+
+
 def _merge_pass(
     arr: np.ndarray, arcs: list[Arc], resid_tol: float, *,
     merged_flights: list[tuple[Arc, Arc]] | None = None,
     lineage: list[Arc] | None = None,
     stationary_candidates: list[Arc] | None = None,
     recovery_mode: MergeRecoveryMode = "whole-recording",
+    margin: float | None = None,
 ) -> list[Arc]:
     """Merge same-ball fragments split by a crossing with another ball's arc.
 
@@ -1177,15 +1358,54 @@ def _merge_pass(
 
     Requires ``arr`` sorted by t (extract_arcs sorts it), so a union's rows
     come from two index ranges. A union whose closed-form fit misses either
-    acceptance bound by more than ``_exact_margin`` is rejected without
-    fit_arc; every other union takes fit_arc's acceptance test unchanged.
+    acceptance bound by more than ``margin`` (`_exact_margin` of ``arr``) is
+    rejected without fit_arc; every other union takes fit_arc's acceptance test
+    unchanged.
+
+    Live analysis remembers whether two arcs merge, by the arcs, their rows and
+    the settings of the fit. A rule that reads anything else must go into that
+    key, or be tested outside the remembered step.
     """
     arcs = sorted(arcs, key=lambda a: a.t_start)
-    margin = _exact_margin(arr)
+    margin = _exact_margin(arr) if margin is None else margin
     t = arr[:, 0]
-    lo = np.searchsorted(t, [a.t_start for a in arcs], side="left").tolist()
-    hi = np.searchsorted(t, [a.t_end for a in arcs], side="right").tolist()
+    lo = np.searchsorted(t, [a.t_start for a in arcs], side="left")
+    hi = np.searchsorted(t, [a.t_end for a in arcs], side="right")
     n = len(arcs)
+    pairs = []
+    for i, a in enumerate(arcs):
+        for j in range(i + 1, n):
+            b = arcs[j]
+            if b.t_start - a.t_end >= 0.2:
+                break  # candidates sorted by t_start: gap only grows from here
+            # Crossing-balls signature: opposite-signed, non-negligible
+            # x-velocities. A single ball's x-velocity can't flip sign like
+            # this over such a short window, so reject before even fitting
+            # the union.
+            if not (a.bx * b.bx < 0 and abs(a.bx) > 0.02 and abs(b.bx) > 0.02):
+                pairs.append((i, j))
+    memory = step_memory.get()
+    if memory is not None:
+        # A union depends on these two of its arcs, and on the settings.
+        names = [pack("5d", a.t_start, a.t_end, a.ay, a.by, a.cy) + arr[i:j].tobytes()
+                 for a, i, j in zip(arcs, lo.tolist(), hi.tolist())]
+        settings = "union", resid_tol, record_members.get()
+    candidates: list[list[int]] = [[] for _ in arcs]
+    new = []
+    for i, j in pairs:
+        known = UNKNOWN if memory is None else memory.find((settings, names[i], names[j]))
+        if known is UNKNOWN:
+            new.append((i, j))
+        elif known is not None:
+            candidates[i].append(j)
+    for block in range(0, len(new), _BLOCK):
+        some = new[block : block + _BLOCK]
+        ruled_out = _ruled_out(arr, arcs, some, lo, hi, resid_tol, margin)
+        for (i, j), impossible in zip(some, ruled_out.tolist()):
+            if not impossible:
+                candidates[i].append(j)
+            elif memory is not None:
+                memory.keep((settings, names[i], names[j]), None)
     used = [False] * n
     merged: list[Arc] = []
     next_lineage: list[Arc] = []
@@ -1194,53 +1414,27 @@ def _merge_pass(
             continue
         a = arcs[i]
         best_j, best_union = None, None
-        for j in range(i + 1, n):
+        for j in sorted(candidates[i]):
             if used[j]:
                 continue
-            b = arcs[j]
-            if b.t_start - a.t_end >= 0.2:
-                break  # candidates sorted by t_start: gap only grows from here
-            # Crossing-balls signature: opposite-signed, non-negligible
-            # x-velocities. A single ball's x-velocity can't flip sign like
-            # this over such a short window, so reject before even fitting
-            # the union.
-            if a.bx * b.bx < 0 and abs(a.bx) > 0.02 and abs(b.bx) > 0.02:
-                continue
-            # sorted by t_start, so lo[i] <= lo[j]: overlapping or touching
-            # spans are one slice, disjoint ones two
-            if lo[j] <= hi[i]:
-                pts = arr[lo[i] : max(hi[i], hi[j])]
+
+            def fit_union() -> Arc | None:
+                # sorted by t_start, so lo[i] <= lo[j]: overlapping or touching
+                # spans are one slice, disjoint ones two
+                if lo[j] <= hi[i]:
+                    pts = arr[lo[i] : max(hi[i], hi[j])]
+                else:
+                    pts = np.concatenate((arr[lo[i] : hi[i]], arr[lo[j] : hi[j]]))
+                return _fit_union(a, arcs[j], pts, resid_tol)
+
+            if memory is None:
+                union = fit_union()
             else:
-                pts = np.concatenate((arr[lo[i] : hi[i]], arr[lo[j] : hi[j]]))
-            keep_a = y_residuals(a, pts) < 2 * resid_tol
-            keep_b = y_residuals(b, pts) < 2 * resid_tol
-            pts = pts[keep_a | keep_b]
-            if len(pts) < 3:
-                continue
-            fast = _Moments.of(pts).fit_residuals(pts)
-            if fast is not None:
-                y_rmse, x_res = fast
-                if (y_rmse > resid_tol + margin
-                        or math.sqrt(float(np.mean(x_res**2))) > 2 * resid_tol + margin):
-                    continue
-            try:
-                union = fit_arc(pts)
-            except ValueError:
-                continue  # degenerate union (e.g. all-same-timestamp cluster)
-            if union.rmse > resid_tol:
-                continue
-            # x-gate: even when the union's y-fit looks fine, a fused pair of
-            # crossing balls will not lie on one consistent x(t) line. Reject
-            # unions whose x-residuals against their own linear x-fit are too
-            # large to be one ball.
-            dt = pts[:, 0] - union.t_start
-            x_pred = union.bx * dt + union.cx
-            x_rmse = float(np.sqrt(np.mean((x_pred - pts[:, 1]) ** 2)))
-            if x_rmse > 2 * resid_tol:
-                continue
-            if best_union is None or union.rmse < best_union.rmse:
+                union = memory.recall((settings, names[i], names[j]), fit_union)
+            if union is not None and (best_union is None or union.rmse < best_union.rmse):
                 best_j, best_union = j, union
         if best_j is not None:
+            best_union = best_union.model_copy()
             used[i] = used[best_j] = True
             merged.append(best_union)
             ancestors = [arc for arc in (a, arcs[best_j])
