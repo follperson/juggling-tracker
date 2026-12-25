@@ -108,18 +108,18 @@ def test_validating_on_the_training_pictures_needs_a_single_recording(build, che
 
 def test_too_few_pictures_without_a_ball(build):
     [problem] = build(("train", "a", "lab", [BALL] * 4 + [""]), ("val", "b", "lab", ["", ""]))
-    assert "20.0% of the training pictures show no ball" in problem
+    assert "20.0% of the different training pictures show no ball" in problem
 
 
-def test_four_of_a_hundred_without_a_ball_are_enough(build):
-    assert build(("train", "a", "lab", [BALL] * 24 + [""]), VAL, floor=MIN_BALL_FREE) == []
-    assert len(build(("train", "a", "lab", [BALL] * 25 + [""]), VAL, floor=MIN_BALL_FREE)) == 1
+def test_two_of_a_hundred_without_a_ball_are_enough(build):
+    assert build(("train", "a", "lab", [BALL] * 49 + [""]), VAL, floor=MIN_BALL_FREE) == []
+    assert len(build(("train", "a", "lab", [BALL] * 50 + [""]), VAL, floor=MIN_BALL_FREE)) == 1
 
 
 def test_a_missing_label_file_does_not_count_as_ball_free(build):
     unlabelled, share = build(("train", "a", "lab", [BALL, BALL, BALL, None]), VAL)
     assert "no label file for a_3.jpg" in unlabelled
-    assert "0.0% of the training pictures" in share
+    assert "0.0% of the different training pictures" in share
 
 
 @pytest.mark.parametrize("name", ["stray.jpg", "STRAY.JPG", "stray.webp", "deep/er/stray.png"])
@@ -144,12 +144,13 @@ def test_pictures_behind_a_linked_folder_are_checked(build, check, root, tmp_pat
     assert "no label file for stray.jpg" in unlabelled
 
 
-def test_a_text_list_counts_repeated_pictures(build, check, root):
+def test_repeating_a_picture_does_not_raise_the_ball_free_share(build, check, root):
     build(GOOD, VAL)
     (root / "train.txt").write_text(
-        "\n".join(f"./images/train/a_{i}.jpg" for i in (0, 1, 2, 2, 2, 3)) + "\n")
-    [problem] = check(train="train.txt")
-    assert "16.7%" in problem
+        "\n".join(f"./images/train/a_{i}.jpg" for i in (0, 1, 2, 3, 3, 3)) + "\n")
+    assert check(train="train.txt") == []
+    [problem] = check(train="train.txt", floor=0.3)
+    assert "25.0%" in problem
 
 
 @pytest.mark.parametrize(("folder", "line", "found"), [

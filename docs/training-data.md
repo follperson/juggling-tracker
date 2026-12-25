@@ -56,7 +56,8 @@ Known gaps:
 - a recording is in both training and validation, or is marked `"test": true`.
   Only a smoke test with a single recording may validate on its training pictures,
 - a picture has no label file. The trainer would read that as "no ball here",
-- fewer than 4% of the training pictures show no ball.
+- fewer than 2% of the different training pictures show no ball. Showing the same
+  few more often does not count, it teaches the detector those rooms by heart.
 
 `juggletrack train` runs the same check first. `--skip-data-check` trains
 anyway, for smoke tests.

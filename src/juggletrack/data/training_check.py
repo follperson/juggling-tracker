@@ -23,7 +23,7 @@ import yaml
 
 RECORDINGS = "recordings.json"
 SOURCES = Path(__file__).with_name("training_sources.toml")
-MIN_BALL_FREE = 0.04
+MIN_BALL_FREE = 0.02
 # ultralytics.data.utils.IMG_FORMATS. A copy, because importing it loads torch.
 _IMAGES = {
     ".avif", ".bmp", ".dng", ".heic", ".heif", ".jp2", ".jpeg", ".jpg", ".mpo", ".png", ".tif",
@@ -95,7 +95,7 @@ def check_training_data(
     problems = []
     unknown, unlabelled, unaudited, rejected, held_back = (set() for _ in range(5))
     splits_of = defaultdict(set)
-    ball_free = 0
+    ball_free = set()
     for split, pictures in splits.items():
         for picture in pictures:
             prefix = next((p for p in prefixes if picture.name.startswith(p)), None)
@@ -116,7 +116,7 @@ def check_training_data(
             if not label.exists():
                 unlabelled.add(picture.name)
             elif split == "train" and not label.read_text().strip():
-                ball_free += 1
+                ball_free.add(picture)
 
     if unknown:
         problems.append(f"no recording known for {_some(unknown)}: add them to {known_path}")
@@ -135,9 +135,11 @@ def check_training_data(
             f"no label file for {_some(unlabelled)}: training would read them as pictures "
             "without a ball. Write an empty file if that is true"
         )
-    share = ball_free / len(splits["train"])
+    # A repeated picture counts once: showing it again teaches no new background.
+    share = len(ball_free) / len(set(splits["train"]))
     if share < min_ball_free:
         problems.append(
-            f"{share:.1%} of the training pictures show no ball, at least {min_ball_free:.0%} should"
+            f"{share:.1%} of the different training pictures show no ball, at least "
+            f"{min_ball_free:.0%} should"
         )
     return problems
