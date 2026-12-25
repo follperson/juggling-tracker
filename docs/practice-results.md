@@ -98,6 +98,22 @@ A crowded hand can still hide a switch. The results cover the scripted
 exchanges. We have no evidence yet of a gain across jugglers. Default
 analysis and live counting are unchanged.
 
+## Checking clearance on a new camera
+
+A small gap above the ball can disappear when a webcam image is reduced to
+the 640-pixel setup overview. In `live --check-framing`, press `z` during
+warm-up or replay to inspect the highest-scoring detection beside that view.
+It can point at the wrong object. The panel does not change the framing advice.
+
+In a scripted camera check, a nine-pixel ball had one or two pixels of
+clearance at each edge of 1080p and 4K images in both orientations. The
+overview showed a full row or column of background in **0 of 32** positions.
+The detail pane showed the gap in **32 of 32**, including during half-speed
+replay. Neither view showed a gap in 32 positions where the ball touched or
+crossed the edge. The test supplied the ball position. It measures what the
+display preserves, without testing whether a detector finds the ball or
+whether a juggler needs fewer attempts to set up a camera.
+
 ## Low saves at the end of a take
 
 On eight new **simulated** endings, the tracker reported a drop every time
@@ -119,6 +135,20 @@ simulations and left all 32 loss controls unchanged. Two other clean
 simulations already had the right total but credited the upward return
 instead of the original throw. The option leaves those mistakes in place
 because there is no drop to check.
+
+A tighter camera view can leave the whole ball visible but cut off some
+background around it. The same option now searches the visible area and
+checks that the ball stays inside the picture. In seven simulated views of
+one low save, it corrected six false drops, up from zero. In the seventh,
+the ball touched the bottom edge and the check abstained. The six added
+catches used the original flights and were 95 ms early.
+
+Shifting eight simulated views with different frame rates and backgrounds
+closer to the bottom edge reduced false drops from eight to six. The
+two added catches were 94 and 104 ms early. All 24 paired misses and slips
+kept their reports. The check also abstained on eight clipped returns.
+These tests reuse the earlier motion model. They do not measure how often
+a juggler will see a correction on a phone.
 
 The revised run uses `event_rules: 3`. Its fitted trajectory keeps the
 observed depth, and `returned_to_hand_t` records the last source time
@@ -241,6 +271,27 @@ holds, held rings fell from 189 to 127 across 1,080 held positions.
 All 279 marked airborne positions out of 1,080 kept their centers.
 These tests cover the optional display only. They show no improvement
 in catch counts or evidence of transfer to new jugglers.
+
+### The last frame before release
+
+A ring could appear while the ball was still in the hand, just before
+release. The experimental `--dots tracked` overlay now checks for a grip
+on both sides of each missing position. If a finger moves with the ball
+across two consecutive frames, the overlay skips both positions. Checking
+across longer intervals hid a real flight in a simulated two-ball crossing,
+so we kept the comparison to neighbors.
+
+We replayed the same 64 simulated throws in two orientations, with three
+missing detections per throw. Rings on held positions fell from 23 to 18
+of 96 in portrait and from 23 to 21 of 96 in landscape. The overlay kept
+all 125 previously marked airborne positions out of 192 at the same centers.
+All 128 scheduled catch reports kept their paths and times.
+
+In a separate simulation of catches, holds, close passes and releases,
+the portrait replay showed a ring just before release on seven fewer
+throws. A compressed landscape replay still marked 72 of 112 held
+positions. These tests measure the saved overlay. They do not establish
+an improvement in counts or performance on new jugglers.
 
 ## Ending before a ball is parked
 

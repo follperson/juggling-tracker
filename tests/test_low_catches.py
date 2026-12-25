@@ -14,7 +14,7 @@ from juggletrack.sim import CascadeParams, scheduled_flight
 from juggletrack.types import Arc, Detection, SessionResult
 
 
-def _finish(video, *, slip=False, hide=False):
+def _finish(video, *, slip=False, hide=False, shift=0.):
     """Toss 12 lands low. The detector misses five frames at the bottom of the turn."""
     params = CascadeParams(g=2.2)
     flights = [scheduled_flight(params, i, .5 + i * params.period_s, caught=True) for i in range(13)]
@@ -47,6 +47,9 @@ def _finish(video, *, slip=False, hide=False):
                         y += .5 * params.g * max(0, dt - 1.08)**2
                     if y > .95:
                         continue
+                y += shift
+                if y >= 1:
+                    continue
                 gap = flight is target and .049 < dt < .198
                 if not (gap and hide):
                     cv2.circle(frame, (round(x * 640), round(y * 480)), 7, (40, 30, 30), -1)
@@ -58,11 +61,12 @@ def _finish(video, *, slip=False, hide=False):
     return dets, contact
 
 
-def test_recover_low_catch_on_video_without_moving_other_reports(tmp_path):
+@pytest.mark.parametrize("shift", [0., .08])
+def test_recover_low_catch_on_video_without_moving_other_reports(tmp_path, shift):
     from juggletrack.cli import app
 
     video, source, out = tmp_path/"finish.mp4", tmp_path/"boxes.jsonl", tmp_path/"out"
-    dets, contact = _finish(video)
+    dets, contact = _finish(video, shift=shift)
     main = analyze_detections(dets)
     assert main.runs[0].catches == 12 and len(main.drops) == 1
     save_detections_jsonl(dets, source)
@@ -103,9 +107,10 @@ def test_keep_loss_without_a_visible_save_through_the_end(tmp_path, case):
     assert reported_catches(result) == reported_catches(base)
 
 
-def test_cut_during_a_hold_cannot_prove_a_final_save(tmp_path):
+@pytest.mark.parametrize("shift", [0., .08])
+def test_cut_during_a_hold_cannot_prove_a_final_save(tmp_path, shift):
     video = tmp_path / "low-save.mp4"
-    dets, contact = _finish(video)
+    dets, contact = _finish(video, shift=shift)
     full = run_offline(video, dets, recover_low_catches=True).session
     assert "low_catch_recovered" in full.meta
     # Even an apparently settled hold can end in a slip after the cutoff.
@@ -113,3 +118,25 @@ def test_cut_during_a_hold_cannot_prove_a_final_save(tmp_path):
     selected = run_offline(video, dets, recover_low_catches=True, to_s=contact + 1.).session
     assert baseline.drops
     assert selected == baseline
+
+
+@pytest.mark.parametrize("case", ["clipped", "hidden", "late-slip"])
+def test_low_turn_near_bottom_still_needs_a_complete_save(tmp_path, case):
+    video = tmp_path / "edge.mp4"
+    dets, _ = _finish(video, shift=.12 if case == "clipped" else .08,
+                      hide=case == "hidden", slip=case == "late-slip")
+    result = run_offline(video, dets, recover_low_catches=True).session
+    assert result.drops and "low_catch_recovered" not in result.meta
+    assert result == run_offline(video, dets).session
+
+
+def test_follow_uses_visible_crop_origin_and_rejects_a_second_prop():
+    from juggletrack.pipeline.low_catches import _follow
+
+    frame = np.full((96, 96, 3), 170, np.uint8)
+    color = (30, 40, 50)
+    predicted = np.array([20., 19.])
+    cv2.circle(frame, (12, 18), 7, color, -1)
+    np.testing.assert_allclose(_follow(frame, predicted, 7, np.array(color)), [12, 18])
+    cv2.circle(frame, (29, 18), 7, color, -1)
+    assert _follow(frame, predicted, 7, np.array(color)) is None

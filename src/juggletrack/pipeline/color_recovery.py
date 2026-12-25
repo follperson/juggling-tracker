@@ -1,7 +1,7 @@
 """Recover separate offline runs from visible moving props in gaps between counted runs."""
 from __future__ import annotations
 
-from collections.abc import Iterable
+from itertools import takewhile
 from math import inf, isclose, isfinite, nextafter, sqrt, ulp
 from pathlib import Path
 
@@ -47,10 +47,12 @@ def uncovered_intervals(session: SessionResult, duration: float) -> list[tuple[f
     return gaps
 
 
-def _practice_frames(reader: VideoReader, session: SessionResult):
+def _practice_frames(reader: VideoReader, session: SessionResult, only: set[int] | None = None):
+    """Frames of the practice window, or just those with an index in ``only``."""
     start = session.meta.get("analysis_from_s", 0.)
     stop = session.meta.get("analysis_to_s", inf)
-    return (f for f in reader.frames() if start <= f[1] < stop)
+    return reader.frames(
+        wanted=lambda index, t: start <= t < stop and (only is None or index in only))
 
 
 def _recovery_end(session: SessionResult) -> float:
@@ -65,16 +67,14 @@ def _record_span(base: SessionResult, reader: VideoReader) -> SessionResult:
     return base.model_copy(update={"meta": {**base.meta, **reader.decoded_span.metadata()}})
 
 
-def _in_gaps(frames: Iterable, gaps: list[tuple[float, float]]):
-    index = 0
-    for frame in frames:
-        t = frame[1]
-        while index < len(gaps) and t >= gaps[index][1]:
-            index += 1
-        if index == len(gaps):
-            break
-        if t >= gaps[index][0]:
-            yield frame
+def _gap_frames(reader: VideoReader, gaps: list[tuple[float, float]]):
+    """Frames inside the gaps, stopping the pass at the first one after the last gap."""
+    end = max((hi for _, hi in gaps), default=-inf)
+
+    def in_gap_or_after(index: int, t: float) -> bool:
+        return t >= end or any(lo <= t < hi for lo, hi in gaps)
+
+    return takewhile(lambda f: f[1] < end, reader.frames(wanted=in_gap_or_after))
 
 
 def supplement_color_runs(
@@ -86,7 +86,8 @@ def supplement_color_runs(
     if len(counted) < 2 or not gaps:
         return base
     with VideoReader(video) as reader:
-        frames = _practice_frames(reader, base)
+        # Colors are learned at detections, so no other frame is needed.
+        frames = _practice_frames(reader, base, {d.frame_idx for d in detections})
         profiles = discover_profiles(frames, detections,
                                      [a for a in base.arcs if a.id in counted], support_arcs=base.arcs)
         if "decoded_end_exclusive_t" not in base.meta:
@@ -102,7 +103,7 @@ def supplement_color_runs(
     def replay(enrollment: list[BallProfile]) -> SessionResult:
         nonlocal base, gaps
         with VideoReader(video) as reader:
-            colors = list(registered_proposals(_in_gaps(reader.frames(), gaps), enrollment,
+            colors = list(registered_proposals(_gap_frames(reader, gaps), enrollment,
                                                profile_merge_fraction=.75))
             base = _record_span(base, reader)
         gaps = uncovered_intervals(base, _recovery_end(base))
@@ -201,7 +202,7 @@ def supplement_registered_runs(
     if not gaps:
         return base
     with VideoReader(video) as reader:
-        colors = list(registered_proposals(_in_gaps(reader.frames(), gaps), profiles,
+        colors = list(registered_proposals(_gap_frames(reader, gaps), profiles,
                                            profile_merge_fraction=.75))
         base = _record_span(base, reader)
     gaps = uncovered_intervals(base, _recovery_end(base))
