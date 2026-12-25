@@ -342,11 +342,10 @@ def analyze_detections(
 ) -> SessionResult:
     """Count a recording, or analyze a rolling window with causal fragment recovery."""
     cfg = config or AnalyzeConfig()
-    if not dets:
-        return SessionResult()
-
     n_raw = len(dets)
     dets = cluster_detections(dets, merge_dist=cfg.cluster_merge_dist)
+    if not dets:
+        return SessionResult()
 
     extract = partial(
         extract_arcs, dets, g_range=cfg.g_range, resid_tol=cfg.resid_tol,
@@ -442,7 +441,8 @@ def analyze_detections(
         result.catches = timed_catches(event_dets, result)
     # n_detections is the RAW input count (pre-clustering), matching
     # oracle_events' meaning of the same key (meschke_import.py) so the two
-    # are comparable; n_detections_clustered is the post-clustering count,
+    # are comparable; n_detections_clustered is the post-clustering count
+    # (without the boxes at confidence 0, which clustering leaves out),
     # the merge-rate diagnostic n_detections alone used to conflate with the
     # raw count when this stage briefly rebound `dets` before recording it.
     result.meta["n_detections"] = n_raw

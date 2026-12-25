@@ -31,6 +31,13 @@ def test_zero_merge_dist_is_identity():
     assert cluster_detections(dets, merge_dist=0.0) == dets
 
 
+@pytest.mark.parametrize("merge_dist", [0.0, 0.03])
+def test_boxes_without_confidence_are_left_out(merge_dist):
+    ball, other = _d(0.360, 0.770, 0.3), _d(0.600, 0.400, 0.2)
+    echo, alone = _d(0.363, 0.770, 0.0), _d(0.500, 0.500, 0.0, frame=1, t=0.033)
+    assert cluster_detections([echo, ball, other, alone], merge_dist=merge_dist) == [ball, other]
+
+
 def test_negative_merge_dist_raises():
     dets = [_d(0.360, 0.770, 0.3)]
     import pytest
