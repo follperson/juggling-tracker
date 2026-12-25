@@ -318,6 +318,28 @@ different colors. The background check preserved all 1,091 marks across
 those 432 crossing variants. These are simulated results for replay.
 They do not establish better counting or performance on new cameras.
 
+## Retrying a cascade hidden by a stationary ball
+
+When the tracker finds no flights, try `analyze --recover-noisy-flights`.
+The experimental retry leaves the stationary spot masked. It fits the
+observations on either side of the gap and looks for a throw from the
+receiving hand within one beat. The count stops at the first landing
+without that evidence. A same-size spare can still fool this check.
+
+In a [simulated setup](../tests/test_noisy_recovery.py), a ball stayed
+still for three seconds before 60 throws. At 30 fps with every third
+frame sampled, the retry recovered 57 of 60 catches, up from zero.
+All 57 matched distinct scripted flights. Their times matched the clean
+replay and were 50 ms early against the script. The last three had no
+rethrow. Counting those too gave credit for a missed catch when the
+recording ended just below hand height.
+
+With every fourth frame sampled, the retry still found none. A partial
+run, multiple stationary spots or a stray track can also prevent the
+retry. If you know when setup ended, choosing a start time can recover
+more of the run. These are simulated results. Default and live counting
+are unchanged.
+
 ## Ending before a ball is parked
 
 Holding a ball still after practice can remove earlier detections from

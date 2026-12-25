@@ -258,3 +258,70 @@ def test_flat_flight_requires_evidence_at_both_receptions(options):
 def test_no_stitch_review_for_streaming_or_calibration(options):
     dets = _separate_throws()
     assert analyze_detections(dets, RECOVERY, **options) == analyze_detections(dets, **options)
+
+
+def _after_setup(sim):
+    setup = [Detection(frame_idx=i, t=i / 30, x=.5, y=.35) for i in range(0, 90, 3)]
+    moving = [d.model_copy(update={"frame_idx": d.frame_idx + 120, "t": d.t + 4})
+              for d in sim.detections if d.frame_idx % 3 == 0]
+    return setup, moving
+
+
+def test_parked_apex_retry_only_counts_rethrown_balls(tmp_path):
+    from juggletrack.cli import app
+
+    setup, moving = _after_setup(simulate_cascade(n_throws=60))
+    clean = analyze_detections(moving)
+    assert clean.runs[0].catches == 60
+    rows = setup + moving
+    assert not analyze_detections(rows).arcs
+    assert not analyze_detections(rows, RECOVERY, whole_recording=False).arcs
+    assert not analyze_detections(rows, RECOVERY, recover_merged_flights=False).arcs
+
+    video, stream, out = tmp_path / "setup.mp4", tmp_path / "setup.jsonl", tmp_path / "retry"
+    write_test_video(video, n_frames=34 * 30, size=(64, 48))
+    save_detections_jsonl(rows, stream)
+    result = CliRunner().invoke(app, [
+        "analyze", str(video), "--detections", str(stream), "--out", str(out),
+        "--recover-noisy-flights", "--no-overlay",
+    ])
+    assert result.exit_code == 0, result.output
+    assert "matching rethrow" in result.output
+    replay = SessionResult.model_validate_json((out / "analysis.json").read_bytes())
+    assert [r.catches for r in replay.runs] == [57]
+    assert replay.meta["parked_flights_recovered"] == 57
+    assert not replay.drops
+    assert [c.t for c in reported_catches(replay)] == pytest.approx(
+        [c.t for c in reported_catches(clean)[:57]], abs=1e-9,
+    )
+    # Replace every masked observation with a stationary impostor.
+    # Neither the fits nor the timing pass may use it.
+    swapped = [d.model_copy(update={"x": .5, "y": .35})
+               if .48 <= d.x < .51 and .33 <= d.y < .36 else d for d in rows]
+    retry = analyze_detections(swapped[::-1], RECOVERY)
+    assert retry.arcs == replay.arcs and retry.catches == replay.catches
+    assert all(a.n_points < b.n_points for a, b in zip(retry.arcs, clean.arcs[:57], strict=True))
+
+
+def test_parked_apex_does_not_count_a_final_miss_cut_just_below_the_hand():
+    sim = simulate_cascade(n_throws=8, drop_at_throw=7)
+    setup, moving = _after_setup(sim)
+    # The eighth ball is still falling. End before it reaches the floor.
+    rows = setup + [d for d in moving if d.t <= 4 + sim.missed_catch_t + .09]
+    events = reported_catches(analyze_detections(rows, RECOVERY))
+    assert events
+    assert all(c.t < 4 + sim.missed_catch_t - .14 for c in events)
+
+
+def test_parked_apex_stops_before_a_different_prop_replaces_the_ball():
+    sim = simulate_cascade(n_throws=20)
+    setup, moving = _after_setup(sim)
+    assert analyze_detections(setup + moving, RECOVERY).runs[0].catches == 17
+    # The eighth catch would need a rethrow of the same prop on throw 11.
+    ids = [ball for d, ball in zip(sim.detections, sim.ball_ids, strict=True) if d.frame_idx % 3 == 0]
+    rows = setup.copy()
+    for d, ball in zip(moving, ids, strict=True):
+        side = .04 if ball == 2 and d.t >= 4 + sim.throw_times[10] else .012
+        rows.append(d.model_copy(update={"w": side, "h": side}))
+    retry = analyze_detections(rows, RECOVERY)
+    assert [c.t for c in reported_catches(retry)] == pytest.approx([t + 4 for t in sim.catch_times[:7]], abs=.14)

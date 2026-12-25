@@ -251,7 +251,7 @@ def analyze(
     recover_low_catches: bool = typer.Option(False, "--recover-low-catches",
         help="Experimentally check the video for a low save mistaken for a drop."),
     recover_noisy_flights: bool = typer.Option(False, "--recover-noisy-flights",
-        help="Experimental recovery for noisy flights or separate throws mistaken for one flight."),
+        help="Experimentally recover noisy throws, joined flights or a cascade hidden by a stationary ball."),
     detections: Path | None = typer.Option(
         None, exists=True, dir_okay=False,
         help="Replay saved detections.jsonl instead of running the detector",
@@ -389,6 +389,9 @@ def analyze(
     if session.meta.get("crossing_flights_recovered"):
         typer.echo("Experimental recovery used throws across the body instead of lifts in the hands. "
                    "Check the overlay for missed catches.", err=True)
+    if session.meta.get("parked_flights_recovered"):
+        typer.echo("Experimental recovery tracked throws past a stationary spot. "
+                   "Only catches followed by a matching rethrow count. Check the ending and any slips.", err=True)
     if added := session.meta.get("noisy_flights_recovered"):
         typer.echo(
             f"Experimental recovery added {added} {'catch' if added == 1 else 'catches'}. "
@@ -719,7 +722,6 @@ def eval(
     from juggletrack.eval.metrics import (
         CATCH_ERROR_PASS,
         RUN_IOU_PASS,
-        aggregate_scores,
         evaluate_session,
     )
 
@@ -746,17 +748,16 @@ def eval(
     typer.echo(f"video: {labels.video}")
     if not contact_only:
         report = evaluate_session(session, labels)
-        scores = aggregate_scores([report])
 
-        def fmt(key: str, spec: str) -> str:
-            return "n/a" if scores[key] is None else format(scores[key], spec)
+        def fmt(score: float | None, spec: str) -> str:
+            return "n/a" if score is None else format(score, spec)
 
         typer.echo(f"runs: {report.n_pred_runs} predicted / {report.n_labeled_runs} labeled")
-        typer.echo(f"run boundary IoU>={RUN_IOU_PASS}: {fmt('frac_runs_iou90', '.0%')}")
-        typer.echo(f"catch count within +/-{CATCH_ERROR_PASS}: {fmt('frac_catch_within_1', '.0%')}")
+        typer.echo(f"run boundary IoU>={RUN_IOU_PASS}: {fmt(report.frac_runs_iou90, '.0%')}")
+        typer.echo(f"catch count within +/-{CATCH_ERROR_PASS}: {fmt(report.frac_catch_within_1, '.0%')}")
         typer.echo(
-            f"drops: precision {fmt('drop_precision', '.2f')} "
-            f"recall {fmt('drop_recall', '.2f')} "
+            f"drops: precision {fmt(report.drop_precision, '.2f')} "
+            f"recall {fmt(report.drop_recall, '.2f')} "
             f"(tp={report.drop_tp} fp={report.drop_fp} fn={report.drop_fn})"
         )
         document = report.model_dump()
