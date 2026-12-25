@@ -30,19 +30,21 @@ class RunMatch(BaseModel):
 
 
 class EvalReport(BaseModel):
+    """Scores for one video. A score with an empty denominator is None."""
+
     video: str
     n_labeled_runs: int
     n_pred_runs: int
     matches: list[RunMatch] = Field(default_factory=list)
     unmatched_labeled: list[int] = Field(default_factory=list)
     unmatched_pred: list[int] = Field(default_factory=list)
-    frac_runs_iou90: float
-    frac_catch_within_1: float
+    frac_runs_iou90: float | None
+    frac_catch_within_1: float | None
     drop_tp: int
     drop_fp: int
     drop_fn: int
-    drop_precision: float
-    drop_recall: float
+    drop_precision: float | None
+    drop_recall: float | None
 
 
 def evaluate_session(
@@ -74,8 +76,8 @@ def evaluate_session(
         ))
 
     n_l = len(labels.runs)
-    frac_iou = sum(1 for m in matches if m.iou >= RUN_IOU_PASS) / n_l if n_l else 1.0
-    frac_catch = sum(1 for m in matches if m.catch_error <= CATCH_ERROR_PASS) / n_l if n_l else 1.0
+    frac_iou = sum(1 for m in matches if m.iou >= RUN_IOU_PASS) / n_l if n_l else None
+    frac_catch = sum(1 for m in matches if m.catch_error <= CATCH_ERROR_PASS) / n_l if n_l else None
 
     # Match drops one to one: most matches within drop_tol_s first, smallest time error second.
     pred_drops = np.array([d.t for d in session.drops])
@@ -98,16 +100,15 @@ def evaluate_session(
         frac_runs_iou90=frac_iou,
         frac_catch_within_1=frac_catch,
         drop_tp=tp, drop_fp=fp, drop_fn=fn,
-        drop_precision=tp / (tp + fp) if (tp + fp) else 1.0,
-        drop_recall=tp / (tp + fn) if (tp + fn) else 1.0,
+        drop_precision=tp / (tp + fp) if (tp + fp) else None,
+        drop_recall=tp / (tp + fn) if (tp + fn) else None,
     )
 
 
 def aggregate_scores(reports: list[EvalReport]) -> dict:
     """Pool reports over all labeled runs and drops.
 
-    Unlike EvalReport, which scores an empty set as 1.0, a score with no
-    applicable observations is None rather than a claimed perfect result.
+    As in EvalReport, a score with no applicable observations is None.
     """
     n = sum(r.n_labeled_runs for r in reports)
     catch_ok = sum(m.catch_error <= CATCH_ERROR_PASS for r in reports for m in r.matches)

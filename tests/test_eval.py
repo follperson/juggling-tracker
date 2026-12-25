@@ -73,8 +73,8 @@ def test_drop_precision_recall():
 
 def test_empty_everything():
     rep = evaluate_session(session(), VideoLabels(video="v.mp4"))
-    assert rep.frac_runs_iou90 == 1.0 and rep.frac_catch_within_1 == 1.0
-    assert rep.drop_precision == 1.0 and rep.drop_recall == 1.0
+    assert rep.frac_runs_iou90 is None and rep.frac_catch_within_1 is None
+    assert rep.drop_precision is None and rep.drop_recall is None
 
 
 def test_labels_json_roundtrip(tmp_path):
