@@ -1592,6 +1592,10 @@ def live(
     imgsz: int = typer.Option(640, min=32),
     device: str | None = typer.Option(None),
     display: bool = typer.Option(True, "--display/--no-display"),
+    review_score: bool = typer.Option(
+        False, "--review-score",
+        help="Adjust practice totals after capture stops. Press Enter to finish.",
+    ),
     check_framing: bool = typer.Option(
         False, "--check-framing", help="Experimental webcam warm-up. Z toggles detail, P replays up to two seconds. "
              "Space starts practice.",
@@ -1655,6 +1659,8 @@ def live(
     # digits first so `source` only ever takes the int() branch for what a
     # user actually typed as an ordinary webcam index.
     src: int | str = int(source) if source.isascii() and source.isdigit() else source
+    if review_score and not display:
+        raise typer.BadParameter("requires a display", param_hint="--review-score")
     if check_framing and (not isinstance(src, int) or not display):
         raise typer.BadParameter("requires a webcam and display", param_hint="--check-framing")
     # S7: --detections replays a saved detections.jsonl keyed by frame_idx
@@ -1795,6 +1801,7 @@ def live(
         final, fps = run_live(
             src, detector, config=config,
             display=display, max_frames=max_frames, practice=practice,
+            **({"review_score": True} if review_score else {}),
             **({"check_framing": True} if check_framing else {}),
             **({"preview_catches": True} if preview_catches else {}),
             **({"recovery_profiles": profiles, "recovery_after": live_recovery_after} if profiles else {}),

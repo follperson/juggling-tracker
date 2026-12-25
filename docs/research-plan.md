@@ -362,3 +362,40 @@ the first confirmation time for every loss and all 560 catch reports.
 The 80 replays varied frame rate, restart time, hand height and which
 runs contained a miss. They come from one generator. These checks cover
 repeat reports, not accuracy across jugglers.
+
+## A short fall after contact (#133)
+
+At a low frame rate, the ball can touch the hand and fall out of view
+in five sightings. A path starting at the first sighting can miss the
+last one. In a simulated 25 fps cascade with detections on alternate
+frames, the experimental persistent matcher credited 11 catches and
+missed the drop. There were ten secure catches.
+
+When no single path has five sightings, persistent matching now checks
+for two four-frame paths that start near contact. They must agree on
+the same three intervening detections. The combined path still has to
+pass the speed, gravity and hand checks. The tracker looks for a ball
+stopping at either of the last two positions in case another ball
+supplied the fifth sighting.
+
+The simulation now gives ten catches and one drop. In a second version
+the juggler holds the ball at the fourth position while another ball
+passes below it. Skipping the extra stop check lost that catch. With
+the check, all 11 catches remain and there is no drop. These cases
+exercise `live --catch-matching persistent`. The default is unchanged.
+A ball hidden in the hand can still make the association ambiguous.
+
+## Correcting a score after the last frame
+
+Some drops become final only when the camera stops. During the last run,
+`d` has no effect and no further break follows. With `live --review-score`,
+the camera releases before the juggler adjusts the final practice score.
+
+In 40 simulated endings at five frame rates, the tracker reported one
+drop at shutdown in every case. Half were low saves and half were losses.
+Using the existing break controls gave 20 correct practice totals.
+A scripted `d` on each known save brought that to 40. The 200 automatic
+catch reports, their issue times and the automatic drop timelines stayed
+identical. The script knew which balls were saved. This measures whether
+a juggler can correct the score, and leaves automatic recognition untested
+beyond these cases.
