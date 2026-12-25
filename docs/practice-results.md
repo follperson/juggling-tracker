@@ -342,11 +342,26 @@ replay and were 50 ms early against the script. The last three had no
 rethrow. Counting those too gave credit for a missed catch when the
 recording ended just below hand height.
 
-With every fourth frame sampled, the retry still found none. A partial
-run, multiple stationary spots or a stray track can also prevent the
-retry. If you know when setup ended, choosing a start time can recover
-more of the run. These are simulated results. Default and live counting
-are unchanged.
+Sampling every fourth frame left some throws with only three observations
+before the gap. The tracker projected the ball upward past the turn and
+lost the descent. When both earlier attempts fail, the retry now uses
+those three positions to predict the turn. It needs at least three more
+positions on the way down and stops before a ball falls below every
+observed launch, even if another ball leaves that hand.
+
+At all four starting offsets, the retry went from zero to **57 of 60**
+distinct scripted catches, 50–67 ms early. A narrower cascade went from
+zero to 21 of 24 at each offset. Each match required a unique trajectory
+within 12 pixels over at least six frames by median distance and a catch
+within 140 ms. These offsets repeat the same two simulations.
+
+The improvement was sensitive to position noise. Only one of 16 separately
+scripted cases improved, a 24 fps cascade sampled every third frame
+(0 to 21 of 24). The other 15 stayed the same, including all four missed
+receptions. Without the stationary ball, the original 30 fps example at
+stride four still gave seven reports that matched no scripted flight.
+Try a smaller stride before relying on that count. These are simulations.
+Default and live counting are unchanged.
 
 ## Ending before a ball is parked
 

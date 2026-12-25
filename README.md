@@ -482,8 +482,10 @@ change the start, end and timing of the run.
 If a ball held still during setup hid the tops of your throws, the same
 option can retry an analysis that found no flights. It looks for an
 alternating cascade with clear paths on both sides of the stationary
-spot. It counts only the stretch where each landing is followed by a
-matching throw from that hand. Expect the last few catches to be missing.
+spot. If you sampled every fourth frame, it can use as few as three
+positions on the way up and three on the way down. It stops at the first
+landing without a matching throw from that hand. Expect the last few
+catches to be missing. If the paths are too sparse, try a smaller stride.
 Another ball of the same size can still look like a rethrow. Check the
 video before trusting the count.
 [Simulated setup replay](docs/practice-results.md#retrying-a-cascade-hidden-by-a-stationary-ball)
