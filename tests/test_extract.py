@@ -1644,7 +1644,7 @@ def test_static_filter_matches_reference(monkeypatch):
         # Boxes beside the spots move from cell to cell, some of them on a cell's edge.
         x, y = (spots[rng.integers(0, 6, 200)] + rng.normal(0, 0.02, (200, 2))).round(2).T
         dets = [Detection(frame_idx=i, t=t[i], x=x[i], y=y[i]) for i in rng.permutation(200)]
-        cell, max_span_s = rng.choice([0.03, 0.05, 0.2]), rng.choice([0.25, 0.5, 2.0])
+        cell, max_span_s = rng.choice([0.03, 0.05, 0.2]), rng.choice([-1.0, 0.0, 0.25, 0.5, 2.0])
         moving = filter_static_detections(dets, cell=cell, max_span_s=max_span_s)
         assert [id(d) for d in moving] == [
             id(d) for d in _ref_filter_static_detections(dets, cell, max_span_s)]
@@ -2082,6 +2082,49 @@ def test_fast_paths_spare_most_fit_arc_calls(cloud, monkeypatch):
     merge = count(_merge_pass, arr, arcs, 0.02)
     merge_ref = count(_ref_merge_pass, arr, arcs, 0.02)
     assert merge <= merge_ref / 3, (merge, merge_ref)
+
+
+def _doubtful_tail(seed, ratio, bend=0.01):
+    """The hardest union known for the closed form: a box, three certain ones
+    microseconds apart, and a long tail whose confidence is ``ratio`` times lower.
+    y is one parabola, and x leaves a line by ``bend`` times the time squared."""
+    rng = np.random.default_rng(seed)
+    t = np.concatenate([[0.0], rng.uniform(2e-4, 2e-3) + 1.5e-6 * np.arange(3),
+                        0.19 + 0.15 * np.arange(rng.integers(8, 31))])
+    y = 0.9 - rng.uniform(0.3, 0.8) * t + rng.uniform(0.05, 0.15) * t**2
+    x = 0.4 + rng.uniform(-0.2, 0.2) * t + bend * t**2
+    w = np.full(len(t), 1 / ratio)
+    w[0], w[1:4] = ratio ** -rng.uniform(0.35, 0.65), 1
+    return np.column_stack([t, x, y, w])
+
+
+def _x_rmse(arr):
+    return np.sqrt(np.mean(x_residuals(fit_arc(arr), arr) ** 2))
+
+
+@pytest.mark.parametrize("ratio", [10**3.9, 10**6.9])
+def test_the_closed_form_stays_within_its_margin_where_it_decides(ratio):
+    merged, decided = 0, 0
+    for seed in range(100):
+        arr = _doubtful_tail(seed, ratio)
+        y_rmse, x_max = _prefix_misses(arr, len(arr))
+        margin = _exact_margin(arr)
+        if math.isfinite(margin) and math.isfinite(y_rmse[0]):
+            arc = fit_arc(arr)
+            assert abs(y_rmse[0] - arc.rmse) < margin / 10
+            assert abs(x_max[0] - x_residuals(arc, arr).max()) < margin / 10
+            decided += 1
+
+        # x misses its line by just less than a merge allows, then by just more.
+        limit = 0.01 * 2 * 0.02 / _x_rmse(arr)
+        for bend in (limit * (1 - 1e-7), limit * (1 + 1e-7)):
+            arr = _doubtful_tail(seed, ratio, bend)
+            halves = [fit_arc(arr[:4]), fit_arc(arr[4:])]
+            union = _merge_pass(arr, halves, 0.02)
+            assert union == _ref_merge_pass(arr, halves, 0.02)
+            merged += len(union) == 1
+    assert 0 < merged < 200
+    assert decided == (100 if ratio < 1e4 else 0)
 
 
 @pytest.mark.parametrize("bound", ["weight-ratio", "timestamp-gap"])

@@ -127,7 +127,7 @@ def _is_static(txy: np.ndarray, cell: float, max_span_s: float) -> np.ndarray:
     run_start = t[new_run][np.cumsum(new_run) - 1]
     cell_of = np.cumsum(new_cell) - 1
     parked = np.zeros(cell_of[-1] + 1, dtype=bool)
-    parked[cell_of[t - run_start > max_span_s]] = True
+    parked[cell_of[~new_run & (t - run_start > max_span_s)]] = True
     static = np.empty(len(txy), dtype=bool)
     static[order] = parked[cell_of]
     return static
@@ -421,10 +421,12 @@ _EXACT_MARGIN = 1e-7
 # coordinate scale: the closed-form statistics stay within 3e-10 of fit_arc's
 # above 1e-6 but reach 4e-7 by 1e-9, and real-session fits sit at 3e-6 and up.
 _MIN_REL_DET = 1e-6
-# Fuzzing found the closed-form solve and fit_arc disagreeing only beyond these
-# bounds, where neither is accurate; points beyond them go to fit_arc.
+# Beyond these bounds the closed-form solve is too inaccurate to decide, so the
+# points go to fit_arc. The worst case known is a few certain boxes microseconds
+# apart among many doubtful ones. It is off by up to 2% of the margin at a weight
+# ratio of 1e4, and by many margins at 1e7.
 _MIN_DISTINCT_DT = 1e-6
-_MAX_WEIGHT_RATIO = 1e7
+_MAX_WEIGHT_RATIO = 1e4
 
 
 def _exact_margin(pts: np.ndarray) -> float:
@@ -1359,6 +1361,10 @@ def _merge_pass(
     acceptance bound by more than ``margin`` (`_exact_margin` of ``arr``) is
     rejected without fit_arc; every other union takes fit_arc's acceptance test
     unchanged.
+
+    Live analysis remembers whether two arcs merge, by the arcs, their rows and
+    the settings of the fit. A rule that reads anything else must go into that
+    key, or be tested outside the remembered step.
     """
     arcs = sorted(arcs, key=lambda a: a.t_start)
     margin = _exact_margin(arr) if margin is None else margin
