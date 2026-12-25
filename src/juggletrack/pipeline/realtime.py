@@ -58,9 +58,6 @@ _SAME_PLACE = 0.1
 # shorter half flight. In a seven-ball cascade seen from the side, the next
 # ball's apex can come within a quarter of a half flight at the same place.
 _SAME_APEX_TIME = 0.125
-# Drop signals from what the ball did after it passed the hand. The other
-# signals depend on the hand line, which later throws can move.
-_SEEN_FALL = frozenset({"tracked_descent", "bounce"})
 
 
 def _fit_key(arc: Arc) -> tuple[float, ...]:
@@ -931,12 +928,12 @@ class RealtimeAnalyzer:
         first seen in the same cycle both count. A ball that leaves the top of
         the frame is fitted once rising and once falling, and the fall stays in
         the window after the rise has left it, so flights are kept for two windows.
-        A flight that was confirmed as a drop and seen to fall or bounce is never a catch.
+        A flight whose fall past the hand was confirmed as a drop is never a catch.
         """
         prior = self._issued_flights[kind] = [
             o for o in self._issued_flights[kind] if o.arc.t_end >= self._now - 2 * self.cfg.window_s]
         falls = [k for d, k in self._issued_drops
-                 if k is not None and _SEEN_FALL.intersection(d.signals)] if kind == "catch" else []
+                 if k is not None and "tracked_descent" in d.signals] if kind == "catch" else []
         accepted = [i for i, o in enumerate(observations) if o.event.t <= horizon + _CLOCK_EPS_S
                     and not any(self._same_event(o, k) for k in prior)
                     and not any(self._same_flight(o, k) for k in falls)]
