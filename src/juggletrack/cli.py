@@ -398,6 +398,9 @@ def analyze(
             "Check the overlay for slips or duplicate balls.",
             err=True,
         )
+    if session.meta.get("hidden_drop_found"):
+        typer.echo("Experimental recovery changed one catch to a drop. "
+                   "Check the video for a save or another ball.", err=True)
     if stride > 1 and not any(run.catches for run in session.runs):
         if not warned:
             typer.echo(f"warning: --stride {stride} produced no catches.", err=True)

@@ -518,12 +518,15 @@ def analyze_detections(
     marked = mark_missed_flights(
         event_dets, result.arcs, result.hand_line_y, cfg.resid_tol, join_short_falls=join_short_falls,
     )
-    if (revisit and len(result.runs) == 1 and not result.drops and result.catches is None
-            and not any(a.missed_fall_t is not None for a in marked)):
+    missed = any(a.missed_fall_t is not None for a in marked)
+    if revisit and len(result.runs) == 1 and not result.drops and not missed:
         from juggletrack.arcs.parked_fall import mark_parked_fall
 
         marked = mark_parked_fall(result, event_dets, cfg)
-    if any(a.missed_fall_t is not None for a in marked):
+        missed = any(a.missed_fall_t is not None for a in marked)
+        if missed:
+            result.meta["hidden_drop_found"] = 1
+    if missed:
         meta = result.meta
         result = _events_from_arcs(marked, t_last, cfg, hand_line_override=result.hand_line_y)
         result.meta.update(meta)
