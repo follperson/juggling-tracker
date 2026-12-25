@@ -21,8 +21,13 @@ def _throw_gaps(times: list[float]) -> np.ndarray:
 
 
 def estimate_period(throws: list[ThrowEvent], default: float = 0.5) -> float:
-    gaps = _throw_gaps([e.t for e in throws])
-    return float(np.median(gaps)) if len(gaps) >= 2 else default
+    times = sorted(e.t for e in throws)
+    gaps = _throw_gaps(times)
+    if len(gaps) >= 2:
+        return float(np.median(gaps))
+    # Two balls together and a third one after a long wait: the default would
+    # split them, and two throws are too few for a run.
+    return max(default, float(np.median(np.diff(times)))) if len(times) >= 3 else default
 
 
 def arc_landing_t(arc: Arc, hand_line: float) -> float:

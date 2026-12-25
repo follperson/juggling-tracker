@@ -9,10 +9,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from juggletrack.arcs.extract import (
     ARC_DEDUP_OVERLAP_FRAC,
     ARC_DEDUP_TRAJ_TOL,
-    ball_box,
     dedup_parallel_arcs,
     extract_arcs,
     picture_shape,
+    without_shadows,
 )
 from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, catch_witness_margin
@@ -188,7 +188,7 @@ def _events_from_arcs(
 
 def _supplement_stable_run(
     result: SessionResult, dets: list[Detection], t_last: float, cfg: AnalyzeConfig,
-    *, relink: Callable[[], list[Arc]] | None = None,
+    *, relink: Callable[[], list[Arc]] | None = None, used: list[Detection] | None = None,
 ) -> SessionResult:
     """Add witnessed flights without joining streaks or replacing an existing fit."""
     from juggletrack.arcs.recover import (
@@ -215,6 +215,12 @@ def _supplement_stable_run(
         augmented = accept_stable_flights(
             arcs, proposals, hand, resid_tol=cfg.resid_tol, min_points=cfg.min_points,
             min_duration=cfg.min_duration, cohort=cohort, shape=picture_shape(dets),
+        )
+        # The proposals come from the boxes alone, so they hold every shadow
+        # that dedup_parallel_arcs dropped.
+        augmented = without_shadows(
+            augmented, len(arcs), used or [], overlap_frac=cfg.arc_dedup_overlap_frac,
+            traj_tol=cfg.arc_dedup_traj_tol,
         )
     else:
         augmented = recover_relinked_flights(arcs, proposals, dets, hand, run, cfg, cohort)
@@ -363,11 +369,12 @@ def analyze_detections(
     revisit = whole_recording and cfg.recover_noisy_flights and recover_merged_flights
     before_stitch: list[Arc] = []
     before_gravity: list[Arc] = []
-    initial = (extract(before_stitch=before_stitch, before_gravity=before_gravity)
-               if revisit else extract())
+    used: list[Detection] = []
+    initial = (extract(before_stitch=before_stitch, before_gravity=before_gravity, used=used)
+               if revisit else extract(used=used))
     dedup = partial(dedup_parallel_arcs, overlap_frac=cfg.arc_dedup_overlap_frac,
                     traj_tol=cfg.arc_dedup_traj_tol)
-    arcs = dedup(initial, ball=ball_box(dets))
+    arcs = dedup(initial, dets=used)
     if rejected_parallel is not None and len(arcs) < len(initial):
         kept_ids = {a.id for a in arcs}
         rejected_parallel.extend(a for a in initial if a.id not in kept_ids)
@@ -398,7 +405,7 @@ def analyze_detections(
     if (whole_recording and len(result.runs) == 1 and not result.drops
             and not result.meta.get("regular_cascade_recovered")):
         if cfg.recover_stable_apexes:
-            result = _supplement_stable_run(result, dets, t_last, cfg)
+            result = _supplement_stable_run(result, dets, t_last, cfg, used=used)
         # Complete ordinary recovery first so the second pass cannot replace it.
         if cfg.recover_noisy_flights and recover_merged_flights:
             result = _supplement_stable_run(
