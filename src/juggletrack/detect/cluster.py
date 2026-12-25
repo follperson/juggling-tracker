@@ -108,8 +108,13 @@ def cluster_detections(dets: list[Detection], *, merge_dist: float) -> list[Dete
 
     Pure and order-independent per frame: the output does not depend on the
     order detections were supplied in, and clustering in one frame never
-    affects another (no cross-frame state). ``merge_dist`` of 0.0 disables
-    clustering entirely (identity, input order preserved).
+    affects another (no cross-frame state). ``merge_dist`` of 0.0 merges
+    nothing (input order preserved).
+
+    Boxes with confidence 0 are left out at every ``merge_dist``. Fits weight
+    a box by its confidence, so such a box supports no flight, and a fit of
+    only such boxes has no solution. Leaving them out here keeps the analysis
+    and the steps that check it afterwards on the same boxes.
 
     Algorithm (greedy, confidence-first, strict-lower-confidence absorption):
     within each frame, sort detections by confidence descending. For each
@@ -138,7 +143,7 @@ def cluster_detections(dets: list[Detection], *, merge_dist: float) -> list[Dete
     if merge_dist < 0.0:
         raise ValueError("merge_dist must be >= 0")
     if merge_dist == 0.0:
-        return list(dets)
+        return [d for d in dets if d.confidence > 0]
     by_frame: defaultdict[int, list[Detection]] = defaultdict(list)
     for d in dets:
         by_frame[d.frame_idx].append(d)
@@ -181,7 +186,8 @@ def _cluster_frame(frame_dets: list[Detection], merge_dist: float) -> list[Detec
     # confidence-weighted mean is still computed, but only once, for the
     # final output position (_merge) -- never fed back into membership
     # testing.
-    ordered = sorted(frame_dets, key=lambda d: (-d.confidence, d.x, d.y))
+    seen = [d for d in frame_dets if d.confidence > 0]
+    ordered = sorted(seen, key=lambda d: (-d.confidence, d.x, d.y))
     clusters: list[list[Detection]] = []
     anchors: list[tuple[float, float, float]] = []  # (x, y, confidence)
 

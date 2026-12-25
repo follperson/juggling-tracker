@@ -292,6 +292,10 @@ def test_floor_check_rejects_competing_boxes_at_the_covered_center(tmp_path):
         for dx in (-0.016, 0.016)
     ]
     assert check_floor(video, dets + extras, original, FLOOR_Y, AnalyzeConfig()) == original
+    # Without confidence they do not compete.
+    faint = [d.model_copy(update={"confidence": 0.0}) for d in extras]
+    checked = check_floor(video, dets + faint, original, FLOOR_Y, AnalyzeConfig())
+    assert checked == check_floor(video, dets, original, FLOOR_Y, AnalyzeConfig()) != original
 
 
 def test_floor_check_rejects_unrelated_clock(tmp_path):
