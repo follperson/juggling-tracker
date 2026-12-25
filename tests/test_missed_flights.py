@@ -87,6 +87,41 @@ def test_persistent_catches_do_not_restore_a_slip_after_a_pause():
     assert analyzer.confirmed_drop_times == (pytest.approx(clip.missed_catch_t, abs=0.1),)
 
 
+@pytest.mark.parametrize("saved", [False, True], ids=["slip", "second-ball"])
+def test_persistent_short_fall_after_contact(saved):
+    """At half rate the first and last sightings fit different four-frame paths."""
+    fps = 25
+    clip, dets = _after_contact(speed=0.24, sideways=0.0, gravity=1.4, fps=fps)
+    contact = round(clip.missed_catch_t * fps)
+    frames = defaultdict(list)
+    for d in dets:
+        if d.frame_idx % 2:
+            continue
+        if d.frame_idx == contact + 10 and d.y > PARAMS.hand_y:
+            # A small localization error near the bottom of the picture.
+            d = d.model_copy(update={"y": d.y + 0.012})
+        frames[d.frame_idx].append(d)
+    if saved:
+        # The hand keeps the ball at the fourth sighting. The fifth box
+        # could continue the fall, but it belongs to another ball.
+        held = max(frames[contact + 8], key=lambda d: d.y)
+        for f in range(contact + 10, contact + 34, 2):
+            frames[f].append(held.model_copy(update={
+                "frame_idx": f, "t": f / fps, "y": held.y + 0.005,
+            }))
+
+    analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching="persistent"))
+    times = []
+    analyzer.on_catch_confirmed = lambda e, arc, hand: times.append(e.t)
+    for f in range(max(frames) + 1 + 4 * fps):
+        analyzer.feed(frames[f], f / fps)
+    analyzer.finalize()
+    expected = clip.catch_times + ([clip.missed_catch_t] if saved else [])
+    assert sorted(times) == pytest.approx(sorted(expected), abs=0.1)
+    drops = [] if saved else [clip.missed_catch_t]
+    assert analyzer.confirmed_drop_times == pytest.approx(drops, abs=0.1)
+
+
 def test_the_fall_is_one_drop_and_no_throw_when_the_other_balls_go_on():
     clip, dets = _after_contact(speed=0.3, sideways=0.0, goes_on=True)
     result = analyze_detections(dets)
