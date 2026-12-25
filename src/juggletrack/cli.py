@@ -2440,6 +2440,9 @@ def propose_colors(
     ballistic_apex: bool = typer.Option(
         False, help="Experimental: five-position color apex witness; camera and carry artifacts remain",
     ),
+    separate_neighbors: bool = typer.Option(
+        False, help="Experimental: follow a ball across a one-frame gap beside a similar color.",
+    ),
     merge_overlapping_profiles: bool = typer.Option(
         False, help="Experimental: merge nearby proposals from overlapping hue profiles; may miss balls",
     ),
@@ -2453,6 +2456,8 @@ def propose_colors(
 
     try:
         _check_report_output(out, [video, *profile])
+        if separate_neighbors and (ballistic_apex or merge_overlapping_profiles):
+            raise ValueError("--separate-neighbors cannot combine with other proposal modes")
         if ballistic_apex and merge_overlapping_profiles:
             raise ValueError("--ballistic-apex cannot combine with --merge-overlapping-profiles")
         profiles = []
@@ -2477,6 +2482,7 @@ def propose_colors(
                 proposals = registered_proposals(
                     frames(), profiles,
                     profile_merge_fraction=.75 if merge_overlapping_profiles else 0.,
+                    separate_neighbors=separate_neighbors,
                 )
             save_detections_jsonl(proposals, path)
             if not decoded:

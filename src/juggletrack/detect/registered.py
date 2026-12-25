@@ -107,7 +107,7 @@ class _Candidate:
     confirmed: bool = False
 
 
-def _components(frame, previous, profiles, index, t):
+def _components(frame, previous, profiles, index, t, *, separated=None):
     import cv2
 
     height, width = frame.shape[:2]
@@ -122,29 +122,59 @@ def _components(frame, previous, profiles, index, t):
     for profile_id, profile in enumerate(profiles):
         radius = profile.radius_fraction * min(h, w)
         hue, saturation, value = cv2.split(cv2.LUT(hsv, _color_table(profile)))
-        mask = cv2.min(cv2.min(hue, saturation), value)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        raw = cv2.min(cv2.min(hue, saturation), value)
+        mask = cv2.morphologyEx(raw, cv2.MORPH_CLOSE, kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         _, labels, stats, centers = cv2.connectedComponentsWithStats(mask)
-        for label, (x, y, bw, bh, area) in enumerate(stats[1:], 1):
-            if (not .25*math.pi*radius**2 <= area <= 4*math.pi*radius**2
-                    or min(bw, bh) < 3 or max(bw, bh) > 4*radius
-                    or max(bw/bh, bh/bw) > 3.2 or area/(bw*bh) < .25):
-                continue
-            x0, x1 = max(0, x-bw//2), min(w, x+bw+bw//2)
-            y0, y1 = max(0, y-bh//2), min(h, y+bh+bh//2)
-            ring_count = np.count_nonzero(mask[y0:y1, x0:x1]) - np.count_nonzero(
-                mask[y:y+bh, x:x+bw])
-            ring_fraction = ring_count/max(1, (x1-x0)*(y1-y0)-bw*bh)
-            if ring_fraction > .5 or area/(bw*bh) < 1.6*max(.01, ring_fraction):
-                continue
-            cx, cy = centers[label]
-            detection = Detection(frame_idx=index, t=t, x=float(cx/w), y=float(cy/h),
-                                  w=float(bw/w), h=float(bh/h), confidence=1.)
-            region = np.s_[y:y+bh, x:x+bw]
-            moving = bool(np.mean(diff[region][labels[region] == label] > 18) >= .06)
+        for _, detection, moving in _regions(mask, labels, stats, centers, radius, diff, index, t):
             candidates.append(_Candidate(detection, radius/scale, moving, profile_id))
+        if separated is None:
+            continue
+        # Closing can join a ball across a small gap to a much larger object.
+        # Reconsider only pixels of components rejected as too large.
+        large = {i for i, (_, _, bw, bh, area) in enumerate(stats[1:], 1)
+                 if max(bw, bh) > 4*radius or area > 4*math.pi*radius**2}
+        if not large:
+            continue
+        _, parts, sizes, points = cv2.connectedComponentsWithStats(raw)
+        for part, detection, moving in _regions(raw, parts, sizes, points, radius, diff, index, t):
+            x, y, bw, bh, _ = sizes[part]
+            region = np.s_[y:y+bh, x:x+bw]
+            pixels = parts[region] == part
+            merged = labels[region][pixels]
+            merged = merged[merged != 0]
+            if not merged.size or merged[0] not in large or np.any(merged != merged[0]):
+                continue
+            # Require a round silhouette. A square accent on a sleeve can
+            # otherwise occupy precisely the missing position for one frame.
+            yy, xx = np.nonzero(pixels)
+            cx, cy = points[part]
+            limit = math.sqrt(len(xx)/math.pi) + math.sqrt(.5)  # half a pixel diagonal
+            if np.max((xx+x-cx)**2 + (yy+y-cy)**2) <= limit**2:
+                separated.append(_Candidate(detection, radius/scale, moving, profile_id))
     return candidates, gray
+
+
+def _regions(mask, labels, stats, centers, radius, diff, index, t):
+    h, w = mask.shape
+    for label, (x, y, bw, bh, area) in enumerate(stats[1:], 1):
+        if (not .25*math.pi*radius**2 <= area <= 4*math.pi*radius**2
+                or min(bw, bh) < 3 or max(bw, bh) > 4*radius
+                or max(bw/bh, bh/bw) > 3.2 or area/(bw*bh) < .25):
+            continue
+        x0, x1 = max(0, x-bw//2), min(w, x+bw+bw//2)
+        y0, y1 = max(0, y-bh//2), min(h, y+bh+bh//2)
+        ring_count = np.count_nonzero(mask[y0:y1, x0:x1]) - np.count_nonzero(
+            mask[y:y+bh, x:x+bw])
+        ring_fraction = ring_count/max(1, (x1-x0)*(y1-y0)-bw*bh)
+        if ring_fraction > .5 or area/(bw*bh) < 1.6*max(.01, ring_fraction):
+            continue
+        cx, cy = centers[label]
+        detection = Detection(frame_idx=index, t=t, x=float(cx/w), y=float(cy/h),
+                              w=float(bw/w), h=float(bh/h), confidence=1.)
+        region = np.s_[y:y+bh, x:x+bw]
+        moving = bool(np.mean(diff[region][labels[region] == label] > 18) >= .06)
+        yield label, detection, moving
 
 
 def _duplicate(a, b):
@@ -157,6 +187,11 @@ def _duplicate(a, b):
 
 
 def _confirm(window, width, height):
+    for a, center, c in _witnesses(window, width, height):
+        a.confirmed = center.confirmed = c.confirmed = True
+
+
+def _witnesses(window, width, height):
     def point(candidate):
         d = candidate.detection
         return np.array([d.x*width, d.y*height])
@@ -185,7 +220,7 @@ def _confirm(window, width, height):
         if (residual <= (8/15)*radius
                 and np.linalg.norm(point(c)-point(a)) >= .4*radius
                 and sum(v.moving for v in (a, center, c)) >= 2):
-            a.confirmed = center.confirmed = c.confirmed = True
+            yield a, center, c
 
 
 def _confirmed_detections(candidates):
@@ -234,14 +269,17 @@ def _merge_profile_candidates(candidates, width, height, fraction, overlapping_p
 
 def registered_proposals(
     frames: Iterable[tuple[int, float, np.ndarray]], profiles: list[BallProfile],
-    *, profile_merge_fraction: float = 0.0,
+    *, profile_merge_fraction: float = 0.0, separate_neighbors: bool = False,
 ) -> Iterator[Detection]:
-    """Yield chronological, deduplicated offline proposals with two-frame lookahead.
+    """Yield chronological, deduplicated offline proposals.
 
-    At most three candidate frames and one resized grayscale image are retained.
+    The default path uses two-frame lookahead and one previous grayscale image.
     A component needs a coherent, unambiguous three-frame motion witness. This
     rejects static props and repeated frames; it does not classify flight or catch.
     Confidence is a constant proposal flag, not a calibrated probability.
+
+    With ``separate_neighbors``, wait one additional frame to check for
+    a visible component between two already confirmed observations.
 
     ``profile_merge_fraction`` enables experimental suppression across profiles
     with intersecting hue bands, within that fraction of the smaller enrolled
@@ -258,6 +296,8 @@ def registered_proposals(
             or not math.isfinite(profile_merge_fraction)
             or not 0 <= profile_merge_fraction <= 1):
         raise ValueError("profile_merge_fraction must be finite and between zero and one")
+    if separate_neighbors and profile_merge_fraction:
+        raise ValueError("separate_neighbors cannot combine with profile_merge_fraction")
     profiles = list(dict.fromkeys(profiles))
 
     overlapping_profiles = {
@@ -265,12 +305,18 @@ def registered_proposals(
         if i != j and _hue_distance(a.hue, b.hue) <= a.hue_halfwidth+b.hue_halfwidth
     }
 
-    def emit(candidates):
+    rows = _candidate_frames(frames, profiles, separate_neighbors)
+    if separate_neighbors:
+        rows = _fill_gaps(rows)
+    for candidates, _, shape in rows:
         if profile_merge_fraction == 0 or not overlapping_profiles:
-            return _confirmed_detections(candidates)
-        return _merge_profile_candidates(
-            candidates, shape[1], shape[0], profile_merge_fraction, overlapping_profiles)
+            yield from _confirmed_detections(candidates)
+        else:
+            yield from _merge_profile_candidates(
+                candidates, shape[1], shape[0], profile_merge_fraction, overlapping_profiles)
 
+
+def _candidate_frames(frames, profiles, separate_neighbors):
     previous = None
     window = deque()
     shape = None
@@ -285,10 +331,34 @@ def registered_proposals(
             raise ValueError("frame geometry must remain fixed within a recording")
         shape = frame.shape
         last_index, last_t = index, float(t)
-        current, previous = _components(frame, previous, profiles, index, float(t))
-        window.append(current)
+        extra = [] if separate_neighbors else None
+        current, previous = _components(frame, previous, profiles, index, float(t), separated=extra)
+        window.append((current, extra, shape))
         if len(window) == 3:
-            _confirm(window, shape[1], shape[0])
-            yield from emit(window.popleft())
-    for remaining in window:
-        yield from emit(remaining)
+            _confirm([row[0] for row in window], shape[1], shape[0])
+            yield window.popleft()
+    yield from window
+
+
+def _fill_gaps(rows):
+    """Only add an observed component between two independently confirmed points."""
+    left = []
+    pending = None
+    for right, extra, shape in rows:
+        if pending is not None:
+            middle, parts = pending
+            added = []
+            if parts:
+                for a, b, c in _witnesses((left, middle+parts, right), shape[1], shape[0]):
+                    if b not in parts or not (a.confirmed and c.confirmed and b.moving):
+                        continue
+                    if any(_duplicate(b.detection, old.detection) for old in middle):
+                        continue
+                    b.confirmed = True
+                    added.append(b)
+            yield middle+added, None, shape
+            # A recovered point must never support another recovery.
+            left = middle
+        pending = right, extra
+    if pending is not None:
+        yield pending[0], None, shape

@@ -526,6 +526,14 @@ For headless use, replace `--pick` with `--circle X Y R` in upright source
 pixels. Frame numbers start at zero. Repeat `--profile` to use several colors.
 Profiles store numeric color and size, and can be reused across recordings.
 
+If a ball disappears for one frame as it passes a similar-colored sleeve
+or sign, try `balls propose --separate-neighbors` with the same profile.
+The experimental option looks for a round patch of the enrolled color
+separated from the larger object by a visible gap. It needs confirmed
+motion on both sides. Check the result in the overlay, since a moving
+decoration can also look like a ball. Use this option on its own, without
+`--ballistic-apex` or `--merge-overlapping-profiles`.
+
 For an experimental low-rate color pass, add `--ballistic-apex` to `balls propose`.
 It requires five positions around an apex and adjacent-frame foreground contrast.
 It can recover dim props against a similar-colored wall, but camera motion can
