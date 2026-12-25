@@ -5,7 +5,7 @@ from juggletrack.analyze import AnalyzeConfig, analyze_detections
 from juggletrack.arcs.recover import recover_relinked_flights
 from juggletrack.events.catches import reported_catches
 from juggletrack.pipeline.offline import save_detections_jsonl
-from juggletrack.sim import scheduled_flight, simulate_cascade
+from juggletrack.sim import CascadeParams, scheduled_flight, simulate_cascade
 from juggletrack.types import Arc, Detection, Run, SessionResult
 from tests.helpers import write_test_video
 
@@ -401,3 +401,70 @@ def test_parked_apex_stops_before_a_different_prop_replaces_the_ball(stride):
         rows.append(d.model_copy(update={"w": side, "h": side}))
     retry = analyze_detections(rows, RECOVERY)
     assert [c.t for c in reported_catches(retry)] == pytest.approx([t + 4 for t in sim.catch_times[:7]], abs=.14)
+
+
+def test_recover_drop_when_later_holds_hide_the_fall_at_the_hand():
+    slow = CascadeParams(period_s=1.5, dwell_s=.9, g=.25)
+    sim = simulate_cascade(n_throws=24, params=slow, fps=10, drop_at_throw=9, noise=.004,
+                           include_held=True, frame_count=237)
+    ordinary = analyze_detections(sim.detections)
+    assert not ordinary.drops
+    before = reported_catches(ordinary)
+    miss, = [c for c in before if abs(c.t - sim.missed_catch_t) < .14]
+
+    result = analyze_detections(sim.detections, RECOVERY)
+    drop, = result.drops
+    assert drop.arc_id == miss.arc_id
+    assert drop.t == miss.crossing_t
+    assert result.runs[0].end_reason == "drop"
+    assert reported_catches(result) == [c for c in before if c != miss]
+    assert [a for a in result.arcs if a.id != miss.arc_id] == [
+        a for a in ordinary.arcs if a.id != miss.arc_id
+    ]
+    impact = next(a.missed_fall_t for a in result.arcs if a.id == miss.arc_id)
+    assert impact == pytest.approx(sim.drop_t, abs=.1)
+    assert analyze_detections(sim.detections, RECOVERY, whole_recording=False) == (
+        analyze_detections(sim.detections, whole_recording=False)
+    )
+
+
+@pytest.mark.parametrize("case", [
+    "continuous", "missing", "larger_spare", "same_area", "visible_save", "inward_save", "cut",
+])
+def test_parked_fall_needs_one_unambiguous_path_from_hand_to_bounce(case):
+    slow = CascadeParams(period_s=1.5, dwell_s=.9, g=.25)
+    sim = simulate_cascade(n_throws=24, params=slow, fps=10, drop_at_throw=9, noise=.001)
+    rows = []
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        # Ball 1 reaches the hand at 17.6. A spare emerging below it
+        # can look like a continuation of that flight.
+        tail = ball == 1 and d.t > sim.missed_catch_t
+        if tail and ((case == "missing" and d.frame_idx == 179)
+                     or (case == "cut" and d.t > sim.drop_t)):
+            continue
+        w = h = .016
+        if case == "larger_spare":
+            # A missing size at the last incoming sample cannot be
+            # allowed to hide the difference between the two balls.
+            if d.frame_idx == 175:
+                w = h = 0.
+            if tail:
+                w = h = .05
+        if case == "same_area" and tail:
+            w, h = 2 * w, h / 2
+        rows.append(d.model_copy(update={"w": w, "h": h}))
+    if case in ("visible_save", "inward_save"):
+        # The caught ball comes back into view above the hand or by the body.
+        x, y = (.412, .575) if case == "visible_save" else (.505, .605)
+        rows.extend(Detection(frame_idx=f, t=f / 10, x=x, y=y, w=.016, h=.016)
+                    for f in range(179, 186))
+    rows.extend(Detection(frame_idx=f, t=f / 10, x=.409, y=.65, w=.016, h=.016)
+                for f in range(200, 222))
+    rows.sort(key=lambda d: d.t)
+    ordinary = analyze_detections(rows)
+    assert not ordinary.drops
+    result = analyze_detections(rows, RECOVERY)
+    if case == "continuous":
+        assert [d.t for d in result.drops] == pytest.approx([sim.missed_catch_t], abs=.14)
+    else:
+        assert result == ordinary

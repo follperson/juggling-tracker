@@ -98,6 +98,32 @@ A crowded hand can still hide a switch. The results cover the scripted
 exchanges. We have no evidence yet of a gain across jugglers. Default
 analysis and live counting are unchanged.
 
+### When a later hold hides a drop
+
+A ball held still at the end of practice can make the tracker ignore that
+spot throughout the video. An earlier throw can then look caught even
+when the ball kept falling. With `analyze --recover-noisy-flights`, a
+single run with no reported drops gets one more check. The original
+detections must show one path through the gap to a low bounce, with
+at least three observations after the gap. A competing ball, even one
+back near the body, or a change in box dimensions can veto the correction. The drop uses
+the original hand crossing time. The default and live paths are unchanged.
+
+On [slow-motion simulations](../tests/test_noisy_recovery.py) at 10 fps,
+the option detected **7 of 12 drops before this check and 12 of 12
+afterward**. The five false catches disappeared. All 132 other catches
+kept their paths and times. These were seeds 0–5 at two noise levels
+(0.001 and 0.004), with held balls visible for three seconds after the
+last reception. The drop times were about 100 ms early. We required the
+right flight and a time within 140 ms. At 15 and 30 fps the option
+already detected all 12 drops at each rate.
+
+This is a separate reproduction of [#50](https://github.com/follperson/juggling-tracker/issues/50).
+With the bounce removed from 12 simulations, all 12 misses still counted
+as catches. Two identical balls changing places out of view can also
+look like one continuous path. We have no evidence of improved accuracy
+on new performers.
+
 ## Checking clearance on a new camera
 
 A small gap above the ball can disappear when a webcam image is reduced to
