@@ -569,7 +569,8 @@ recording is counted first as if there were no second balls. Then `_with_second_
 looks once more for missed flights. Those are frequent when the camera is far away: in 48 simulated
 recordings with a picture 4 to 6 m high, this second look finds 24 more of 1,712 catches. The new
 count stands only if each earlier catch and drop is still there within 0.07 s and no run is split. So
-the rule can add to the count of a whole recording and take nothing from it.
+second balls can add to the count of a whole recording and take nothing from it. The longer period
+acts before that, already in the first count.
 
 **Why 1.5 ball widths.** On the 36 labelled clips, `dedup_parallel_arcs` dropped 105 pairs offline
 and 713 live that were two boxes on one ball. They were at most 1.05 and 1.18 widths apart. The 207
@@ -580,18 +581,20 @@ separate the two cases. In the median pair, the second box on one ball is there 
 offline and in 78% live.
 
 **Why 0.07 s.** The limit was chosen between 0.07 and 0.1 by a rule written down before the runs,
-with the change of the period alone. The table shows right catches in 48 simulated recordings in
-which one hand throws 70 to 90 ms after the other, 1,728 catches:
+with the change of the period alone. Part of the result for close hands was known by then. The table
+shows right catches in 48 simulated recordings in which one hand throws 70 to 90 ms after the other,
+1,728 catches:
 
 | | Before | 0.07 s | 0.1 s |
 |---|---:|---:|---:|
 | Offline | 535 | 1,255 | 1,471 |
 | Live | 1,366 | 1,367 | 1,334 |
 
-So 0.07 gives up 216 offline catches that 0.1 finds. It keeps live catches that 0.1 loses when the
-hands are close together, and it moves the period of fewer ordinary runs away from the true beat (64
-against 75). With 0.1, two more false live drops in `ss441_id_013` would go. At delays of up to 50 ms
-both limits count the same.
+The rule asked first how many right catches each limit loses at these delays. That is 5 with 0.07 and
+38 with 0.1, all live and with the hands close together. The difference was just under the 1% of the
+landings that the rule asked for. So the period decided: 0.07 moves it away from the true beat in 64
+runs, 0.1 in 75. The price is 216 offline catches that 0.1 finds, and two false live drops in
+`ss441_id_013` that 0.1 removes. At delays of up to 50 ms both limits count the same.
 
 **Why the confidence, and why 2/3.** A shadow moves with its ball and can keep a larger gap. In one
 labelled clip, with the boxes of a more sensitive detector, a second flight stayed 1.5 to 1.8 widths
@@ -644,14 +647,15 @@ have a confidence of 0.1 to 0.5.
 | Simulated recordings | Catches | Offline before | Offline now | Live before | Live now |
 |---|---:|---:|---:|---:|---:|
 | 28 of double throws | 1,008 | 396 (0) | 820 (0) | 692 (0) | 814 (2) |
-| 384 of 48 kinds, drawn after the rule was fixed | 12,960 | 10,954 (464) | 12,433 (469) | | |
-| 42 of 14 kinds, drawn after the rule was fixed | 1,512 | | | 1,239 (2) | 1,406 (3) |
-| 20 cascades, shadow 1.3 to 2 widths beside each ball | 720 | 652 (53) | 652 (55) | 652 (24) | 673 (15) |
+| 384 of 48 kinds, drawn later | 12,960 | 10,954 (464) | 12,433 (469) | | |
+| 42 of 14 kinds, drawn later | 1,512 | | | 1,239 (2) | 1,406 (3) |
+| 20 cascades, shadow 1.3 to 2 widths beside each ball | 720 | 652 (53) | 652 (55) | 653 (23) | 673 (15) |
 | 20 cascades, shadow 2 to 3 widths beside each ball | 720 | 667 (121) | 667 (124) | 664 (94) | 689 (85) |
 
 The 48 kinds are double throws with one and two balls in each hand, cascades, fountains and one ball
 alone, each with and without second boxes. The confidences come from real flights. In no recording
-does offline analysis count fewer right catches than before.
+does offline analysis count fewer right catches than before. The recordings called later were drawn
+when the limit for the gaps was 0.1 s, before the last repairs. No limit was chosen on them.
 
 With the default detector, no catch on the 36 labelled clips is gained or lost. False drops go from
 2 to 1 offline and from 17 to 13 live, because two throws at one moment no longer shorten the
@@ -675,6 +679,11 @@ offline analysis 10, before 8.
 - In a whole recording, some of these shadows count too. In 40 simulated cascades in which the
   detector is as sure of the shadow as of the ball, false catches rise from 174 to 228 offline and
   from 115 to 234 live. With a weaker shadow they go from 174 to 179 and from 117 to 100.
+- Live counting also loses real catches beside a shadow: six in five of these 80 recordings. All 80
+  together go from 2,626 to 2,716 of 2,880.
+- The longer period can hide a real drop. In 592 simulated recordings, most of them slow throws with
+  a drop, two right drops are lost and seven are found that were missing. In the two, pairs are thrown
+  together beside a shadow or a reflection. Their catches go from 2 to 13 of 12, and from 2 to 7 of 8.
 - In a whole recording, a second image of the ball that lags by 33 to 67 ms counts too. Its gap
   changes with the speed of the ball, like the gap of a real ball. In 20 simulated recordings with
   368 catches the false ones rise from 0 to 169. None of 1,367 pairs of flights in the saved videos
