@@ -722,7 +722,6 @@ def eval(
     from juggletrack.eval.metrics import (
         CATCH_ERROR_PASS,
         RUN_IOU_PASS,
-        aggregate_scores,
         evaluate_session,
     )
 
@@ -749,17 +748,16 @@ def eval(
     typer.echo(f"video: {labels.video}")
     if not contact_only:
         report = evaluate_session(session, labels)
-        scores = aggregate_scores([report])
 
-        def fmt(key: str, spec: str) -> str:
-            return "n/a" if scores[key] is None else format(scores[key], spec)
+        def fmt(score: float | None, spec: str) -> str:
+            return "n/a" if score is None else format(score, spec)
 
         typer.echo(f"runs: {report.n_pred_runs} predicted / {report.n_labeled_runs} labeled")
-        typer.echo(f"run boundary IoU>={RUN_IOU_PASS}: {fmt('frac_runs_iou90', '.0%')}")
-        typer.echo(f"catch count within +/-{CATCH_ERROR_PASS}: {fmt('frac_catch_within_1', '.0%')}")
+        typer.echo(f"run boundary IoU>={RUN_IOU_PASS}: {fmt(report.frac_runs_iou90, '.0%')}")
+        typer.echo(f"catch count within +/-{CATCH_ERROR_PASS}: {fmt(report.frac_catch_within_1, '.0%')}")
         typer.echo(
-            f"drops: precision {fmt('drop_precision', '.2f')} "
-            f"recall {fmt('drop_recall', '.2f')} "
+            f"drops: precision {fmt(report.drop_precision, '.2f')} "
+            f"recall {fmt(report.drop_recall, '.2f')} "
             f"(tp={report.drop_tp} fp={report.drop_fp} fn={report.drop_fn})"
         )
         document = report.model_dump()
