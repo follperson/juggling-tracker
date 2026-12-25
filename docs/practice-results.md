@@ -765,6 +765,33 @@ the video and detections belong together. The rolling hue maps take up to
 history and footage that ends before the streak closes can prevent recovery.
 The default remains `flight`.
 
+### When the ball falls out of the side of the picture
+
+A throw can look complete to the detector even as the juggler watches the
+ball fall past the hand. Try `live --catch-matching paired` with a fixed
+camera and a dark ball against a lighter background. Keep filming after
+the miss. The preview can show a pending catch until confirmation.
+
+The experimental matcher looks for a moving patch on the incoming flight,
+then follows it frame by frame. The ball must keep falling under the fitted
+gravity, travel well below the hand and reach the side of the picture.
+The hand and edge must clear and the scene must stay steady. This can
+prevent a false catch. It doesn't add a drop or end a streak.
+
+On six simulated misses with a narrow view, the tracker reported 13
+catches instead of 14 each time. All 78 other reports kept their fits,
+estimates and confirmation times. These were mirrored views and frame
+rates of one throw. All 30 secured controls kept their catches, including
+low saves, immediate rethrows and a spare ball below the hand.
+
+The same misses still counted in the wider view. So did the six steeper
+falls in the narrow view and all 18 simulated deflections. A ball that
+slows down, a camera gap or a blank wall can leave too little evidence.
+Two identical balls overlapping at the hand can still fool the check.
+Paired mode uses up to 32 MiB for contrast alongside its 32 MiB of hue
+maps. At high frame rates the contact can age out before confirmation.
+There is no accuracy estimate for new jugglers. The default stays `flight`.
+
 ## Accounting for catches confirmed during a break
 
 On the same outdoor replay used for the correction test below, the first

@@ -96,6 +96,7 @@ class RealtimeConfig(BaseModel):
     # "carry" adds an experimental check for a spurious flight stitched from
     # another ball's launch and motion in the hand after a catch.
     # "paired" starts with carry and checks short falls like persistent.
+    # In live video a fall can continue past the hand and out of frame.
     # At run close the camera can also witness a separate reception.
     catch_matching: Literal["flight", "time", "persistent", "shared", "carry", "paired"] = "flight"
     # Left-edge guard (symmetric with the freeze horizon's right-edge guard):
@@ -275,7 +276,8 @@ class RealtimeAnalyzer:
         self.pending_catch_times: tuple[float, ...] = ()
         self._preview_previous: tuple[float, ...] = ()
         self.capture_drop_candidates = False
-        self._paired_landings: list[Arc] = []
+        self._paired_decisions: list[Arc] = []
+        self.check_fall: Callable[[Arc, float], bool] | None = None
         self.check_parallel: Callable[[SessionResult, Arc], Arc | None] | None = None
         self.on_catch_confirmed: Callable[[CatchEvent, Arc, float], None] | None = None
         self.drop_candidate_snapshot: dict | None = None
@@ -582,15 +584,15 @@ class RealtimeAnalyzer:
                 carries = self._carry_ids(thrown, caught)
                 thrown = [o for o in thrown if o.arc.id not in carries]
                 caught = [o for o in caught if o.arc.id not in carries]
-            if self._paired_landings:
-                # The detached point can age out first, exposing the same
-                # flight again. Match its observed samples, never proximity
-                # to another reception in the same hand.
-                self._paired_landings = [
-                    a for a in self._paired_landings if a.t_end >= left_edge - _CLOCK_EPS_S
+            if self._paired_decisions:
+                # A video decision (extra landing or visible escape) survives
+                # a refit even after the frames age out. Only match the same
+                # flight's samples, never another reception in the same hand.
+                self._paired_decisions = [
+                    a for a in self._paired_decisions if a.t_end >= left_edge - _CLOCK_EPS_S
                 ]
                 caught = [o for o in caught if not any(
-                    self._same_members(a, o.arc) for a in self._paired_landings
+                    self._same_members(a, o.arc) for a in self._paired_decisions
                 )]
             self._confirm_flights("throw", thrown, self._now - freeze)
             accepted = self._confirm_flights("catch", caught, self._now - freeze)
@@ -768,10 +770,10 @@ class RealtimeAnalyzer:
         event = catches[0]
         observation = _CatchObservation(event, flight, hand, self._source_frame, self._now)
         if (not self._confirmed["catch"] or event.t <= max(self._confirmed["catch"])
-                or any(self._same_members(a, flight) for a in self._paired_landings)
+                or any(self._same_members(a, flight) for a in self._paired_decisions)
                 or any(self._same_event(observation, prior) for prior in self._issued_flights["catch"])):
             return
-        self._paired_landings.append(flight.model_copy())
+        self._paired_decisions.append(flight.model_copy())
         self._confirmed["catch"].append(event.t)
         if self.on_catch_confirmed is not None:
             self.on_catch_confirmed(event, flight, hand)
@@ -968,6 +970,15 @@ class RealtimeAnalyzer:
         accepted = [i for i, o in enumerate(observations) if o.event.t <= horizon + _CLOCK_EPS_S
                     and not any(self._same_event(o, k) for k in prior)
                     and not any(self._same_flight(o, k) for k in falls)]
+        if kind == "catch" and self.check_fall is not None:
+            retained = []
+            for i in accepted:
+                obs = observations[i]
+                if self.check_fall(obs.arc, obs.event.t):
+                    self._paired_decisions.append(obs.arc.model_copy())
+                else:
+                    retained.append(i)
+            accepted = retained
         accepted.sort(key=lambda i: observations[i].event.t)
         self._confirmed[kind].extend(observations[i].event.t for i in accepted)
         # Callbacks and returned state may expose mutable events and fits.

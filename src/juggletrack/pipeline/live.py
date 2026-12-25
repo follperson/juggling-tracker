@@ -475,6 +475,7 @@ def run_live(
 
         paired = PairedLanding(config)
         analyzer.check_parallel = paired.recover
+        analyzer.check_fall = paired.fall.continues
     color = None
     if recovery_profiles:
         from juggletrack.pipeline.live_color import LiveColorRecovery
