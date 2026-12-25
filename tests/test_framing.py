@@ -12,7 +12,7 @@ from juggletrack.sim import CascadeParams, simulate_cascade
 from juggletrack.types import Detection
 
 
-@pytest.mark.parametrize("edge,cue", [("top", "Tilt up"), ("bottom", "Step back"),
+@pytest.mark.parametrize("edge,cue", [("top", "Step back"), ("bottom", "Step back"),
                                       ("left", "Step back"), ("right", "Step back")])
 @pytest.mark.parametrize("fps", [15, 30, 60])
 def test_repeated_edge_exits(edge, cue, fps):
@@ -74,8 +74,8 @@ def test_lost_detection_at_the_top_of_a_warmup_throw(shape, missed):
             if throw and i == 4:
                 # A possible return gets one more frame to show continued descent.
                 pending = missed in ("turn", "flash")
-                assert hint.startswith("Inconclusive" if pending else "Tilt up")
-        assert hint.startswith("Tilt up" if throw and missed != "turn" else "Inconclusive")
+                assert hint.startswith("Inconclusive" if pending else "Step back")
+        assert hint.startswith("Step back" if throw and missed != "turn" else "Inconclusive")
 
 
 @pytest.mark.parametrize("step", [-2, 0, 2])
@@ -104,7 +104,7 @@ def test_warmup_follows_a_visible_ball_through_the_apex(step, case):
             frame.fill(76)
             cv2.circle(frame, (x, y), 4, (93,) * 3, -1)
             points = [Detection(frame_idx=i, t=t, x=x/640, y=y/360)] if i < 4 else []
-            hints.append(check.preview(frame, t, points).startswith("Tilt up"))
+            hints.append(check.preview(frame, t, points).startswith("Step back"))
         if not throw or case == "turn" or (case == "level" and step):
             assert not any(hints)
         else:
@@ -169,7 +169,7 @@ def test_objects_at_rest_do_not_hide_the_exits(fps):
         hints.append(check.feed(t, [Detection(frame_idx=i, t=t, x=x, y=y) for x, y in places]))
     second_exit = 4 * fps + 4
     assert all(hint.startswith("Inconclusive") for hint in hints[:second_exit])
-    assert hints[second_exit].startswith("Tilt up")
+    assert hints[second_exit].startswith("Step back")
 
 
 @pytest.mark.parametrize("fps", [15, 30, 60])
@@ -197,7 +197,7 @@ def test_a_stray_box_does_not_wake_an_object_at_rest():
         places += [(.6, (.07, .05, .03, .01)[i - s]) for s in (66, 87) if 0 <= i - s < 4]
         hint = check.feed(i / 30, [Detection(frame_idx=i, t=i / 30, x=x, y=y)
                                    for x, y in places])
-    assert hint.startswith("Tilt up")
+    assert hint.startswith("Step back")
 
 
 @pytest.mark.parametrize("returns", [True, False])
@@ -219,7 +219,7 @@ def test_return_at_the_top_is_judged_on_the_ball_beside_an_object_at_rest(return
             if toss < 4:
                 points.append(Detection(frame_idx=i, t=t, x=.5, y=y / 360))
         hint = check.preview(frame, t, points)
-    assert hint.startswith("Inconclusive" if returns else "Tilt up")
+    assert hint.startswith("Inconclusive" if returns else "Step back")
 
 
 @pytest.mark.parametrize("edge,leaves", [("top", "top"), ("left", "side"), ("right", "side"),
@@ -280,9 +280,12 @@ def test_invalid_box_does_not_stop_the_leaving_throws(x):
         assert leaving.feed(i / 30, [Detection(frame_idx=i, t=i / 30, x=x, y=.5)]) is None
 
 
-def _live_hints(monkeypatch, capsys, detections, n_frames, hint="Throws leave"):
+LOW_HANDS = "Hands low, a drop can go unseen: step back"
+
+
+def _live_hints(monkeypatch, capsys, detections, n_frames, hint="Throws leave at the top: step back"):
     """Run live over a fake webcam at 30 fps. Returns the state of every frame,
-    the hints printed, and whether each frame showed the one that starts with ``hint``."""
+    the hints printed, and whether each frame showed ``hint``."""
     frame = np.zeros((240, 320, 3), np.uint8)
     ticks = iter(i / 30 for i in range(n_frames))
     cap = SimpleNamespace(isOpened=lambda: True, read=lambda: (True, frame.copy()),
@@ -294,7 +297,7 @@ def _live_hints(monkeypatch, capsys, detections, n_frames, hint="Throws leave"):
 
     def on_state(state, _):
         states.append(state)
-        shown.append(any(line.startswith(hint) for line in lines))
+        shown.append(hint in lines)
         lines.clear()
 
     live.run_live(0, FakeDetector(detections), display=False, max_frames=n_frames,
@@ -316,7 +319,7 @@ def _hands_at(y, n_throws=12, **drop):
 def test_live_says_that_low_hands_hide_a_drop(monkeypatch, capsys):
     low, roomy = _hands_at(.93, drop_at_throw=11), _hands_at(.65, drop_at_throw=11)
     states, printed, shown = _live_hints(
-        monkeypatch, capsys, low + _later(low, 450) + _later(roomy, 900), 30 * 45, "Hands low, a drop can go")
+        monkeypatch, capsys, low + _later(low, 450) + _later(roomy, 900), 30 * 45, LOW_HANDS)
     assert [state.runs_completed for state in states[449::450]] == [1, 2, 3]
     # The drop is the same each time, and only the third one is seen.
     assert [state.drops_total for state in states[449::450]] == [0, 0, 1]
@@ -331,14 +334,14 @@ def test_live_says_that_low_hands_hide_a_drop(monkeypatch, capsys):
 
 def test_live_still_shows_low_hands_after_a_drop_it_saw(monkeypatch, capsys):
     states, printed, shown = _live_hints(
-        monkeypatch, capsys, _hands_at(.88, drop_at_throw=11), 450, "Hands low, a drop can go")
+        monkeypatch, capsys, _hands_at(.88, drop_at_throw=11), 450, LOW_HANDS)
     assert states[-1].drops_total == 1 and shown[-1] and len(printed) == 1
 
 
 def test_live_judges_the_hands_only_after_three_catches(monkeypatch, capsys):
     two = [d for d in _hands_at(.93, 3) if d.t <= 2]
     states, printed, shown = _live_hints(
-        monkeypatch, capsys, two + _later(_hands_at(.93), 450), 900, "Hands low, a drop can go")
+        monkeypatch, capsys, two + _later(_hands_at(.93), 450), 900, LOW_HANDS)
     assert [state.catches_total for state in states[449::450]] == [2, 14]
     assert not any(shown[:450]) and shown[-1] and len(printed) == 1
 
@@ -346,7 +349,7 @@ def test_live_judges_the_hands_only_after_three_catches(monkeypatch, capsys):
 def test_live_judges_the_hands_of_a_streak_cut_off_by_the_end(monkeypatch, capsys):
     low = _hands_at(.93)
     states, printed, shown = _live_hints(
-        monkeypatch, capsys, low, max(d.frame_idx for d in low) + 1, "Hands low, a drop can go")
+        monkeypatch, capsys, low, max(d.frame_idx for d in low) + 1, LOW_HANDS)
     assert states[-1].run_active and not any(shown)
     assert len(printed) == 1 and "lower edge" in printed[0]
 
@@ -355,7 +358,7 @@ def test_live_judges_the_hands_over_the_whole_streak(monkeypatch, capsys):
     # The hands sink only for the last throws.
     streak = ([d for d in _hands_at(.65, 40) if d.t <= 12]
               + [d for d in _hands_at(.93, 40) if d.t > 12])
-    states, printed, shown = _live_hints(monkeypatch, capsys, streak, 694, "Hands low, a drop can go")
+    states, printed, shown = _live_hints(monkeypatch, capsys, streak, 694, LOW_HANDS)
     assert states[-1].runs_completed == 1
     assert [state.hand_line_y for state in states if state.run_active][-1] > .9
     assert not printed and not any(shown)
@@ -363,7 +366,7 @@ def test_live_judges_the_hands_over_the_whole_streak(monkeypatch, capsys):
 
 def test_live_says_nothing_when_the_hands_have_room(monkeypatch, capsys):
     _, printed, shown = _live_hints(
-        monkeypatch, capsys, _hands_at(.84), 450, "Hands low, a drop can go")
+        monkeypatch, capsys, _hands_at(.84), 450, LOW_HANDS)
     assert not printed and not any(shown)
 
 
@@ -469,14 +472,14 @@ def test_reset_clears_advice_and_quit_leaves_frames_untouched(monkeypatch):
 
     def capture(frame, text, *args):
         nonlocal hint
-        if text.startswith(("Tilt", "Inconclusive")):
+        if text.startswith(("Step", "Inconclusive")):
             hint = text
         return put(frame, text, *args)
 
     monkeypatch.setattr(live.cv2, "putText", capture)
     with pytest.raises(live.SetupCancelled):
         live._camera_setup(SimpleNamespace(read=lambda: (True, raw)), FakeDetector(points))
-    assert messages[-2].startswith("Tilt up")
+    assert messages[-2].startswith("Step back")
     assert messages[-1].startswith("Inconclusive")
     assert not raw.any()
 
@@ -494,15 +497,15 @@ def test_reframing_discards_both_the_hint_and_prior_exits(dx, dy):
         return check.preview(frame, start + 4/30, [])
 
     assert toss(room, 0).startswith("Inconclusive")
-    assert toss(room, 1).startswith("Tilt up")
+    assert toss(room, 1).startswith("Step back")
     # Moving just one side of the image should not be treated as a pan.
     moved = np.roll(room, (dy, dx), axis=(0, 1))
     person = room.copy()
     person[:, :100] = moved[:, :100]
-    assert check.preview(person, 1.2, []).startswith("Tilt up")
+    assert check.preview(person, 1.2, []).startswith("Step back")
     assert check.preview(moved, 1.3, []).startswith("Inconclusive")
     assert toss(moved, 2).startswith("Inconclusive")
-    assert toss(moved, 3).startswith("Tilt up")
+    assert toss(moved, 3).startswith("Step back")
 
 
 def test_setup_does_not_combine_exits_across_a_gradual_camera_move(monkeypatch):
@@ -519,7 +522,7 @@ def test_setup_does_not_combine_exits_across_a_gradual_camera_move(monkeypatch):
     monkeypatch.setattr(live.cv2, "putText", lambda frame, text, *args: messages.append(text))
     live._camera_setup(SimpleNamespace(read=frames.__next__), FakeDetector(points))
     assert any(text.startswith("Inconclusive") for text in messages)
-    assert not any(text.startswith("Tilt up") for text in messages)
+    assert not any(text.startswith("Step back") for text in messages)
 
 
 def _setup_session(monkeypatch, reads, keys, made=None):

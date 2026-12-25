@@ -76,7 +76,8 @@ names the top. If the line is missing, that does not prove that every throw
 stayed in the picture.
 
 Both commands also say when your hands were too close to the lower edge during a
-streak of at least three catches: `live` after the streak, `analyze` after the
+streak of at least three catches. `live` prints it once, after the first such
+streak, and its window shows it after each one. `analyze` prints it after the
 totals. Check the room below your hands yourself, because this hint often stays
 away. It works only when the tracker follows the balls down to your hands. When
 it loses them higher up, for example because they blur, it takes that height for
@@ -84,16 +85,15 @@ your hands. In two test videos where that happened, it also missed many catches.
 
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears
-near an edge, the preview may suggest tilting up or stepping back. When
-the background shifts across both sides of the preview, the check can
-clear the old hint and start fresh. If the hint sticks after you move
-the camera, press `r` to reset it. **Inconclusive** means you
-check your framing yourself.
+near an edge, the preview may suggest stepping back. When the background
+shifts across both sides of the preview, the check can clear the old hint
+and start fresh. If the hint sticks after you move the camera, press `r` to
+reset it. **Inconclusive** means you check your framing yourself.
 
 If the detector loses a faint ball near the top, the preview can follow
 its outline for up to 0.15 seconds after the first missed detection.
-A visible turn back into the picture can prevent an unnecessary tilt
-suggestion. Keep tossing one ball at a time. A similar object or a
+A visible turn back into the picture can prevent an unnecessary suggestion
+to step back. Keep tossing one ball at a time. A similar object or a
 busy background can still fool the check.
 
 The warm-up and replay show the whole throw with instructions underneath.
