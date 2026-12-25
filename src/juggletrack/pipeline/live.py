@@ -406,6 +406,13 @@ def _camera_setup(cap, detector: BallDetector) -> None:
             replay = False
 
 
+def _print_hint(message: str) -> None:
+    """Print a hint. When nobody reads stderr any more, for example after Ctrl-C
+    with ``2>&1 | tee``, the hint is lost and the session goes on."""
+    with suppress(OSError):
+        print(f"hint: {message}", file=sys.stderr)
+
+
 def run_live(
     source: int | str,
     detector: BallDetector,
@@ -511,8 +518,8 @@ def run_live(
         low = hands_too_low(line, records[-1].catches)
         if low and "bottom" not in printed_edges:
             printed_edges.add("bottom")
-            print("hint: your hands are close to the lower edge of the picture, so a dropped "
-                  "ball can fall out of it unseen: step back", file=sys.stderr)
+            _print_hint("your hands are close to the lower edge of the picture, so a dropped "
+                        "ball can fall out of it unseen: step back")
         return low
 
     stream_ended = False
@@ -739,8 +746,8 @@ def run_live(
             if edge := leaving.feed(t, dets):
                 if edge not in printed_edges:
                     printed_edges.add(edge)
-                    print(f"hint: throws leave the picture at the {edge}, which can cost "
-                          "catches: step back", file=sys.stderr)
+                    _print_hint(f"throws leave the picture at the {edge}, which can cost "
+                                "catches: step back")
                 framing_hint = f"Throws leave at the {edge}: step back"
                 framing_hint_t = t
             # Only in the break after those throws, when the juggler can act on it.

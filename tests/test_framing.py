@@ -1,3 +1,4 @@
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -352,6 +353,23 @@ def test_live_judges_the_hands_of_a_streak_cut_off_by_the_end(monkeypatch, capsy
         monkeypatch, capsys, low, max(d.frame_idx for d in low) + 1, LOW_HANDS)
     assert states[-1].run_active and not any(shown)
     assert len(printed) == 1 and "lower edge" in printed[0]
+
+
+@pytest.mark.parametrize("detections", [
+    _hands_at(.88),
+    _hands_at(.2),
+], ids=["low hands", "throws leave"])
+def test_live_goes_on_when_a_hint_cannot_be_printed(monkeypatch, capsys, detections):
+    n_frames = max(d.frame_idx for d in detections) + 1
+    states, printed, _ = _live_hints(monkeypatch, capsys, detections, n_frames)
+    assert len(states) == n_frames and printed
+
+    def closed(_):
+        raise BrokenPipeError
+
+    monkeypatch.setattr(sys, "stderr", SimpleNamespace(write=closed, flush=lambda: None))
+    states, _, _ = _live_hints(monkeypatch, capsys, detections, n_frames)
+    assert len(states) == n_frames
 
 
 def test_live_judges_the_hands_over_the_whole_streak(monkeypatch, capsys):
