@@ -681,6 +681,34 @@ def test_live_names_every_streak_before_the_totals(tmp_path):
     assert best == "Primary runs: last 7 catches, best 20 catches"
 
 
+def test_live_names_the_streaks_when_saving_fails(workspace, monkeypatch):
+    import juggletrack.cli as cli
+    import juggletrack.pipeline.live as live
+    from juggletrack.pipeline.realtime import RealtimeState, RunRecord
+
+    def practiced(*args, practice, **kwargs):
+        practice.primary_runs = (
+            RunRecord(start_t=1, end_t=9, catches=5, throws=6, drops=0, end_reason="close", last_catch_t=7),
+            RunRecord(start_t=12, end_t=15, catches=0, throws=1, drops=1, end_reason="close"),
+        )
+        return RealtimeState(t=15, runs_completed=2, catches_total=5, drops_total=1), 30.0
+
+    def disk_full(*args, **kwargs):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(live, "run_live", practiced)
+    monkeypatch.setattr(cli, "_atomic_report", disk_full)
+    _, video, dets, tmp = workspace
+    result = runner.invoke(cli.app, [
+        "live", str(video), "--detections", str(dets), "--no-display", "--out", str(tmp / "live_out"),
+    ])
+    assert result.exit_code == 1
+    assert result.stdout.splitlines() == [
+        "run 1: 1.00s to 7.00s  catches 5  no drop seen",
+        "run 2: 12.00s  catches 0  drops 1",
+    ]
+
+
 def test_live_keeps_the_sessions_already_in_the_folder(workspace):
     from juggletrack.cli import app
 
