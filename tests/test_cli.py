@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 from juggletrack.detect.fake import FakeDetector
 from juggletrack.pipeline.offline import save_detections_jsonl
-from juggletrack.sim import simulate_cascade
+from juggletrack.sim import CascadeParams, simulate_cascade
 from juggletrack.types import Detection, DropEvent, SessionResult
 from juggletrack.video.reader import VideoReader
 from tests.helpers import write_test_video
@@ -1232,6 +1232,44 @@ def test_analyze_without_detections_does_not_mention_the_picture(tmp_path):
     video, dets = _leaving(tmp_path)
     dets.write_text("")
     assert not _picture_hints(video, dets, tmp_path / "out")
+
+
+def _analyze_hands_at(tmp_path, y, n_throws=12, until=np.inf, **drop):
+    from juggletrack.cli import app
+
+    sim = simulate_cascade(n_throws=n_throws, params=CascadeParams(hand_y=y, floor_y=2.), **drop)
+    video, dets = tmp_path / "hands.mp4", tmp_path / "hands.jsonl"
+    write_test_video(video, n_frames=max(d.frame_idx for d in sim.detections) + 60, fps=30.0)
+    save_detections_jsonl([d for d in sim.detections if d.t <= until], dets)
+    result = runner.invoke(app, ["analyze", str(video), "--detections", str(dets),
+                                 "--out", str(tmp_path / "out"), "--no-overlay"])
+    assert result.exit_code == 0, result.output
+    [run] = json.loads((tmp_path / "out" / "analysis.json").read_text())["runs"]
+    [line] = [line for line in result.stdout.splitlines() if line.startswith("run 1:")]
+    return run, line, result.stderr
+
+
+def test_analyze_says_that_low_hands_hide_a_drop(tmp_path):
+    run, line, hint = _analyze_hands_at(tmp_path, .93, drop_at_throw=11)
+    assert run["end_reason"] == "stop"
+    assert line.endswith("no drop seen (hands too low to tell)")
+    assert "close to the lower edge" in hint and "a quarter of the picture" in hint
+
+
+def test_analyze_does_not_judge_the_hands_by_two_catches(tmp_path):
+    run, _, hint = _analyze_hands_at(tmp_path, .93, n_throws=3, until=2.)
+    assert run["catches"] == 2
+    assert "lower edge" not in hint
+
+
+@pytest.mark.parametrize("y,drop,reason,ending", [
+    (.8, {}, "stop", "no drop seen"),
+    (.65, {"drop_at_throw": 11}, "drop", "end=drop"),
+])
+def test_analyze_does_not_mention_hands_with_room(tmp_path, y, drop, reason, ending):
+    run, line, hint = _analyze_hands_at(tmp_path, y, **drop)
+    assert run["end_reason"] == reason and line.endswith(ending)
+    assert "lower edge" not in hint
 
 
 def test_analyze_link_max_dist_reaches_the_linker(sparse_workspace):

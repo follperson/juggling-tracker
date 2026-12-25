@@ -14,6 +14,20 @@ from juggletrack.types import Detection
 # grid of the same size, but a box that shakes across a grid line can restart.
 _REST_REACH = .015
 _REST_S = 1.5
+# A ball counts as dropped only when it is seen well below the hand line
+# (`FLOOR_MARGIN`). With the hand line this far down, fewer than half of the drops
+# are seen before the ball leaves the picture. With a quarter of the picture below
+# the hands, nearly all are.
+_LOW_HANDS_Y = .85
+
+
+def hands_too_low(hand_line_y: float, catches: int) -> bool:
+    """Whether a drop that ended this streak may have fallen out of the picture unseen.
+
+    A no does not mean that there is room. When balls blur near the hands, their
+    flights end in the air and the hand line lies above the hands.
+    """
+    return catches >= 3 and hand_line_y >= _LOW_HANDS_Y
 
 
 class _ObjectsAtRest:

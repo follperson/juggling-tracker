@@ -431,9 +431,11 @@ def analyze(
         render_overlay(video, session, out_dir / "overlay.mp4",
                        detections=analysed, dots=dots.value, patterns=evidence, motion=motion)
 
+    from juggletrack.pipeline.framing import first_leaving_throws, hands_too_low
     from juggletrack.practice.activity import run_activity
     from juggletrack.practice.streak_stats import describe
 
+    hands_low = False
     activity = run_activity(session)
     stats = {s.run_number: s for s in session.streak_stats or []}
     for i, run in enumerate(session.runs):
@@ -444,6 +446,10 @@ def analyze(
         pattern = f"  pattern={evidence[i].family}" if show_patterns else ""
         # "stop" is what is left when no drop was found, and drops get missed.
         ending = "no drop seen" if run.end_reason == "stop" else f"end={run.end_reason}"
+        if hands_too_low(session.hand_line_y, run.catches):
+            hands_low = True
+            if run.end_reason == "stop":
+                ending += " (hands too low to tell)"
         typer.echo(f"run {i + 1}: {span}  catches {run.catches}  {ending}{pattern}")
         if i + 1 in stats:
             typer.echo(f"  throws: {describe(stats[i + 1])}")
@@ -464,8 +470,13 @@ def analyze(
         f"{len(session.runs)} run(s), {len(session.drops)} drop(s); "
         f"results in {out_dir}"
     )
-    from juggletrack.pipeline.framing import first_leaving_throws
-
+    if hands_low:
+        typer.echo(
+            "Your hands were close to the lower edge of the picture, so a dropped ball can fall "
+            "out of it unseen. The count of catches hardly suffers. Next time, move the camera "
+            "back until a quarter of the picture is free below your hands.",
+            err=True,
+        )
     if left := first_leaving_throws(analysed):
         # An answer at the side can come from balls carried out in the hands.
         edge = "top" if "top" in left else "side"

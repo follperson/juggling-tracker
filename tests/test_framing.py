@@ -280,9 +280,9 @@ def test_invalid_box_does_not_stop_the_leaving_throws(x):
         assert leaving.feed(i / 30, [Detection(frame_idx=i, t=i / 30, x=x, y=.5)]) is None
 
 
-def _live_hints(monkeypatch, capsys, detections, n_frames):
+def _live_hints(monkeypatch, capsys, detections, n_frames, hint="Throws leave"):
     """Run live over a fake webcam at 30 fps. Returns the state of every frame,
-    the hints printed, and whether each frame showed the hint."""
+    the hints printed, and whether each frame showed the one that starts with ``hint``."""
     frame = np.zeros((240, 320, 3), np.uint8)
     ticks = iter(i / 30 for i in range(n_frames))
     cap = SimpleNamespace(isOpened=lambda: True, read=lambda: (True, frame.copy()),
@@ -294,7 +294,7 @@ def _live_hints(monkeypatch, capsys, detections, n_frames):
 
     def on_state(state, _):
         states.append(state)
-        shown.append(any(line.startswith("Throws leave") for line in lines))
+        shown.append(any(line.startswith(hint) for line in lines))
         lines.clear()
 
     live.run_live(0, FakeDetector(detections), display=False, max_frames=n_frames,
@@ -305,6 +305,52 @@ def _live_hints(monkeypatch, capsys, detections, n_frames):
 def _later(detections, frames):
     return [d.model_copy(update={"frame_idx": d.frame_idx + frames, "t": d.t + frames / 30})
             for d in detections]
+
+
+def _hands_at(y, n_throws=12, **drop):
+    """Throws with the hands at ``y`` and the floor far below the picture."""
+    params = CascadeParams(hand_y=y, floor_y=2.)
+    return simulate_cascade(n_throws=n_throws, params=params, **drop).detections
+
+
+def test_live_says_that_low_hands_hide_a_drop(monkeypatch, capsys):
+    low, roomy = _hands_at(.93, drop_at_throw=11), _hands_at(.65, drop_at_throw=11)
+    states, printed, shown = _live_hints(
+        monkeypatch, capsys, low + _later(low, 450) + _later(roomy, 900), 30 * 45, "Hands too low")
+    assert [state.runs_completed for state in states[449::450]] == [1, 2, 3]
+    # The drop is the same each time, and only the third one is seen.
+    assert [state.drops_total for state in states[449::450]] == [0, 0, 1]
+    assert len(printed) == 1
+    assert "lower edge" in printed[0] and printed[0].endswith("unseen: step back")
+    active = [state.run_active for state in states]
+    assert not any(on and running for on, running in zip(shown, active))
+    third = active.index(True, 900)
+    assert shown[449] and shown[899] and shown[third - 1]
+    assert not any(shown[third:])
+
+
+def test_live_judges_the_hands_of_a_streak_cut_off_by_the_end(monkeypatch, capsys):
+    low = _hands_at(.93)
+    states, printed, shown = _live_hints(
+        monkeypatch, capsys, low, max(d.frame_idx for d in low) + 1, "Hands too low")
+    assert states[-1].run_active and not any(shown)
+    assert len(printed) == 1 and "lower edge" in printed[0]
+
+
+def test_live_judges_the_hands_over_the_whole_streak(monkeypatch, capsys):
+    # The hands sink only for the last throws.
+    streak = ([d for d in _hands_at(.65, 40) if d.t <= 12]
+              + [d for d in _hands_at(.93, 40) if d.t > 12])
+    states, printed, shown = _live_hints(monkeypatch, capsys, streak, 694, "Hands too low")
+    assert states[-1].runs_completed == 1
+    assert [state.hand_line_y for state in states if state.run_active][-1] > .9
+    assert not printed and not any(shown)
+
+
+def test_live_says_nothing_when_the_hands_have_room(monkeypatch, capsys):
+    _, printed, shown = _live_hints(
+        monkeypatch, capsys, _hands_at(.8), 450, "Hands too low")
+    assert not printed and not any(shown)
 
 
 def test_live_shows_the_hint_in_the_break_until_the_next_streak(monkeypatch, capsys):
