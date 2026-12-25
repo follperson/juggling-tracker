@@ -422,15 +422,16 @@ def test_the_search_for_a_fall_matches_the_reference(block_cells, monkeypatch):
 
 def _sparse_slip(seed):
     """A flight that ends at the hand and the few boxes of its fall, as at half the
-    frame rate: noisy, with a last box off the path, doubled and with strangers."""
+    frame rate: noisy, with a last box off the path, doubled and with strangers. Some
+    fall faster than the search expects, so four boxes fit a path and five do not."""
     rng = np.random.default_rng(seed)
     flight = Arc(id=0, t_start=0.3, t_end=1.0, ay=1.4, by=-0.95, cy=0.8, bx=0.1, cx=0.4,
                  n_points=20, rmse=0.0)
     x_end, y_end = flight.x_at(flight.t_end), flight.y_at(flight.t_end)
-    t = flight.t_end + rng.uniform(0.01, 0.08) + rng.uniform(0.065, 0.085) * np.arange(rng.choice([4, 5, 5, 5, 6]))
+    t = flight.t_end + rng.uniform(0.01, 0.08) + rng.uniform(0.045, 0.085) * np.arange(rng.choice([4, 5, 5, 5, 6]))
     dt = t - flight.t_end
     fall = np.column_stack([
-        t, x_end + rng.uniform(-0.2, 0.2) * dt, y_end + rng.uniform(0.1, 0.6) * dt + 1.4 * dt**2,
+        t, x_end + rng.uniform(-0.2, 0.2) * dt, y_end + rng.uniform(0.1, 0.6) * dt + rng.choice([1.4, 1.4, 3.4]) * dt**2,
         rng.uniform(0.3, 1.0, len(t))])
     fall[:, 1:3] += rng.normal(0, rng.choice([0.0, 0.002, 0.004]), (len(t), 2))
     fall[-1, 1:3] += rng.uniform(-0.04, 0.04, 2)
@@ -465,3 +466,30 @@ def test_two_short_falls_join_as_in_the_reference(block_cells, monkeypatch):
             joined += expected[1] is not None and expected[1].joined
     assert joined > 100
     assert long_enough > 100
+
+
+def _marked(seed, *, join_short_falls=False, shuffled=False):
+    """Whether the last of three flights is marked as missed, from the boxes of a sparse slip."""
+    flight, boxes = _sparse_slip(seed)
+    # A last box long after the fall shows that nothing stopped it.
+    boxes = np.concatenate([boxes, [(2.0, 0.1, 0.1, 0.5)]])
+    if shuffled:
+        boxes = np.random.default_rng(seed).permutation(boxes)
+    dets = [Detection(frame_idx=round(t * 1000), t=t, x=x, y=y, confidence=c) for t, x, y, c in boxes.tolist()]
+    flights = [flight.model_copy(update={"id": i, "t_start": flight.t_start - 5 + i, "t_end": flight.t_end - 5 + i})
+               for i in (1, 2)] + [flight]
+    marked = mark_missed_flights(dets, flights, 0.8, 0.012, join_short_falls=join_short_falls)
+    return [(a.missed_fall_t, a.missed_fall_x, a.missed_fall_y) for a in marked]
+
+
+def test_short_falls_join_only_when_asked():
+    asked = [seed for seed in range(1000) if _marked(seed, join_short_falls=True) != _marked(seed)]
+    assert len(asked) > 15
+    for seed in asked:
+        assert _marked(seed) == [(None, None, None)] * 3
+
+
+def test_the_order_of_the_boxes_does_not_matter():
+    marks = [_marked(seed) for seed in range(1000)]
+    assert marks == [_marked(seed, shuffled=True) for seed in range(1000)]
+    assert sum(m[-1][0] is not None for m in marks) > 100
