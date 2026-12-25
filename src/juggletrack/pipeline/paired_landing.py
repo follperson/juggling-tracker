@@ -89,9 +89,10 @@ class PairedLanding:
         if len(neighbors) != 1 or not self._distinct(neighbors[0], flight, roots[0]):
             return None
         arcs = sorted([*result.arcs, flight], key=lambda a: a.t_start)
-        if len(dedup_parallel_arcs(
-            arcs, overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,
-        )) != len(arcs):
+        # The other flights can hold two balls thrown together, so only the new one is checked.
+        if any(len(dedup_parallel_arcs(
+            [a, flight], overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,
+        )) == 1 for a in result.arcs):
             return None
         candidate = _events_from_arcs(
             arcs, result.meta["t_last"], cfg, hand_line_override=result.hand_line_y,

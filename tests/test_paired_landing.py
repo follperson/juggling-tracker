@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 import pytest
 
+from juggletrack.analyze import _events_from_arcs
 from juggletrack.detect.fake import FakeDetector
 from juggletrack.pipeline.live import run_live
 from juggletrack.pipeline.paired_landing import PairedLanding
@@ -12,10 +13,14 @@ from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, _Cat
 from juggletrack.types import Arc, CatchEvent, Detection
 
 
-def _replay(monkeypatch, scene, *, mode="paired", fps=25, seconds=5, rounded=False):
+def _replay(monkeypatch, scene, *, mode="paired", fps=25, seconds=5, rounded=False, box=(.03, .053),
+            pair=False):
     # At these rates the final flight borrows one point from the third
-    # throw. The resulting fit is initially classified as a duplicate.
+    # throw. The resulting fit is initially classified as a duplicate. The
+    # boxes are those of a ball near the camera, which puts the last two
+    # flights 1.4 widths apart. A second ball beside the first is optional.
     flights = [(.68, .2, .45), (1.18, .8, .45), (2., .5, .45), (2.13, .475, .396)]
+    flights += [(.68, .3, .45)] * pair
     frames, boxes = [], []
     for i in range(seconds * fps):
         t = i / fps
@@ -26,7 +31,7 @@ def _replay(monkeypatch, scene, *, mode="paired", fps=25, seconds=5, rounded=Fal
                 continue
             x, y = cx + .1 * dt, cy + .5 * dt**2
             if dt <= half and not (j == 2 and t > 2.54 or j == 3 and t < 2.02):
-                boxes.append(Detection(frame_idx=i, t=t, x=x, y=y, w=.012, h=.012, confidence=1.))
+                boxes.append(Detection(frame_idx=i, t=t, x=x, y=y, w=box[0], h=box[1], confidence=1.))
             if j == 3 and (scene == "absent" or (scene == "late" and t < 2.02)):
                 continue
             color = (50, 195, 250) if j == 3 and scene != "reflection" else (110, 222, 105)
@@ -82,6 +87,36 @@ def test_extra_visible_throw_keeps_the_original_fits_and_confirmation_frames(mon
 @pytest.mark.parametrize("scene", ["absent", "reflection", "late", "fall", "speck", "interrupted"])
 def test_identical_boxes_without_a_separate_rise_and_hold_do_not_add_a_catch(monkeypatch, scene):
     assert len(_replay(monkeypatch, scene)) == 3
+
+
+def test_an_earlier_double_throw_does_not_stop_the_check(monkeypatch):
+    events = _replay(monkeypatch, "held", pair=True)
+    assert len(events) == 5
+    assert events[-1]["evidence_source"] == "paired_landing"
+
+
+def test_a_flight_that_is_already_counted_is_not_added_again(monkeypatch):
+    calls, recover = [], PairedLanding.recover
+
+    def record(self, result, rejected):
+        calls.append((self, result, rejected, recover(self, result, rejected)))
+        return calls[-1][-1]
+
+    monkeypatch.setattr(PairedLanding, "recover", record)
+    _replay(monkeypatch, "held")
+    (paired, result, rejected, flight), = [c for c in calls if c[-1] is not None]
+    counted = _events_from_arcs([*result.arcs, flight.model_copy(update={"id": 99})], result.meta["t_last"],
+                                paired.config.analyze, hand_line_override=result.hand_line_y)
+    assert recover(paired, result, rejected) is not None
+    assert recover(paired, counted, rejected) is None
+
+
+@pytest.mark.parametrize("scene", ["held", "absent", "deflected"])
+def test_small_boxes_count_two_flights_without_the_picture(monkeypatch, scene):
+    """In boxes of the size of the drawn ball, the last two flights are 3 widths apart."""
+    events = _replay(monkeypatch, scene, box=(.0146, .0243))
+    assert len(events) == 4
+    assert not any(e.get("evidence_source") == "paired_landing" for e in events)
 
 
 def test_pixel_history_is_bounded_and_discarded_at_a_clock_or_shape_change():

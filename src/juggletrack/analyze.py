@@ -1,6 +1,7 @@
 """Detections -> SessionResult: the full event core in one call (spec §3 data flow)."""
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from functools import partial
 
@@ -9,9 +10,14 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from juggletrack.arcs.extract import (
     ARC_DEDUP_OVERLAP_FRAC,
     ARC_DEDUP_TRAJ_TOL,
+    ball_box,
     dedup_parallel_arcs,
     extract_arcs,
     picture_shape,
+    second_flights,
+    shows_copies,
+    without_repeats,
+    without_shadows,
 )
 from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, catch_witness_margin
@@ -20,7 +26,7 @@ from juggletrack.events.carry import trim_hand_carry
 from juggletrack.events.drops import detect_drops
 from juggletrack.events.handline import estimate_hand_line
 from juggletrack.events.missed import mark_missed_flights
-from juggletrack.events.runs import segment_runs
+from juggletrack.events.runs import TOGETHER, segment_runs
 from juggletrack.events.validate import is_drift_cohort
 from juggletrack.types import Arc, Detection, Run, SessionResult
 
@@ -111,7 +117,7 @@ def _ending_flight_s(run: Run, arcs: list[Arc], hand_line: float) -> float:
 
 def _events_from_arcs(
     arcs: list[Arc], dets_t_last: float, cfg: AnalyzeConfig, *,
-    hand_line_override: float | None = None,
+    hand_line_override: float | None = None, together: float = TOGETHER,
 ) -> SessionResult:
     """Post-extraction tail shared by every arc-set consumer (spec §3 data flow).
 
@@ -138,7 +144,7 @@ def _events_from_arcs(
     throws, catches = derive_events(arcs, hand_line)
     runs = segment_runs(
         arcs, throws, catches, hand_line,
-        gap_factor=cfg.gap_factor, min_arcs=cfg.min_arcs,
+        gap_factor=cfg.gap_factor, min_arcs=cfg.min_arcs, together=together,
     )
 
     # Drift-cohort run gate (spec §4 validator): a self-consistent slow-drift
@@ -187,9 +193,13 @@ def _events_from_arcs(
 
 def _supplement_stable_run(
     result: SessionResult, dets: list[Detection], t_last: float, cfg: AnalyzeConfig,
-    *, relink: Callable[[], list[Arc]] | None = None,
+    *, relink: Callable[[], list[Arc]] | None = None, used: list[Detection] | None = None,
 ) -> SessionResult:
-    """Add witnessed flights without joining streaks or replacing an existing fit."""
+    """Add witnessed flights without joining streaks or replacing an existing fit.
+
+    The proposals hold every second box and every shadow again. With ``used``,
+    the boxes that show which flights those are, ``without_repeats`` leaves them out.
+    """
     from juggletrack.arcs.recover import (
         accept_stable_flights, propose_apex_flights, recover_relinked_flights, stable_cohort,
     )
@@ -215,22 +225,83 @@ def _supplement_stable_run(
             arcs, proposals, hand, resid_tol=cfg.resid_tol, min_points=cfg.min_points,
             min_duration=cfg.min_duration, cohort=cohort, shape=picture_shape(dets),
         )
+        if used is not None:
+            augmented = without_repeats(
+                augmented, len(arcs), used, overlap_frac=cfg.arc_dedup_overlap_frac)
     else:
         augmented = recover_relinked_flights(arcs, proposals, dets, hand, run, cfg, cohort)
     added = len(augmented) - len(arcs)
     if not added:
         return result
-    candidate = _events_from_arcs(augmented, t_last, cfg, hand_line_override=hand)
-    if len(candidate.runs) != 1 or candidate.drops:
+
+    def one_longer_run(together: float) -> SessionResult | None:
+        """The new count, if it is still one run and has each added catch."""
+        longer = _events_from_arcs(
+            augmented, t_last, cfg, hand_line_override=hand, together=together)
+        if len(longer.runs) != 1 or longer.drops:
+            return None
+        whole = kept_ids.issubset(longer.runs[0].arc_ids)
+        return longer if whole and longer.runs[0].catches == run.catches + added else None
+
+    candidate = one_longer_run(TOGETHER)
+    if candidate is None:
+        return result
+    # A second flight beside each ball fits into the run too, because both throws count as
+    # one moment. If each counts for itself, the period falls to 0 and the run breaks up.
+    if used is None and one_longer_run(0.0) is None:
         return result
     revised = candidate.runs[0]
-    if not kept_ids.issubset(revised.arc_ids) or revised.catches != run.catches + added:
-        return result
     if relink is not None:
         if (revised.start_t, revised.end_t) != (run.start_t, run.end_t):
             return result
         candidate.meta["noisy_flights_recovered"] = added
     return candidate
+
+
+def _with_second_balls(
+    result: SessionResult, flights: list[Arc], dets: list[Detection], used: list[Detection],
+    t_last: float, cfg: AnalyzeConfig,
+) -> SessionResult:
+    """Count both balls where two are thrown together, if nothing else changes.
+
+    ``flights`` are all flights, with both of each such pair, and ``used`` the
+    boxes that tell them from one ball seen twice. A run of one ball and its
+    copy keeps its first count, also if other runs gain second balls.
+    """
+    arcs, second = second_flights(result.arcs, flights, used)
+    next_id = max((a.id for a in arcs), default=-1) + 1
+    second = [a.model_copy(update={"id": next_id + i}) for i, a in enumerate(second)]
+    extended = without_repeats(
+        [*arcs, *second], len(arcs), used, overlap_frac=cfg.arc_dedup_overlap_frac)
+    count = partial(_events_from_arcs, dets_t_last=t_last, cfg=cfg,
+                    hand_line_override=result.hand_line_y)
+    candidate = count(extended) if len(extended) > len(arcs) else result
+    copied = {
+        i for run in candidate.runs
+        if shows_copies([a for a in candidate.arcs if a.id in run.arc_ids], used)
+        for i in run.arc_ids}
+    if copied:
+        candidate = count([
+            *(a for a in result.arcs if a.id in copied),
+            *(a for a in extended if a.id not in copied)])
+    elif cfg.recover_stable_apexes and len(candidate.runs) == 1 and not candidate.drops:
+        # Far from the camera, flights are missed more often. Those of second balls fit now.
+        candidate = _supplement_stable_run(candidate, dets, t_last, cfg, used=used)
+    if not _keeps_events(result, candidate) or shows_copies(candidate.arcs, used):
+        return result
+    candidate.meta.update(result.meta)
+    return candidate
+
+
+def _keeps_events(before: SessionResult, after: SessionResult) -> bool:
+    """Whether each catch and drop is still there at its moment, and no run is split."""
+    from juggletrack.events.catches import landing_catches
+
+    caught = {c.arc_id: c.t for c in landing_catches(after)}
+    return (
+        all(abs(caught.get(c.arc_id, math.inf) - c.t) < TOGETHER for c in landing_catches(before))
+        and all(any(abs(d.t - n.t) < TOGETHER for n in after.drops) for d in before.drops)
+        and all(any(set(r.arc_ids) <= set(n.arc_ids) for n in after.runs) for r in before.runs))
 
 
 def _undo_flat_stitch(
@@ -362,20 +433,32 @@ def analyze_detections(
     revisit = whole_recording and cfg.recover_noisy_flights and recover_merged_flights
     before_stitch: list[Arc] = []
     before_gravity: list[Arc] = []
-    initial = (extract(before_stitch=before_stitch, before_gravity=before_gravity)
-               if revisit else extract())
-    arcs = dedup_parallel_arcs(
-        initial, overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,
-    )
+    used: list[Detection] = []
+    joined_pairs: list[tuple[Arc, Arc]] = []
+    if whole_recording:
+        # Counted first without second balls, so that these can only add to the count.
+        whole = partial(extract, joined_pairs=joined_pairs)
+        initial = (whole(before_stitch=before_stitch, before_gravity=before_gravity, used=used)
+                   if revisit else whole(used=used))
+    else:
+        initial = extract(used=used)
+    dedup = partial(dedup_parallel_arcs, overlap_frac=cfg.arc_dedup_overlap_frac,
+                    traj_tol=cfg.arc_dedup_traj_tol)
+    arcs = dedup(initial) if whole_recording else dedup(without_shadows(
+        initial, used, overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,
+    ), ball=ball_box(used))
     if rejected_parallel is not None and len(arcs) < len(initial):
         kept_ids = {a.id for a in arcs}
         rejected_parallel.extend(a for a in initial if a.id not in kept_ids)
     t_last = max(d.t for d in dets)
-    hand_line = estimate_hand_line(arcs)
-    arcs = trim_hand_carry(
-        dets, arcs, hand_line, cfg.resid_tol, link_max_dt=cfg.link_max_dt,
+    # One flight of two that are close together shows the hands. The second can be
+    # cut in the air by the edge of a live window, and its end would move the line.
+    hand_line = estimate_hand_line(dedup(arcs))
+    trim = partial(
+        trim_hand_carry, dets, hand=hand_line, tol=cfg.resid_tol, link_max_dt=cfg.link_max_dt,
         g_range=cfg.g_range, min_points=cfg.min_points, min_duration=cfg.min_duration,
     )
+    arcs = trim(arcs)
     result = _events_from_arcs(arcs, t_last, cfg, hand_line_override=hand_line)
     if whole_recording and cfg.recover_regular_cascades and len(result.runs) >= 2:
         from juggletrack.arcs.cascade import recover_cascade
@@ -399,12 +482,12 @@ def analyze_detections(
         # Complete ordinary recovery first so the second pass cannot replace it.
         if cfg.recover_noisy_flights and recover_merged_flights:
             result = _supplement_stable_run(
-                result, dets, t_last, cfg, relink=partial(extract, smooth_velocity=True),
+                result, dets, t_last, cfg, relink=partial(whole, smooth_velocity=True),
             )
     if revisit and result.runs:
         repaired = _undo_flat_stitch(result, before_stitch, dets, t_last, cfg)
         if repaired is result and len(result.runs) > 1 and not result.drops:
-            repaired = _recover_restarts(result, dets, t_last, cfg, partial(extract, smooth_velocity=True))
+            repaired = _recover_restarts(result, dets, t_last, cfg, partial(whole, smooth_velocity=True))
         result = repaired
     if before_gravity:
         from juggletrack.arcs.recover import crossing_flights, witnessed_cascade
@@ -415,6 +498,10 @@ def analyze_detections(
             if witnessed_cascade(result, candidate, dets, cfg):
                 result = candidate
                 result.meta["crossing_flights_recovered"] = 1
+    # The crossing recovery leaves out the lifts of a hand. They are no second balls.
+    if whole_recording and not result.meta.get("crossing_flights_recovered"):
+        flights = trim(extract() if joined_pairs else initial)
+        result = _with_second_balls(result, flights, dets, used, t_last, cfg)
     event_dets = dets
     if revisit and not result.arcs:
         from juggletrack.arcs.local_cascade import recover_parked_cascade

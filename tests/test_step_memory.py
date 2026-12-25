@@ -44,6 +44,13 @@ def _frames(seed, **options):
 
 _DROP = _frames(5, drop_at_throw=9, continue_after_drop=True)
 _CLEAN = _frames(6)
+# Every ball again beside itself: first a second ball that is seen as surely as the
+# first, later a shadow that is not. The simulation gives its boxes no size.
+_DOUBLED = [
+    [ball.model_copy(update={"w": 0.03, "h": 0.05, "x": ball.x + apart, "confidence": ball.confidence * sure})
+     for ball in frame for apart, sure in ((0.0, 1.0), (0.05, 1.0 if i < len(_CLEAN) / 2 else 0.4))]
+    for i, frame in enumerate(_CLEAN)
+]
 
 
 def _bits(value):
@@ -118,13 +125,14 @@ class _Recomputing(StepMemory):
 
 
 @pytest.mark.parametrize("mode", get_args(RealtimeConfig.model_fields["catch_matching"].annotation))
-def test_a_remembered_result_is_the_one_a_new_computation_gives(mode, replay):
+@pytest.mark.parametrize("frames", [_DROP, _DOUBLED], ids=["drop", "doubled"])
+def test_a_remembered_result_is_the_one_a_new_computation_gives(mode, frames, replay):
     config = RealtimeConfig(catch_matching=mode)
     recomputing = RealtimeAnalyzer(config)
     recomputing._memory = _Recomputing()
 
-    remembered, = replay((RealtimeAnalyzer(config), _DROP))
-    computed, = replay((recomputing, _DROP))
+    remembered, = replay((RealtimeAnalyzer(config), frames))
+    computed, = replay((recomputing, frames))
 
     assert remembered == computed
     assert min(recomputing._memory.repeats[k] for k in ("cluster", "cut", "fit", "union", "fall")) > 20
@@ -253,6 +261,35 @@ def test_a_merge_is_remembered_for_its_own_input(cloud):
         first, second = (extract._merge_pass(boxes, halves, 0.02) for _ in range(2))
     assert len(first) < len(halves)
     assert not {id(a) for a in first} & {id(a) for a in second} - {id(a) for a in halves}
+
+
+def test_two_flights_side_by_side_are_judged_again_in_each_window():
+    """The size of the boxes and their confidence are no part of a flight, and they
+    can be others in the next window."""
+    def pair(apart, sure=0.9, size=(0.02, 0.035)):
+        return [Detection(frame_idx=i, t=i / _FPS, x=0.5 + x, y=0.4 + 5 * (i / _FPS - 0.25) ** 2,
+                          w=size[0], h=size[1], confidence=c)
+                for i in range(16) for x, c in ((0, 0.9), (apart, sure))]
+
+    def flights(dets):
+        return [fit.fit_arc(np.array([(d.t, d.x, d.y, 0.9) for d in dets[ball::2]])) for ball in (0, 1)]
+
+    def merge(ball):
+        dets = pair(0.04)
+        boxes = np.array([(d.t, d.x, d.y, d.confidence) for d in dets])
+        return extract._merge_pass(boxes, flights(dets), 0.02, ball=ball)
+
+    def dedup(**boxes):
+        dets = pair(0.08, **boxes)
+        kept = extract.without_shadows(flights(pair(0.08)), dets)
+        return extract.dedup_parallel_arcs(kept, ball=extract.ball_box(dets))
+
+    sizes, seen = (None, (0.02, 0.035), (0.05, 0.09)), ({}, {"sure": 0.4}, {"size": (0.06, 0.1)})
+    assert [len(merge(ball)) for ball in sizes] == [1, 2, 1]
+    assert [len(dedup(**boxes)) for boxes in seen] == [2, 1, 1]
+    calls = [(merge, ball) for ball in sizes] + [(lambda b: dedup(**b), boxes) for boxes in seen]
+    _assert_same_results(calls + calls[::-1])
+    _assert_same_results([(merge, ball) for ball in sizes[1:] + sizes])
 
 
 def test_a_fall_is_remembered_for_its_own_input(cloud):

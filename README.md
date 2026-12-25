@@ -343,8 +343,8 @@ The centimeters come from the fall of the balls, so keep the camera still and
 record at real speed. Slow motion makes the numbers wrong. Most slow recordings
 get no line, because the balls seem to fall in a picture more than 7 m high, but
 half speed close to the camera can go unnoticed. A run also gets no line when it
-has fewer than 12 throws before its first drop or when too many throws were
-missed.
+has fewer than 12 throws before its first drop, when too many throws were missed,
+or when both hands throw at the same time.
 
 The line does not give the height above your hands, because that number depends
 on how much of each throw the detector sees. `streak_stats` in `analysis.json`
