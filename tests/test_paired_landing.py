@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 import pytest
 
+from juggletrack.analyze import _events_from_arcs
 from juggletrack.detect.fake import FakeDetector
 from juggletrack.pipeline.live import run_live
 from juggletrack.pipeline.paired_landing import PairedLanding
@@ -92,6 +93,22 @@ def test_an_earlier_double_throw_does_not_stop_the_check(monkeypatch):
     events = _replay(monkeypatch, "held", pair=True)
     assert len(events) == 5
     assert events[-1]["evidence_source"] == "paired_landing"
+
+
+def test_a_flight_that_is_already_counted_is_not_added_again(monkeypatch):
+    calls, recover = [], PairedLanding.recover
+
+    def record(self, result, rejected):
+        calls.append((self, result, rejected, recover(self, result, rejected)))
+        return calls[-1][-1]
+
+    monkeypatch.setattr(PairedLanding, "recover", record)
+    _replay(monkeypatch, "held")
+    (paired, result, rejected, flight), = [c for c in calls if c[-1] is not None]
+    counted = _events_from_arcs([*result.arcs, flight.model_copy(update={"id": 99})], result.meta["t_last"],
+                                paired.config.analyze, hand_line_override=result.hand_line_y)
+    assert recover(paired, result, rejected) is not None
+    assert recover(paired, counted, rejected) is None
 
 
 @pytest.mark.parametrize("scene", ["held", "absent", "deflected"])
