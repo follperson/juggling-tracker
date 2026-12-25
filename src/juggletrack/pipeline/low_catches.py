@@ -106,6 +106,7 @@ def _verify(
     hand: float,
     cfg: AnalyzeConfig,
     to_s: float | None,
+    floor_y: float | None,
 ) -> float | None:
     """Follow the same color past the low point through the end of the take."""
     roots = hand_line_crossings(arc, hand)
@@ -165,6 +166,11 @@ def _verify(
             # enough to hide clipping, so also check the detected radius.
             if np.any(point <= radius) or np.any(point + radius >= size - 1):
                 return None
+            # The later floor check skips verified returns. A pickup
+            # must not erase a drop. Compare center rows in the source
+            # image so a save even one pixel above the floor can pass.
+            if floor_y is not None and round(point[1]) >= round(floor_y * size[1]):
+                return None
             distances = [np.linalg.norm(point - size * [d.x, d.y]) for d in by_frame[k]]
             if sum(dist <= 4 * radius for dist in distances) > 1:
                 return None
@@ -187,6 +193,8 @@ def recover_low_catches(
     detections: list[Detection],
     result: SessionResult,
     cfg: AnalyzeConfig,
+    *,
+    floor_y: float | None = None,
 ) -> SessionResult:
     """Try the final loss only. Do not rewrite an earlier interruption in a long run."""
     if not result.runs or result.runs[-1].end_reason != "drop":
@@ -203,7 +211,7 @@ def recover_low_catches(
     arc = next(a for a in group if a.id == drop.arc_id)
     dets = cluster_detections(detections, merge_dist=cfg.cluster_merge_dist)
     confirmed = _verify(video, [d for d in dets if d.confidence > 0], arc, result.hand_line_y,
-                        cfg, result.meta.get("analysis_to_s"))
+                        cfg, result.meta.get("analysis_to_s"), floor_y)
     if confirmed is None or confirmed < end:
         return result
 
