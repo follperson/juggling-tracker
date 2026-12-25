@@ -1,6 +1,7 @@
 """Experimentally verify a low save from the prop's motion in the source frames."""
 
 from collections import defaultdict
+from itertools import groupby
 from math import hypot
 from pathlib import Path
 from typing import NamedTuple
@@ -23,6 +24,7 @@ class _Sample(NamedTuple):
     x: float
     y: float
     detected: bool
+    below: tuple[float, float] | None = None
 
 
 def _follow(
@@ -99,6 +101,73 @@ def _saved(track: list[_Sample], hand: float, tol: float) -> bool:
     )
 
 
+def _ball_below(
+    frame: np.ndarray,
+    centers: list[np.ndarray],
+    point: np.ndarray,
+    radius: int,
+    color: np.ndarray,
+    size: np.ndarray,
+) -> tuple[float, float] | None:
+    """Find one matching ball below the local ambiguity check, in the same column."""
+    found = None
+    for center in centers:
+        if abs(center[0] - point[0]) > 2 * radius or center[1] - point[1] <= 4 * radius:
+            continue
+        other = _follow(frame, center, radius, color)
+        if other is None or np.linalg.norm(other - center) > radius:
+            continue
+        if found is not None:
+            return None
+        found = tuple(other / size)
+    return found
+
+
+def _falls_from_hold(track: list[_Sample], ay: float, rx: float, ry: float) -> bool:
+    """Did a second ball emerge in free fall from the apparent final hold?"""
+    if ay <= 0:
+        return False
+    # Work back to the start of the stationary hold. Use the ball
+    # radius on each image axis, so one pixel means the same on both.
+    held = track[-1]
+    start = len(track) - 1
+    while start:
+        prior = track[start - 1]
+        if hypot((prior.x - held.x) / rx, (prior.y - held.y) / ry) > 1:
+            break
+        start -= 1
+
+    # Use all consecutive sightings. A passing ball can agree with
+    # part of the descent but trace back to a different starting point.
+    for visible, group in groupby(track[start:], key=lambda p: p.below is not None):
+        if not visible:
+            continue
+        points = list(group)
+        if len(points) < 3:
+            continue
+        xy = np.array([p.below for p in points])
+        if xy[-1, 1] - xy[0, 1] < 2 * ry or np.any(np.diff(xy[:, 1]) <= 0):
+            continue
+
+        # Use the incoming flight's gravity. Subtracting its quadratic
+        # term leaves a line on both axes. Trace back to zero vertical
+        # speed and require that point to lie inside the held prop.
+        dt = np.array([p.t - points[0].t for p in points])
+        xy[:, 1] -= ay * dt**2
+        design = np.column_stack((dt, np.ones_like(dt)))
+        velocity, origin = np.linalg.lstsq(design, xy, rcond=None)[0]
+        offset = -velocity[1] / (2 * ay)
+        if not track[start].t <= points[0].t + offset < points[0].t:
+            continue
+        x, y = origin + velocity * offset
+        if hypot((x - held.x) / rx, (y + ay * offset**2 - held.y) / ry) > 1:
+            continue
+        residuals = xy - (origin + dt[:, None] * velocity)
+        if np.all(np.linalg.norm(residuals / [rx, ry], axis=1) <= 1):
+            return True
+    return False
+
+
 def _verify(
     video: str | Path,
     dets: list[Detection],
@@ -171,10 +240,15 @@ def _verify(
             # image so a save even one pixel above the floor can pass.
             if floor_y is not None and round(point[1]) >= round(floor_y * size[1]):
                 return None
-            distances = [np.linalg.norm(point - size * [d.x, d.y]) for d in by_frame[k]]
+            centers = [size * [d.x, d.y] for d in by_frame[k]]
+            distances = [np.linalg.norm(point - center) for center in centers]
             if sum(dist <= 4 * radius for dist in distances) > 1:
                 return None
-            track.append(_Sample(t, *(point / size), any(dist <= radius for dist in distances)))
+            # A lookalike can stay at the hand while the original slips
+            # away behind it and first reappears outside the local search.
+            below = _ball_below(frame, centers, point, radius, color, size)
+            detected = any(dist <= radius for dist in distances)
+            track.append(_Sample(t, *(point / size), detected, below))
         # A short decode or a later disappearing prop cannot establish a
         # terminal hold. A slip can follow even a convincing initial save.
         if (
@@ -184,6 +258,8 @@ def _verify(
         ):
             return None
     if not track or track[-1].t <= arc.t_end or not _saved(track, hand, cfg.resid_tol):
+        return None
+    if _falls_from_hold(track, arc.ay, *(radius / size)):
         return None
     return track[-1].t
 
