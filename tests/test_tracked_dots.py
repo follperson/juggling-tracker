@@ -198,3 +198,41 @@ def test_tracked_overlay_respects_observation_and_video_cutoffs(
     assert [t for _, t, _ in saved] == [t for _, t, _ in frames]
     assert all(np.array_equal(original[i], image) for i, t, image in saved if t >= stop)
     assert marked_frames(saved) == expected
+
+
+@pytest.mark.parametrize(
+    ("contact", "expected"),
+    [(range(7), []), (range(1, 3), [3, 4]), (range(3, 7), [2]), (range(0), [2, 3, 4])],
+)
+def test_grip_with_a_noisy_strip_near_the_ball(contact, expected):
+    frames, detections, arc, centers = scene()
+    rng = np.random.default_rng(87)
+    background = rng.integers(45, 95, (HEIGHT, WIDTH, 3), dtype=np.uint8)
+    for i, _, frame in frames:
+        frame[:] = background
+        x, y = centers[i]
+        # A nearby finger keeps moving in the same direction after release.
+        start = y + RADIUS if i in contact else y + 2 * RADIUS
+        cv2.line(frame, (x, start), (x, y + 4 * RADIUS), (132, 152, 156), 2)
+        if i in contact:
+            # Vary one row between frames without breaking the grip.
+            frame[y + 7, x - 1:x + 2] = (132 + (-25 if i % 2 else 25), 152, 156)
+        cv2.circle(frame, (x, y), RADIUS, (245, 245, 245), -1)
+
+    result = tracked(frames, detections, [0] * 4, {0: arc}, 0.95)
+    assert marked_frames(result) == expected
+
+
+def test_different_colored_balls_cross_without_a_grip():
+    from juggletrack.pipeline.bridge import _has_grip
+
+    # The two balls trade horizontal positions. The same gray background
+    # reappears between them on opposite sides of the crossing.
+    points = []
+    for x, other in [(35, 29), (29, 35)]:
+        frame = np.full((64, 64, 3), 148, dtype=np.uint8)
+        cv2.circle(frame, (other, 22), 5, (48, 52, 62), -1, cv2.LINE_AA)
+        cv2.circle(frame, (x, 35), 5, (80, 150, 200), -1, cv2.LINE_AA)
+        points.append((frame, x, 35))
+
+    assert not _has_grip(points[0], points[1], 5)

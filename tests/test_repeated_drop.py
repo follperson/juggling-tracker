@@ -1,10 +1,11 @@
 """One detected fall stays in the rolling window as the hand estimate moves."""
 
 from collections import defaultdict
+from math import pi, sin
 
 import pytest
 
-from juggletrack.pipeline.realtime import RealtimeAnalyzer
+from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig
 from juggletrack.types import Arc, Detection, DropEvent
 
 FPS = 30
@@ -71,3 +72,96 @@ def test_same_cycle_and_unlinked_drops_keep_the_existing_time_rule():
     analyzer._confirm_drops(falls, [], horizon=1.0)
     analyzer._confirm_drops(falls, [], horizon=1.0)
     assert analyzer.confirmed_drop_times == (0.5, 0.55)
+
+
+@pytest.mark.parametrize(("second_x", "times"), [(0.7, (1.0, 1.05)), (0.35, (1.0,))])
+def test_a_second_ball_dropped_elsewhere_counts_in_a_later_cycle(second_x, times):
+    """Both hands lose a ball, and only the first miss has passed the horizon at first."""
+    analyzer = RealtimeAnalyzer()
+    falls = [DropEvent(t=1.0, x=0.3, arc_id=None), DropEvent(t=1.05, x=second_x, arc_id=None)]
+    for horizon in (1.02, 1.12, 1.22):
+        analyzer._confirm_drops(falls, [], horizon=horizon)
+    assert analyzer.confirmed_drop_times == times
+    assert tuple(analyzer._unsaved_drops) == times
+
+
+@pytest.mark.parametrize("moved_to", [1.14, 1.2])
+def test_a_refit_that_moves_the_miss_along_a_fast_flight_is_the_same_drop(moved_to):
+    """The second time is past the tolerance for one event."""
+    analyzer = RealtimeAnalyzer()
+    arc = Arc(id=1, t_start=0.0, t_end=1.4, ay=0.6, by=-0.6, cy=0.5,
+              bx=0.9, cx=-0.5, n_points=40, rmse=0.001)
+    refit = arc.model_copy(update={"cy": 0.501})
+    for fit, t in ((arc, 1.0), (refit, moved_to)):
+        analyzer._confirm_drops([DropEvent(t=t, x=fit.x_at(t), arc_id=1)], [fit], horizon=2.0)
+    assert analyzer.confirmed_drop_times == (1.0,)
+
+
+def _after_miss(ending, mirror, fps=FPS):
+    """A cascade stops. A second ball was already aloft when the first fell."""
+    frames = defaultdict(list)
+
+    def add(frame, x, y):
+        frames[frame].append(Detection(frame_idx=frame, t=frame / fps, x=1 - x if mirror else x, y=y))
+
+    def flight(start, duration, left, right, launch, landing):
+        first, last = round(start * fps), round((start + duration) * fps)
+        for frame in range(first, last + 1):
+            p = (frame - first) / (last - first)
+            y = launch + (landing - launch) * p + 1.3 * duration**2 * p * (p - 1)
+            add(frame, left + (right - left) * p, y)
+
+    for i in range(5):
+        x = 0.37 if i % 2 == 0 else 0.63
+        flight(0.2 + 0.3 * i, 0.7, x, 1 - x, 0.32, 0.32)
+    flight(1.7, 1.15, 0.59, 0.19, 0.32, 0.96)
+    flight(2.0, 0.63, 0.41, 0.67, 0.33, 0.38)
+    flight(2.3, 0.7, 0.53, 0.37, 0.39, 0.50)
+
+    # The low hand swings out, levels off, then returns toward the body.
+    for j in range(1, round(2 * fps / 3) + 1):
+        t = j / fps
+        p = min(1, t / 0.32)
+        x = 0.37 - 0.18 * sin(pi * p / 2) + 0.1 * max(0, t / 0.32 - 1)**1.25
+        y = 0.50 + 0.13 * (1 - (1 - p)**2)
+        if ending == "miss":
+            x, y = 0.37 - 0.23 * t, 0.50 + 1.07 * t + 1.3 * t**2
+        if ending == "cross" and j == 5:
+            add(3 * fps + j, x + 0.06, y)
+        if ending == "gap" and j == 2:
+            continue
+        if ending == "hidden slip" and 0.535 < t < 0.61:
+            continue
+        if ending in ("slip", "hidden slip") and t > 0.48:
+            y += 2 * (t - 0.48)**2
+        if y < 1:
+            add(3 * fps + j, x, y)
+    return frames
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+def test_paired_held_ball_does_not_add_a_loss_or_change_catches(mirror):
+    frames = _after_miss("hold", mirror)
+    reports = []
+    for mode in ("flight", "paired"):
+        analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching=mode))
+        issued = []
+        analyzer.on_catch_confirmed = lambda e, a, _: issued.append((e.t, a.t_start, a.t_end))
+        for frame in range(6 * FPS):
+            analyzer.feed(frames[frame], frame / FPS)
+        analyzer.finalize()
+        reports.append((analyzer.confirmed_drop_times, issued))
+    (before, catches), (after, retained) = reports
+    assert len(before) == 2
+    assert after == before[:1]
+    assert retained == catches and len(catches) == 6
+
+
+@pytest.mark.parametrize("ending", ["miss", "slip", "hidden slip", "cross", "gap"])
+@pytest.mark.parametrize("fps", [30, 60])
+def test_paired_keeps_a_second_loss_or_an_ambiguous_turn(ending, fps):
+    analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching="paired"))
+    frames = _after_miss(ending, False, fps)
+    for frame in range(6 * fps):
+        analyzer.feed(frames[frame], frame / fps)
+    assert analyzer.finalize().drops_total == 2

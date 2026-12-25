@@ -1,4 +1,4 @@
-# Practice counter results through December 24, 2026
+# Practice counter results through December 25, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -113,6 +113,14 @@ replay. Neither view showed a gap in 32 positions where the ball touched or
 crossed the edge. The test supplied the ball position. It measures what the
 display preserves, without testing whether a detector finds the ball or
 whether a juggler needs fewer attempts to set up a camera.
+
+A slow camera read during replay can skip the closest pass to an edge.
+Press `j` or `k` to step through the buffered frames and hold one for
+inspection. In eight scripted warm-ups at 30 fps, a 133 ms delay made
+half-speed replay skip the closest frame at each of four edges in both
+portrait and landscape. One step back showed the exact frame in all
+eight cases. Zoom showed the matching source crop. This can recover a
+frame skipped during playback only if the camera captured it.
 
 ## Low saves at the end of a take
 
@@ -292,6 +300,70 @@ the portrait replay showed a ring just before release on seven fewer
 throws. A compressed landscape replay still marked 72 of 112 held
 positions. These tests measure the saved overlay. They do not establish
 an improvement in counts or performance on new jugglers.
+
+### When compression breaks up the outline of a finger
+
+A few noisy pixels can hide a grip in the middle of a throw. The optional
+`--dots tracked` overlay now compares small patches in adjacent frames
+when the estimated ball radius exceeds three pixels. If the patches appear
+to move together, the tracker checks the original pixels at the rim. They
+must match the moving strip farther out. The strip must also stand out from
+both the ball and the background. Otherwise two crossing balls can expose
+the same background and look like a grip.
+
+On the simulated holds, catches, releases and close passes above, fewer
+orange rings appeared while the hand was still touching the ball.
+
+| Simulated video | Held positions marked before | Held positions marked after | Airborne positions marked in both |
+| --- | ---: | ---: | ---: |
+| Compressed landscape | 72/112 | 67/112 | 54/80 |
+| Lossless portrait | 26/112 | 23/112 | 42/80 |
+
+Both replays kept every previously marked airborne center and all 128
+catch reports with their original trajectories and times. An earlier
+version hid 18 genuine marks in simulated crossings between balls of
+different colors. The background check preserved all 1,091 marks across
+those 432 crossing variants. These are simulated results for replay.
+They do not establish better counting or performance on new cameras.
+
+## Retrying a cascade hidden by a stationary ball
+
+When the tracker finds no flights, try `analyze --recover-noisy-flights`.
+The experimental retry leaves the stationary spot masked. It fits the
+observations on either side of the gap and looks for a throw from the
+receiving hand within one beat. The count stops at the first landing
+without that evidence. A same-size spare can still fool this check.
+
+In a [simulated setup](../tests/test_noisy_recovery.py), a ball stayed
+still for three seconds before 60 throws. At 30 fps with every third
+frame sampled, the retry recovered 57 of 60 catches, up from zero.
+All 57 matched distinct scripted flights. Their times matched the clean
+replay and were 50 ms early against the script. The last three had no
+rethrow. Counting those too gave credit for a missed catch when the
+recording ended just below hand height.
+
+Sampling every fourth frame left some throws with only three observations
+before the gap. The tracker projected the ball upward past the turn and
+lost the descent. When both earlier attempts fail, the retry now uses
+those three positions to predict the turn. It needs at least three more
+positions on the way down. The descent must end no lower than the
+lowest observed launch. Its duration needs support from two rises and at
+least one other descent. Later throws from lower down could otherwise
+hide an earlier miss.
+
+At all four starting offsets, the retry went from zero to **57 of 60**
+distinct scripted catches, 50–67 ms early. A narrower cascade went from
+zero to 21 of 24 at each offset. Each match required a unique trajectory
+within 12 pixels over at least six frames by median distance and a catch
+within 140 ms. These offsets repeat the same two simulations.
+
+The improvement was sensitive to position noise. Only one of 16 separately
+scripted cases improved, a 24 fps cascade sampled every third frame
+(0 to 21 of 24). The other 15 stayed the same, including all four missed
+receptions. Without the stationary ball, the original 30 fps example at
+stride four still gave seven reports that matched no scripted flight.
+Try a smaller stride before relying on that count. These are simulations.
+Default and live counting are unchanged.
 
 ## Ending before a ball is parked
 

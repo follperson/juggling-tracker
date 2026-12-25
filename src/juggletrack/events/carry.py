@@ -8,7 +8,7 @@ import math
 from statistics import median
 
 from juggletrack.arcs.extract import _GRAVITY_BAND, _prune, picture_shape
-from juggletrack.arcs.fit import fit_arc, points_array, x_residuals
+from juggletrack.arcs.fit import SupportedArc, fit_arc, points_array, x_residuals
 from juggletrack.events import FLOOR_MARGIN, catch_witness_margin
 from juggletrack.events.catches import hand_line_crossings
 from juggletrack.events.drops import is_floor_bound
@@ -52,6 +52,90 @@ def _continuous_witness(
             if math.hypot(other.x_at(point.t) - point.x, other.y_at(point.t) - point.y) < 2 * tol:
                 return False
     return True
+
+
+def held_after_loss(
+    dets: list[Detection],
+    arcs: list[Arc],
+    arc: SupportedArc,
+    losses: list[Arc],
+    *,
+    tol: float,
+    max_dt: float,
+) -> bool:
+    """Did this ball level off and turn above a different ball's fall?
+
+    When a run collapses, the rolling hand estimate can leave even the
+    *caught* balls below the hands. A depth comparison alone cannot tell
+    a low catch from a second ball headed for the floor.
+    """
+    if not losses or not arc.bx or not arc._members:
+        return False
+    dets = sorted(dets, key=lambda d: (d.t, -d.confidence, d.x, d.y))
+    times = [d.t for d in dets]
+    frames: dict[int, list[Detection]] = defaultdict(list)
+    for d in dets:
+        frames[d.frame_idx].append(d)
+
+    # Start on the observed descent. A projected endpoint could belong
+    # to another ball or to an object already at rest.
+    # The fit may extend into the hand. Include its last link interval
+    # so a gap just before the fitted endpoint cannot hide a handoff.
+    incoming = {}
+    for d in dets:
+        if 0 <= arc.t_end - d.t <= max_dt and (d.t, d.x, d.y) in arc._members:
+            incoming.setdefault(d.frame_idx, d)
+    approach = list(incoming.values())
+    if len(approach) < 2 or approach[-1].t != arc.t_end or approach[-2].y >= approach[-1].y:
+        return False
+    end = approach[-1]
+    direction = 1 if arc.bx > 0 else -1
+    path = [end]
+    # Follow through the turn. Stopping as soon as the ball levels out
+    # can hide a slip just after the save.
+    while path[-1].frame_idx + 1 in frames:
+        last = path[-1]
+        point = min(frames[last.frame_idx + 1], key=lambda d: _distance(d, last))
+        if _distance(point, last) >= 2 * tol or point.t - end.t > arc.duration():
+            break
+        path.append(point)
+
+    turn = max(path, key=lambda d: direction * d.x)
+    last = path[-1]
+    if (direction * (turn.x - end.x) < 2 * tol or direction * (turn.x - last.x) < 2 * tol
+            or turn.y - end.y < tol or last.t - turn.t < max_dt):
+        return False
+    # A rebound or a sideways deflection can still be a miss.
+    level = [p.y for p in path if p.t >= turn.t]
+    if len(level) < 3 or max(level) - min(level) > tol or arc.y_at(last.t) - last.y < FLOOR_MARGIN:
+        return False
+    if not _continuous_witness(approach + path[1:], dets, times, arcs, arc, tol, max_dt):
+        return False
+    # If the grip disappears and a ball emerges lower on that side,
+    # a slip is still possible.
+    if any(last.t < d.t <= last.t + max_dt and abs(d.x - last.x) < 4 * tol
+           and d.y > last.y + tol for d in dets):
+        return False
+    # A second object taking over at contact must not hide the fall.
+    if any(arc.t_end < d.t <= last.t and d.y > turn.y + tol
+           and math.hypot(d.x - arc.x_at(d.t), d.y - arc.y_at(d.t)) < 2 * tol for d in dets):
+        return False
+    return any(_lower_fall(frames, loss, turn, tol, max_dt) for loss in losses)
+
+
+def _lower_fall(
+    frames: dict[int, list[Detection]], loss: Arc, turn: Detection, tol: float, max_dt: float,
+) -> bool:
+    """Require two consecutive descending observations below the turn on that side."""
+    def below(d: Detection) -> bool:
+        return (abs(d.t - loss.t_end) <= max_dt and loss.vy_at(d.t) > 0
+                and abs(d.x - loss.x_at(d.t)) < 2 * tol and abs(d.x - turn.x) < 4 * tol
+                and d.y > turn.y + FLOOR_MARGIN)
+
+    return any(b.y > a.y + tol and b.t > a.t and below(b)
+               for frame in frames.values() for a in frame
+               if below(a) and abs(a.y - loss.y_at(a.t)) < FLOOR_MARGIN
+               for b in frames.get(a.frame_idx + 1, ()))
 
 
 def _trim_candidate(

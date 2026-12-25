@@ -74,11 +74,14 @@ it against the full view. With no detection or a tie, the panel stays blank.
 Press `z` again to hide it.
 
 After a catch, press `p` to see the last two seconds of warm-up at half
-speed. Check for space above the ball and around your hands. Replay uses
-up to 121 preview frames and their detail crops held in memory. It cannot show anything outside
-the camera view. Press `p` again or let the replay finish to return to
-the live camera. Returning to live or pressing `r` clears the replay
-and the old hint.
+speed. Check for space above the ball and around your hands. During replay,
+press `j` to go back one frame or `k` to go forward one. The picture stays
+paused while you step through the throw or use `z` to zoom. Press `p` to
+return to the live camera. Without stepping, replay ends automatically.
+
+Replay holds up to 121 preview frames and their detail crops in memory.
+It cannot show anything outside the camera view. Returning to live or
+pressing `r` clears the replay and the old hint.
 
 Press Space even during replay to start counting from the next fresh
 camera frame, or `q` to cancel. Warm-up throws stay out of the session
@@ -338,9 +341,12 @@ three frames. Pause or step through the throw to check them. The tracker
 checks the image against both ends of the gap and skips uncertain positions,
 including those near the hands. When a finger moves with the ball in two
 consecutive frames, the overlay can skip the ring on both frames. After
-release, rings can resume in the same gap. Blur, camera movement and low
-contrast can leave a gap empty. Rendering takes extra work. The estimates affect only
-the saved video. Detections, catches, drops and live tracking stay unchanged.
+release, rings can resume in the same gap. On compressed video, the tracker
+also checks for a grip in small patches of the image when the ball is at
+least eight pixels across. It can still draw a ring on a held ball, especially
+when the hand blends into the background. Blur and camera movement can leave
+a gap empty. The estimates affect only the saved video. Detections, catches,
+drops and live tracking stay unchanged.
 
 If you hold a ball still while setting up or after finishing, the tracker
 can mistake flights through that spot for background. Pick a pause before
@@ -472,6 +478,17 @@ needs a visible turn back up through consecutive frames. A gap, a second
 ball at the hand or a reported drop can prevent recovery. This check can
 change the start, end and timing of the run.
 [Simulated examples](docs/research-plan.md#when-the-tracker-counts-hand-lifts)
+
+If a ball held still during setup hid the tops of your throws, the same
+option can retry an analysis that found no flights. It looks for an
+alternating cascade with clear paths on both sides of the stationary
+spot. If you sampled every fourth frame, it can use as few as three
+positions on the way up and three on the way down. It stops at the first
+landing without a matching throw from that hand. Expect the last few
+catches to be missing. If the paths are too sparse, try a smaller stride.
+Another ball of the same size can still look like a rethrow. Check the
+video before trusting the count.
+[Simulated setup replay](docs/practice-results.md#retrying-a-cascade-hidden-by-a-stationary-ball)
 
 For the other checks, the terminal says how many catches the extra pass
 added. Check them against the video, especially after a slip. Another ball

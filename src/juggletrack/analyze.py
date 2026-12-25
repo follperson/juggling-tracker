@@ -415,9 +415,21 @@ def analyze_detections(
             if witnessed_cascade(result, candidate, dets, cfg):
                 result = candidate
                 result.meta["crossing_flights_recovered"] = 1
+    event_dets = dets
+    if revisit and not result.arcs:
+        from juggletrack.arcs.local_cascade import recover_parked_cascade
+
+        retry = recover_parked_cascade(dets, cfg)
+        if retry is not None:
+            group, moving = retry
+            candidate = _events_from_arcs(list(group.arcs), t_last, cfg, hand_line_override=group.hand_line)
+            if len(candidate.runs) == 1 and not candidate.drops and candidate.runs[0].catches == len(group.arcs):
+                result = candidate
+                event_dets = moving
+                result.meta["parked_flights_recovered"] = len(group.arcs)
     # Last, on the final flights. The passes above skip a recording that has a drop.
     marked = mark_missed_flights(
-        dets, result.arcs, result.hand_line_y, cfg.resid_tol, join_short_falls=join_short_falls,
+        event_dets, result.arcs, result.hand_line_y, cfg.resid_tol, join_short_falls=join_short_falls,
     )
     if any(a.missed_fall_t is not None for a in marked):
         meta = result.meta
@@ -426,7 +438,7 @@ def analyze_detections(
     if whole_recording and cfg.estimate_contact_times and result.runs and result.catches is None:
         from juggletrack.events.contact_motion import timed_catches
 
-        result.catches = timed_catches(dets, result)
+        result.catches = timed_catches(event_dets, result)
     # n_detections is the RAW input count (pre-clustering), matching
     # oracle_events' meaning of the same key (meschke_import.py) so the two
     # are comparable; n_detections_clustered is the post-clustering count
