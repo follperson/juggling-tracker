@@ -60,6 +60,9 @@ Known gaps:
   few more often does not count, it teaches the detector those rooms by heart. An
   altered copy under another file name counts as a different picture.
 
+The 2% is a floor set just below the two lists in use, which have 2.7% and 2.8%.
+Nobody has measured what share is enough. More empty rooms are wanted.
+
 `juggletrack train` runs the same check first. `--skip-data-check` trains
 anyway, for smoke tests.
 
