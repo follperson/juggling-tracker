@@ -406,6 +406,46 @@ def test_run_live_webcam_source_retries_transient_read_failures(monkeypatch):
     )
 
 
+def test_score_review_preserves_edits_when_the_window_closes(monkeypatch):
+    import cv2
+
+    from juggletrack.pipeline.live import PracticeScore, _review_score
+    from juggletrack.pipeline.realtime import RunRecord
+
+    run = RunRecord(start_t=0, end_t=5, catches=3, throws=4, drops=1, end_reason="finalize")
+    score = PracticeScore(primary_runs=(run,))
+    state = RealtimeState(t=5, catches_total=3, drops_total=1, runs_completed=1)
+    score.handle_key(ord("-"), state)
+    keys = iter([ord("u"), ord("s"), -1])
+    visible = iter([1, 1, 0])
+    monkeypatch.setattr(cv2, "imshow", lambda *args: None)
+    monkeypatch.setattr(cv2, "waitKey", lambda _: next(keys))
+    monkeypatch.setattr(cv2, "getWindowProperty", lambda *args: next(visible))
+    monkeypatch.setattr(cv2, "destroyWindow", lambda title: None)
+    _review_score(score, state)
+    assert score.primary_run_catches == [2]
+    assert score.removed == 1
+    assert score.primary_runs == (run,)
+
+
+def test_score_review_skips_a_failed_display(sim_video, monkeypatch):
+    import cv2
+
+    from juggletrack.pipeline.live import PracticeScore
+
+    def fail(*args):
+        raise cv2.error("display unavailable")
+
+    shown = []
+    monkeypatch.setattr(cv2, "imshow", fail)
+    monkeypatch.setattr("juggletrack.pipeline.live._review_score", lambda *args: shown.append(1))
+    sim, video = sim_video
+    final, _ = run_live(str(video), FakeDetector(sim.detections), max_frames=3,
+                        practice=PracticeScore(), review_score=True)
+    assert not shown
+    assert final.t > 0
+
+
 def test_practice_only_adjusts_between_runs_and_within_bounds():
     from juggletrack.pipeline.live import PracticeScore
 
