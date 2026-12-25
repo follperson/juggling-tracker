@@ -478,8 +478,8 @@ def analyze(
     if hands_low:
         typer.echo(
             "Your hands were close to the lower edge of the picture, so a dropped ball can fall "
-            "out of it unseen. The number of catches in a streak is hardly affected. Next time, move "
-            "the camera back until a quarter of the picture is free below your hands.",
+            "out of it unseen. Next time, move the camera back until a quarter of the picture is "
+            "free below your hands.",
             err=True,
         )
     if left := first_leaving_throws(analysed):

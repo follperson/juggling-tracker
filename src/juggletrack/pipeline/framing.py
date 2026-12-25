@@ -126,10 +126,9 @@ class FramingCheck:
         while self._exits and t - self._exits[0][0] > 4:
             self._exits.popleft()
         edges = [edge for _, edge in self._exits]
-        if edges.count("bottom") >= 2 or edges.count("side") >= 2:
+        # Not tilting up when only the top is missing: that pushes the hands to the lower edge.
+        if any(edges.count(edge) >= 2 for edge in ("top", "bottom", "side")):
             return "Step back to fit the whole throw"
-        if edges.count("top") >= 2:
-            return "Tilt up to fit the apex"
         return "Inconclusive - check hands and apex"
 
 
