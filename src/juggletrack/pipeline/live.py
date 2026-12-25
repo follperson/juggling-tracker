@@ -27,7 +27,7 @@ from juggletrack.pipeline.draw import (
 )
 from juggletrack.pipeline.drop_timeline import DropTimeline
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState, RunRecord
-from juggletrack.types import Arc, CatchEvent
+from juggletrack.types import Arc, CatchEvent, Detection
 
 
 def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list[str]:
@@ -179,13 +179,57 @@ def _warmup_frame(frame: np.ndarray) -> np.ndarray:
     return cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
 
 
+_OUTSIDE_CAMERA = (183, 92, 24)
+
+
+def _ball_detail(frame: np.ndarray, detections: list[Detection]) -> np.ndarray | None:
+    """Keep a small source crop even if zoom is first requested during replay."""
+    # Multiple proposals can describe one ball. The pane shows the
+    # detector's first choice, never a second opinion on framing.
+    if not detections:
+        return None
+    ball = max(detections, key=lambda d: d.confidence)
+    if not (0 <= ball.x <= 1 and 0 <= ball.y <= 1 and 0 < ball.confidence <= 1):
+        return None
+    if sum(d.confidence == ball.confidence for d in detections) > 1:
+        return None
+    h, w = frame.shape[:2]
+    x = min(round(ball.x * w), w - 1)
+    y = min(round(ball.y * h), h - 1)
+    # Keep the detection centered. Moving the crop inwards at an edge
+    # would make it hard to tell which part of a throw left the picture.
+    left, top = max(0, x - 64), max(0, y - 64)
+    right, bottom = min(w, x + 64), min(h, y + 64)
+    patch = np.full((128, 128, 3), _OUTSIDE_CAMERA, dtype=frame.dtype)
+    patch[64 + top - y:64 + bottom - y, 64 + left - x:64 + right - x] = frame[top:bottom, left:right]
+    return patch
+
+
+def _with_ball_detail(view: np.ndarray, patch: np.ndarray | None) -> np.ndarray:
+    """Show native camera pixels beside the unchanged whole-throw view."""
+    height, width = view.shape[:2]
+    shown = cv2.copyMakeBorder(view, 0, max(0, 332 - height), 0, 280, cv2.BORDER_CONSTANT)
+    panel = shown[:, width:]
+    panel[:] = (32, 29, 26)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    white = (240, 240, 240)
+    cv2.putText(panel, "Top detection   2x", (12, 25), font, .62, white, 1, cv2.LINE_AA)
+    if patch is None:
+        cv2.putText(panel, "No clear detection", (24, 171), font, .55, white, 1, cv2.LINE_AA)
+    else:
+        panel[38:294, 12:268] = cv2.resize(patch, (256, 256), interpolation=cv2.INTER_NEAREST)
+        panel[307:321, 12:34] = _OUTSIDE_CAMERA
+        cv2.putText(panel, "Outside camera view", (44, 320), font, .55, white, 1, cv2.LINE_AA)
+    return shown
+
+
 def _setup_view(frame: np.ndarray, hint: str | None = None) -> np.ndarray:
     """Show the entire throw at the same size in warm-up and replay."""
     controls = "P replay   R reset   SPACE start   Q quit"
     if hint is None:
-        lines = ("Replay   0.5x", "Check the apex and both hands", "P live   R reset   SPACE start   Q quit")
+        lines = ("Replay   0.5x   Z zoom", "Check the apex and both hands", "P live   R reset   SPACE start   Q quit")
     else:
-        lines = ("Setup   Toss one ball repeatedly", hint, controls)
+        lines = ("Setup   Toss one ball   Z zoom", hint, controls)
 
     # Size both footers from the longest row so P never resizes the window.
     font = cv2.FONT_HERSHEY_SIMPLEX
@@ -205,7 +249,8 @@ def _camera_setup(cap, detector: BallDetector) -> None:
 
     check = FramingCheck()
     # Two seconds at up to 60 Hz. Only the optional warm-up owns this history.
-    history: deque[tuple[float, np.ndarray]] = deque(maxlen=121)
+    history: deque[tuple[float, np.ndarray, np.ndarray | None]] = deque(maxlen=121)
+    zoom = False
     replay = False
     playback_origin = None
     start = time.monotonic()
@@ -229,13 +274,19 @@ def _camera_setup(cap, detector: BallDetector) -> None:
             target = first + (t - started) / 2
             while len(history) > 1 and history[1][0] <= target:
                 history.popleft()
-            preview = _setup_view(history[0][1])
+            _, overview, patch = history[0]
+            preview = _setup_view(overview)
         else:
             while history and t - history[0][0] > 2:
                 history.popleft()
-            history.append((t, _warmup_frame(frame)))
-            message = check.preview(frame, t, detector.detect(frame, idx, t))
-            preview = _setup_view(history[-1][1], message)
+            overview = _warmup_frame(frame)
+            detections = detector.detect(frame, idx, t)
+            patch = _ball_detail(frame, detections)
+            history.append((t, overview, patch))
+            message = check.preview(frame, t, detections)
+            preview = _setup_view(overview, message)
+        if zoom:
+            preview = _with_ball_detail(preview, patch)
         idx += 1
         try:
             cv2.imshow("juggletrack live", preview)
@@ -246,6 +297,8 @@ def _camera_setup(cap, detector: BallDetector) -> None:
             return
         if key in (ord("q"), ord("Q"), 27):
             raise SetupCancelled("Setup cancelled")
+        if key in (ord("z"), ord("Z")):
+            zoom = not zoom
         toggle = key in (ord("p"), ord("P"))
         if toggle and not replay:
             replay = True

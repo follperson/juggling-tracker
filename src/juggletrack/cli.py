@@ -1593,7 +1593,8 @@ def live(
     device: str | None = typer.Option(None),
     display: bool = typer.Option(True, "--display/--no-display"),
     check_framing: bool = typer.Option(
-        False, "--check-framing", help="Experimental webcam warm-up. P replays up to two seconds. Space starts practice.",
+        False, "--check-framing", help="Experimental webcam warm-up. Z toggles detail, P replays up to two seconds. "
+             "Space starts practice.",
     ),
     max_frames: int | None = typer.Option(None, min=1),
     out: Path | None = typer.Option(None, help="Directory to write live_session.json into"),
