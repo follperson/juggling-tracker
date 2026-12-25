@@ -166,6 +166,33 @@ where the ball was still rising on the missed frame against clutter.
 These tests used scripted detections. We haven't measured how many
 attempts a juggler needs to set up a physical camera.
 
+### Losing the ball before it turns
+
+A juggler could see the entire throw and still get a suggestion to tilt
+up. The preview expected the ball to be on its way down as soon as the
+detector lost it. In the optional single-ball warm-up, the preview now
+follows a slowing rise or a short sideways movement at the top. It looks
+for a fully visible outline moving along the throw. A gap in the camera
+frames can hide clipping, so the check can still warn after a gap.
+
+In 72 simulated warm-ups with two fully visible throws, unnecessary tilt
+suggestions fell from 46 to four. In each of the four, the ball
+moved up by only a pixel on the first missed frame. The same 48 of 72
+partial exits and all 72 full exits prompted. Eight prompts came one
+frame later, when the ball first reached the edge.
+
+In a separate simulation, ten of 30 fully visible warm-ups prompted
+before the change and none afterward. Both versions flagged 16 of 24
+partial exits and 16 of 24 full exits. Twenty prompts came one or two
+frames later, by the first clipped image. The earlier 36 level paths
+were still moving sideways. All 36 now avoid the tilt suggestion. All
+six earlier turns against clutter still prompted.
+
+These are simulated camera inputs with scripted detections. The cases
+share trajectories across orientations, frame rates and colors. They
+don't measure setup time or retries on physical devices. Two similar
+balls crossing the same spot can still hide an exit.
+
 ## Low saves at the end of a take
 
 On eight new **simulated** endings, the tracker reported a drop every time
