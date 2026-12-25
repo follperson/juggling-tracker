@@ -1120,6 +1120,22 @@ def test_analyze_summary_reports_each_run_and_the_totals(tmp_path):
     assert lines[-1] == f"{len(session.runs)} run(s), {len(session.drops)} drop(s); results in {out}"
 
 
+@pytest.mark.parametrize("until,saved,printed", [
+    (np.inf, "stop", "no drop seen"),
+    # The recording ends while a ball is in the air.
+    (4.0, "video_end", "end=video_end"),
+])
+def test_analyze_summary_says_how_a_run_without_a_drop_ended(workspace, until, saved, printed):
+    sim, video, _, tmp = workspace
+    dets = tmp / "part.jsonl"
+    save_detections_jsonl([d for d in sim.detections if d.t < until], dets)
+    lines, session = _analyze_replay(video, dets, tmp / "out", "--patterns")
+
+    [run] = session.runs
+    assert run.end_reason == saved
+    assert re.search(r"  catches \d+  (.*)  pattern=", lines[0]).group(1) == printed
+
+
 def test_analyze_summary_marks_a_run_that_began_before_the_clip(tmp_path):
     sim = simulate_cascade(n_throws=12, fps=30.0, seed=1)
     cut = [
@@ -1135,7 +1151,7 @@ def test_analyze_summary_marks_a_run_that_began_before_the_clip(tmp_path):
     assert session.runs[0].start_t < 0
     assert lines[0] == (
         f"run 1: 0.00s to {session.runs[0].end_t:.2f}s (began before the clip)  "
-        f"catches {session.runs[0].catches}  end={session.runs[0].end_reason}"
+        f"catches {session.runs[0].catches}  no drop seen"
     )
 
 
