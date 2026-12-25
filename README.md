@@ -162,7 +162,8 @@ streak with `drops 1` can still have catches after that drop.
 `live --out DIR` saves the session as `live_session.json` and prints its
 path. You can use the same folder for every practice. The new session gets
 that name, and the one before it is renamed to `live_session-1.json`, the
-next one to `live_session-2.json`, and so on. No session is replaced.
+next one to `live_session-2.json`, and so on. Do not let two practices write
+to one folder at the same time. If both end at the same moment, one can be lost.
 
 With `live --out DIR`, sessions with completed runs include
 `primary_runs` in `live_session.json`. Version 1 records when each streak

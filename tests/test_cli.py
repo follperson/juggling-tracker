@@ -709,27 +709,49 @@ def test_live_names_the_streaks_when_saving_fails(workspace, monkeypatch):
     ]
 
 
+def test_live_saves_the_session_when_printing_fails(workspace, monkeypatch):
+    import juggletrack.cli as cli
+
+    def reader_gone(*args, **kwargs):
+        raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(cli.typer, "echo", reader_gone)
+    _, video, dets, tmp = workspace
+    result = runner.invoke(cli.app, [
+        "live", str(video), "--detections", str(dets), "--no-display",
+        "--out", str(tmp / "live_out"), "--drop-timeline", str(tmp / "drops.json"),
+    ])
+    assert result.exit_code == 1
+    saved = json.loads((tmp / "live_out" / "live_session.json").read_text())
+    assert [r["catches"] for r in saved["primary_runs"]["records"]] == [12]
+    assert json.loads((tmp / "drops.json").read_text())["confirmations"] == []
+
+
 def test_live_keeps_the_sessions_already_in_the_folder(workspace):
     from juggletrack.cli import app
 
     _, video, dets, tmp = workspace
     out = tmp / "practice"
-    newest = out / "live_session.json"
-    sessions = []
-    for frames in (60, 120, 180):
+
+    def practice(frames, kept=None):
         result = runner.invoke(app, [
             "live", str(video), "--detections", str(dets), "--no-display",
             "--max-frames", str(frames), "--out", str(out),
         ])
         assert result.exit_code == 0, result.output
-        kept = out / f"live_session-{len(sessions)}.json"
-        assert (f"earlier session kept as {kept}" in result.stdout) == bool(sessions)
-        sessions.append(newest.read_bytes())
-    assert len(set(sessions)) == 3
+        assert re.findall("earlier session kept as (.*)", result.stdout) == ([str(out / kept)] if kept else [])
+        return (out / "live_session.json").read_bytes()
+
+    first, second, third = practice(60), practice(120, "live_session-1.json"), practice(180, "live_session-2.json")
+    assert len({first, second, third}) == 3
     assert {p.name: p.read_bytes() for p in out.iterdir()} == {
-        "live_session-1.json": sessions[0],
-        "live_session-2.json": sessions[1],
-        "live_session.json": sessions[2],
+        "live_session-1.json": first, "live_session-2.json": second, "live_session.json": third,
+    }
+    # A deleted session leaves a gap. The highest number stays the newest.
+    (out / "live_session-1.json").unlink()
+    newest = practice(60, "live_session-3.json")
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == {
+        "live_session-2.json": second, "live_session-3.json": third, "live_session.json": newest,
     }
 
 
