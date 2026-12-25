@@ -1610,11 +1610,13 @@ def live(
         help="How a catch that is fitted again is recognized. Flight compares landing time and "
              "place and the top of each flight. Time compares landing times only. "
              "Experimental carry matching adds a check for hand motion counted as another flight. "
-             "Experimental paired matching adds a source-color check for a missed final catch "
-             "of a differently colored ball when a run closes. "
+             "Experimental paired matching checks short falls after contact and uses color "
+             "to look for a missed final catch of a different ball when a run closes. "
              "Experimental shared matching suppresses repeat counts from overlapping fits. "
              "Persistent matching checks flight geometry and can retain recurring cascade catches.",
     ),
+    pattern_motion: bool = typer.Option(False, "--pattern-motion",
+        help="Show recent high and low screen directions during practice (experimental, requires display)."),
     preview_catches: bool = typer.Option(
         False, "--preview-catches",
         help="Show pending catches separately on the HUD. These estimates can disappear.",
@@ -1661,6 +1663,8 @@ def live(
     # digits first so `source` only ever takes the int() branch for what a
     # user actually typed as an ordinary webcam index.
     src: int | str = int(source) if source.isascii() and source.isdigit() else source
+    if pattern_motion and not display:
+        raise typer.BadParameter("requires a display", param_hint="--pattern-motion")
     if review_score and not display:
         raise typer.BadParameter("requires a display", param_hint="--review-score")
     if check_framing and (not isinstance(src, int) or not display):
@@ -1806,6 +1810,7 @@ def live(
             **({"review_score": True} if review_score else {}),
             **({"check_framing": True} if check_framing else {}),
             **({"preview_catches": True} if preview_catches else {}),
+            **({"pattern_motion": True} if pattern_motion else {}),
             **({"recovery_profiles": profiles, "recovery_after": live_recovery_after} if profiles else {}),
             **({"learn_colors_for": learn_colors_for, "color_enrollment": enrollment,
                 "calibration_detector": calibration_detector}

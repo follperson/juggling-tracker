@@ -1,5 +1,6 @@
 """Opposing motion in a replay can support a description without another catch."""
 
+import json
 from math import ceil, floor
 
 import pytest
@@ -166,3 +167,65 @@ def test_motion_on_replay_only_between_returns_does_not_reclassify_or_recount(tm
         assert label == ("High right, low left" if 58 <= i <= 172 else old[i][1])
     for file in ("analysis.json", "patterns.json"):
         assert (plain / file).read_bytes() == (trial / file).read_bytes()
+
+
+def test_live_motion_waits_for_returns_and_clears_before_the_restart(tmp_path, monkeypatch):
+    from juggletrack.pipeline import live
+
+    video, det = tmp_path / "practice.mp4", tmp_path / "detections.jsonl"
+    write_test_video(video, n_frames=490)
+    restart = 255
+    points = sequence() + [
+        d.model_copy(update={"frame_idx": d.frame_idx + restart, "t": d.t + restart / 30})
+        for d in sequence(mirror=True)
+    ]
+    save_detections_jsonl(points, det)
+    frames = []
+
+    def draw(frame, text, *, y=24):
+        if y == 24:
+            frames.append([])
+        if text.startswith("Recent:"):
+            frames[-1].append(text)
+
+    monkeypatch.setattr(live, "draw_hud", draw)
+    monkeypatch.setattr(live.cv2, "imshow", lambda *_: None)
+    monkeypatch.setattr(live.cv2, "waitKey", lambda _: -1)
+    monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
+    args = ["live", str(video), "--detections", str(det), "--catch-events"]
+    plain, trial = tmp_path / "plain", tmp_path / "trial"
+    for out, flags in [(plain, []), (trial, ["--pattern-motion"])]:
+        frames.clear()
+        result = CliRunner().invoke(app, [*args, "--out", str(out), *flags])
+        assert result.exit_code == 0, result.output
+        assert len(frames) == 490
+        if out == plain:
+            assert not any(frames)
+
+    for offset, label in [(0, "High right, low left"), (restart, "High left, low right")]:
+        shown = [i for i, lines in enumerate(frames[offset:offset + restart]) if lines]
+        assert len(shown) >= 30
+        # No backdating to the first return, and no carryover into the pause.
+        assert min(shown) >= 77 and max(shown) < 200
+        assert all(frames[offset + i] == [f"Recent: {label}"] for i in shown)
+    before, after = [json.loads((p / "live_session.json").read_text()) for p in (plain, trial)]
+    assert before["catch_events"]["confirmations"]
+    assert dict(before, last_analysis_ms=0) == dict(after, last_analysis_ms=0)
+
+
+def test_live_motion_expires_even_with_a_spare_near_the_hand():
+    from juggletrack.practice.motion import recent_motion
+
+    points = sequence()
+    prefix = [d for d in points if d.t <= 6.4]
+    cfg = AnalyzeConfig()
+    assert recent_motion(analyze_detections(prefix), prefix, cfg, 6.4) is not None
+    spare = Detection(frame_idx=198, t=6.6, x=.5, y=.69)
+    stopped = [d for d in points if d.t <= 6.6] + [spare]
+    assert recent_motion(analyze_detections(stopped), stopped, cfg, 6.6) is None
+
+
+def test_live_motion_requires_a_display():
+    result = CliRunner().invoke(app, ["live", "--pattern-motion", "--no-display"])
+    assert result.exit_code == 2
+    assert "requires a display" in result.output

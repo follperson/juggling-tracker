@@ -1,4 +1,4 @@
-# Practice counter results through December 24, 2026
+# Practice counter results through December 25, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -293,6 +293,31 @@ throws. A compressed landscape replay still marked 72 of 112 held
 positions. These tests measure the saved overlay. They do not establish
 an improvement in counts or performance on new jugglers.
 
+### When compression breaks up the outline of a finger
+
+A few noisy pixels can hide a grip in the middle of a throw. The optional
+`--dots tracked` overlay now compares small patches in adjacent frames
+when the estimated ball radius exceeds three pixels. If the patches appear
+to move together, the tracker checks the original pixels at the rim. They
+must match the moving strip farther out. The strip must also stand out from
+both the ball and the background. Otherwise two crossing balls can expose
+the same background and look like a grip.
+
+On the simulated holds, catches, releases and close passes above, fewer
+orange rings appeared while the hand was still touching the ball.
+
+| Simulated video | Held positions marked before | Held positions marked after | Airborne positions marked in both |
+| --- | ---: | ---: | ---: |
+| Compressed landscape | 72/112 | 67/112 | 54/80 |
+| Lossless portrait | 26/112 | 23/112 | 42/80 |
+
+Both replays kept every previously marked airborne center and all 128
+catch reports with their original trajectories and times. An earlier
+version hid 18 genuine marks in simulated crossings between balls of
+different colors. The background check preserved all 1,091 marks across
+those 432 crossing variants. These are simulated results for replay.
+They do not establish better counting or performance on new cameras.
+
 ## Ending before a ball is parked
 
 Holding a ball still after practice can remove earlier detections from
@@ -514,12 +539,14 @@ time. The default remains `flight` pending checks on other jugglers.
 If the last throw of a streak disappears into a neighboring flight, try
 `juggletrack live practice.mp4 --catch-matching paired --catch-events --out review`.
 Use a video where both props are easy to see and keep filming for a few
-seconds after the catch. This experiment starts with `carry`. At normal
-streak closure it can add one landing if the video shows two different
-colors rising together, then the last prop changing direction in the hand.
+seconds after the catch. This experiment starts with `carry` and checks
+for [short falls after contact](research-plan.md#a-short-fall-after-contact-133)
+just as `persistent` does. At normal streak closure it can add one landing
+if the video shows two different colors rising together, then the last prop
+changing direction in the hand.
 The catch record identifies that evidence as `paired_landing`. The estimate
-is still a hand-line crossing. Throws, drop decisions and run boundaries
-stay with the original tracker.
+is still a hand-line crossing. The color check alone leaves throws, drop
+decisions and run boundaries unchanged.
 
 In 12 scripted 24 and 25 fps clips with known fourth catches, the count
 went from 2 to 8 correct fourths. The six additions were estimated 28–33 ms
@@ -779,6 +806,33 @@ assigned different categories to 182 gallery frames. Each batch entry
 reproduced its corresponding standalone report, including source timestamps
 and input hashes. These measurements cover review latency and report parity.
 [Compare reviewed frames at multiple window widths](pattern-recognition.md#compare-reviewed-frames-with-fixed-window-verdicts)
+
+## High and low directions in the live preview
+
+On simulated 30 fps detections, we switched from regular throws to high
+throws with lower returns in the opposite direction. We ran each switch
+through `live --detections` twice, once with its full history and once
+starting at the switch. We measured time from the switch to the start of
+the first half second of uninterrupted correct screen directions.
+
+| Simulated switch | Full history | Fresh start |
+| --- | ---: | ---: |
+| High right | 2.73 s | 2.67 s |
+| Faster high left | 2.57 s | 2.57 s |
+| High right followed by a pickup | 2.67 s | 2.67 s |
+
+The default preview had no direction cue. With `--pattern-motion` the cue
+appeared in all six playbacks, always inside the switch windows with the
+expected directions. Each fresh start had a brief gap after the first
+sustained label. There was no cue on a single high correction, moving idle
+hands or the return to regular throws. In a separate short exchange before
+a pickup, the cue appeared for only 0.20 s and missed the half-second goal.
+Carried returns also triggered it.
+
+Catch confirmations, issue times and drop histories matched with the
+option on and off across 27 simulated playbacks. These are controlled
+checks of the display. They do not establish recognition accuracy on
+new performers.
 
 ## Comparing marked pattern changes with the tracker
 

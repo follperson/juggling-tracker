@@ -31,6 +31,7 @@ from juggletrack.analyze import AnalyzeConfig, _events_from_arcs, analyze_detect
 from juggletrack.arcs.fit import SupportedArc, record_members
 from juggletrack.events import EVENT_RULES, FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
+from juggletrack.practice.motion import MotionCue, recent_motion
 from juggletrack.step_memory import StepMemory, step_memory
 from juggletrack.types import (
     Arc,
@@ -67,7 +68,7 @@ def _fit_key(arc: Arc) -> tuple[float, ...]:
 
 
 class _CatchObservation(NamedTuple):
-    event: CatchEvent | ThrowEvent
+    event: CatchEvent | ThrowEvent | DropEvent
     arc: Arc
     hand_line: float
     last_frame: int
@@ -92,8 +93,8 @@ class RealtimeConfig(BaseModel):
     # and can retain a repeated observation during a continuing regular cascade.
     # "carry" adds an experimental check for a spurious flight stitched from
     # another ball's launch and motion in the hand after a catch.
-    # "paired" starts with carry. The camera loop can additionally witness
-    # a separate reception in the source frames when a run closes.
+    # "paired" starts with carry and checks short falls like persistent.
+    # At run close the camera can also witness a separate reception.
     catch_matching: Literal["flight", "time", "persistent", "shared", "carry", "paired"] = "flight"
     # Left-edge guard (symmetric with the freeze horizon's right-edge guard):
     # an arc whose t_start falls within `edge_pad` of the window's trailing
@@ -245,10 +246,10 @@ class RealtimeAnalyzer:
         self._now = 0.0
         self._confirmed: dict[str, list[float]] = {"throw": [], "catch": [], "drop": []}
         self._source_frame = 0
-        self._confirmed_drop_fits: set[tuple[float, ...]] = set()
         self._confirmed_catch_fits: set[tuple[float, ...]] = set()
         self._issued_arcs: list[Arc] = []
         self._issued_flights: dict[str, list[_CatchObservation]] = {"throw": [], "catch": []}
+        self._issued_drops: list[tuple[DropEvent, _CatchObservation | None]] = []
         self._slipped_fits: set[tuple[float, ...]] = set()
         self._pending_catches: list[_CatchObservation] = []
         self._persistent_known: list[_CatchObservation] = []
@@ -267,6 +268,8 @@ class RealtimeAnalyzer:
         # Recomputed for each HUD refresh. These estimates can disappear and
         # must never reach the streak, callbacks or serialized state.
         self.preview_catches = False
+        self.preview_motion = False
+        self.motion_cue: MotionCue | None = None
         self.pending_catch_times: tuple[float, ...] = ()
         self._preview_previous: tuple[float, ...] = ()
         self.capture_drop_candidates = False
@@ -431,7 +434,7 @@ class RealtimeAnalyzer:
             options = {}
             if self.check_parallel:
                 options["rejected_parallel"] = rejected
-            if self.cfg.catch_matching == "persistent":
+            if self.cfg.catch_matching in ("persistent", "paired"):
                 options["join_short_falls"] = True
             session = analyze_detections(
                 list(self._buffer), self.cfg.analyze, whole_recording=False, **options,
@@ -713,6 +716,12 @@ class RealtimeAnalyzer:
                     self._check_last_landing(self.check_parallel(ema_session, rejected[0]), hand_line)
                 self._close_run("close")
 
+        if self.preview_motion:
+            self.motion_cue = (
+                recent_motion(ema_session, self._buffer, self.cfg.analyze, self._now)
+                if self._run_start is not None else None
+            )
+
         self._last_state = RealtimeState(
             t=self._now,
             catches_total=len(self._confirmed["catch"]),
@@ -823,31 +832,35 @@ class RealtimeAnalyzer:
         return accepted
 
     def _confirm_drops(self, drops: list[DropEvent], arcs: list[Arc], horizon: float) -> None:
-        # A moving hand line can shift a miss beyond event_match_tol or
-        # move it to the fitted endpoint. The same fitted descent still
-        # represents one loss. Arc IDs are local to this window.
-        self._confirmed_drop_fits = {
-            key for key in self._confirmed_drop_fits if key[1] >= self._now - self.cfg.window_s
-        }
-        by_id = {a.id: a for a in arcs}
-        candidates = []
-        for drop in drops:
-            arc = by_id.get(drop.arc_id) if drop.arc_id is not None else None
-            key = None
-            if arc is not None:
-                key = _fit_key(arc)
-                if key in self._confirmed_drop_fits:
-                    continue
-            candidates.append((drop.t, key))
-
+        """Confirm each loss once, however its fit and hand crossing move."""
         # Keep simultaneous losses distinct. Only confirmations from
         # earlier cycles suppress reports, never pending candidates.
-        accepted = self._confirm("drop", [t for t, _ in candidates], horizon)
-        for i in accepted:
-            t, key = candidates[i]
-            self._unsaved_drops.append(t)
-            if key is not None:
-                self._confirmed_drop_fits.add(key)
+        prior = [(d, k) for d, k in self._issued_drops if d.t >= self._now - 2 * self.cfg.window_s]
+
+        def reported(drop: DropEvent, fall: _CatchObservation | None) -> bool:
+            # A moving hand line or a refit can shift the miss of one flight
+            # beyond event_match_tol. Arc IDs are local to this window.
+            return any(
+                abs(drop.t - d.t) <= self.cfg.event_match_tol and abs(drop.x - d.x) <= _SAME_PLACE
+                or fall is not None and k is not None and self._same_flight(fall, k)
+                for d, k in prior)
+
+        by_id = {a.id: a for a in arcs}
+        accepted: list[tuple[DropEvent, _CatchObservation | None]] = []
+        for drop in drops:
+            arc = by_id.get(drop.arc_id) if drop.arc_id is not None else None
+            fall = None if arc is None else _CatchObservation(
+                drop, arc, arc.y_at(drop.t), self._source_frame, self._now)
+            if drop.t <= horizon + _CLOCK_EPS_S and not reported(drop, fall):
+                accepted.append((drop, fall))
+        self._issued_drops = prior + [
+            (drop.model_copy(), None if fall is None else fall._replace(arc=fall.arc.model_copy()))
+            for drop, fall in accepted]
+        for drop, fall in sorted(accepted, key=lambda a: a[0].t):
+            self._confirmed["drop"].append(drop.t)
+            # A streak can start with the first sight of a ball that had
+            # already passed the hands. Its miss belongs to that streak.
+            self._unsaved_drops.append(drop.t if fall is None else max(drop.t, fall.arc.t_start))
 
     def _carry_ids(self, thrown: list[_CatchObservation], caught: list[_CatchObservation]) -> set[int]:
         """Find a weak rise joined across an unwitnessed apex to a slowing hand."""
@@ -924,11 +937,15 @@ class RealtimeAnalyzer:
         first seen in the same cycle both count. A ball that leaves the top of
         the frame is fitted once rising and once falling, and the fall stays in
         the window after the rise has left it, so flights are kept for two windows.
+        A flight whose fall past the hand was confirmed as a drop is never a catch.
         """
         prior = self._issued_flights[kind] = [
             o for o in self._issued_flights[kind] if o.arc.t_end >= self._now - 2 * self.cfg.window_s]
+        falls = [k for d, k in self._issued_drops
+                 if k is not None and "tracked_descent" in d.signals] if kind == "catch" else []
         accepted = [i for i, o in enumerate(observations) if o.event.t <= horizon + _CLOCK_EPS_S
-                    and not any(self._same_event(o, k) for k in prior)]
+                    and not any(self._same_event(o, k) for k in prior)
+                    and not any(self._same_flight(o, k) for k in falls)]
         accepted.sort(key=lambda i: observations[i].event.t)
         self._confirmed[kind].extend(observations[i].event.t for i in accepted)
         # Callbacks and returned state may expose mutable events and fits.
@@ -945,6 +962,10 @@ class RealtimeAnalyzer:
         """
         if abs(a.event.t - b.event.t) <= self.cfg.event_match_tol and abs(a.event.x - b.event.x) <= _SAME_PLACE:
             return True
+        return self._same_flight(a, b)
+
+    def _same_flight(self, a: _CatchObservation, b: _CatchObservation) -> bool:
+        """Whether two fits are one ball's flight, wherever the hand line puts their events."""
         return abs(a.event.x - b.arc.x_at(a.event.t)) <= _SAME_PLACE and self._same_apex(a, b, _SAME_APEX_TIME)
 
     def _same_persistent_flight(self, a: _CatchObservation, b: _CatchObservation) -> bool:
