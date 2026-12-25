@@ -239,7 +239,7 @@ def run_offline(
         session.meta["analysis_to_s"] = to_s
     if decoded_span is not None:
         session.meta.update(decoded_span.metadata())
-    if recover_low_catches and session.drops:
+    if recover_low_catches and (session.drops or check_floor_y is not None):
         from juggletrack.pipeline.low_catches import recover_low_catches as check_return
 
         session = check_return(
