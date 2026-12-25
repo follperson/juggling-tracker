@@ -363,6 +363,30 @@ The 80 replays varied frame rate, restart time, hand height and which
 runs contained a miss. They come from one generator. These checks cover
 repeat reports, not accuracy across jugglers.
 
+## When another ball lands after a drop (#21)
+
+After a miss, a juggler may lower the other hand while holding a ball.
+The rolling estimate of hand height can make that catch look like a
+second drop. In a simulated 30 fps cascade, live analysis reported two
+drops when one ball fell and the other moved sideways in the hand.
+
+The experimental `live --catch-matching paired` mode now checks for a
+continuous turn at nearly constant height after the ball slows. An earlier
+confirmed loss must have happened while the second ball was in flight,
+with detections descending farther on the same side. A gap through the
+turn, a competing path or renewed descent leaves the report in place.
+The check applies only to a miss inferred from depth and a pause in
+throwing. It leaves bounce and free fall evidence alone.
+
+On the simulation and its mirror, paired mode reports one drop and keeps
+all six earlier catch reports. A second miss and a slip after a brief hold
+still give two drops. The check can miss a save when the hand disappears.
+It gives no extra catch credit and does not change the default matcher.
+The first loss must be confirmed on an earlier update. Stopping the
+simulation right after the turn leaves both decisions pending until the
+final frame, so both drops still count. A single low landing without a
+prior loss still needs separate evidence.
+
 ## A short fall after contact (#133)
 
 At a low frame rate, the ball can touch the hand and fall out of view

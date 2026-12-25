@@ -29,7 +29,9 @@ from pydantic import BaseModel, Field, model_validator
 
 from juggletrack.analyze import AnalyzeConfig, _events_from_arcs, analyze_detections
 from juggletrack.arcs.fit import SupportedArc, record_members
+from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import EVENT_RULES, FLOOR_MARGIN
+from juggletrack.events.carry import held_after_loss
 from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.practice.motion import MotionCue, recent_motion
 from juggletrack.step_memory import StepMemory, step_memory
@@ -852,6 +854,16 @@ class RealtimeAnalyzer:
             fall = None if arc is None else _CatchObservation(
                 drop, arc, arc.y_at(drop.t), self._source_frame, self._now)
             if drop.t <= horizon + _CLOCK_EPS_S and not reported(drop, fall):
+                if (self.cfg.catch_matching == "paired" and isinstance(arc, SupportedArc)
+                        and drop.signals == ["floor_descent", "periodicity_collapse"]):
+                    losses = [k.arc for d, k in prior if k is not None
+                              and arc.t_start < d.t < drop.t and k.arc.t_end < arc.t_end]
+                    cfg = self.cfg.analyze
+                    if losses and held_after_loss(
+                        cluster_detections(self._buffer, merge_dist=cfg.cluster_merge_dist),
+                        arcs, arc, losses, tol=cfg.resid_tol, max_dt=cfg.link_max_dt,
+                    ):
+                        continue
                 accepted.append((drop, fall))
         self._issued_drops = prior + [
             (drop.model_copy(), None if fall is None else fall._replace(arc=fall.arc.model_copy()))
