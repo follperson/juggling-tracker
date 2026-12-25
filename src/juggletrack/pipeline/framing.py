@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+from math import hypot
 
 from juggletrack.arcs.extract import _STATIC_RUN_GAP_S
 from juggletrack.types import Detection
@@ -48,7 +49,8 @@ class FramingCheck:
         return message
 
     def feed(self, t: float, detections: list[Detection], *, frame=None) -> str:
-        detections = self._moving(t, detections)
+        boxes = detections
+        detections = self._moving(t, boxes)
         if self._last_seen is not None and t - self._last_seen > .15:
             self._path.clear()
         if self._turn is not None:
@@ -60,6 +62,10 @@ class FramingCheck:
                 self._exits.append((when, "top"))
         if not detections and len(self._path) == 4:
             edge = self._exit(t)
+            # A ball that passes an object at rest is left out too. It has not
+            # left while there is a box where it should be.
+            if edge and _following(self._path, t, boxes):
+                edge = None
             if edge and (not self._exits or t - self._exits[-1][0] > .35):
                 row = _descending_row(self._apex, frame) if edge == "top" else None
                 if row is None:
@@ -119,6 +125,15 @@ class FramingCheck:
                     and all(a > b for a, b in zip(distances, distances[1:]))):
                 return edge
         return None
+
+
+def _following(path: deque[Detection], t: float, boxes: list[Detection]) -> Detection | None:
+    """The box where the ball of `path` should be by now, if there is one."""
+    before, last = path[-2], path[-1]
+    steps = (t - last.t) / (last.t - before.t) if last.t > before.t else 0
+    x = last.x + (last.x - before.x) * steps
+    y = last.y + (last.y - before.y) * steps
+    return next((b for b in boxes if hypot(b.x - x, b.y - y) <= .06), None)
 
 
 def _apex_patch(frame, point: Detection):
