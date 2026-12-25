@@ -91,7 +91,8 @@ def test_persistent_catches_do_not_restore_a_slip_after_a_pause():
 
 
 @pytest.mark.parametrize("saved", [False, True], ids=["slip", "second-ball"])
-def test_persistent_short_fall_after_contact(saved):
+@pytest.mark.parametrize("mode", ["persistent", "paired"])
+def test_short_fall_after_contact(mode, saved):
     """At half rate the first and last sightings fit different four-frame paths."""
     fps = 25
     clip, dets = _after_contact(speed=0.24, sideways=0.0, gravity=1.4, fps=fps)
@@ -113,7 +114,7 @@ def test_persistent_short_fall_after_contact(saved):
                 "frame_idx": f, "t": f / fps, "y": held.y + 0.005,
             }))
 
-    analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching="persistent"))
+    analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching=mode))
     times = []
     analyzer.on_catch_confirmed = lambda e, arc, hand: times.append(e.t)
     for f in range(max(frames) + 1 + 4 * fps):

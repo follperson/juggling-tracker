@@ -514,12 +514,14 @@ time. The default remains `flight` pending checks on other jugglers.
 If the last throw of a streak disappears into a neighboring flight, try
 `juggletrack live practice.mp4 --catch-matching paired --catch-events --out review`.
 Use a video where both props are easy to see and keep filming for a few
-seconds after the catch. This experiment starts with `carry`. At normal
-streak closure it can add one landing if the video shows two different
-colors rising together, then the last prop changing direction in the hand.
+seconds after the catch. This experiment starts with `carry` and checks
+for [short falls after contact](research-plan.md#a-short-fall-after-contact-133)
+just as `persistent` does. At normal streak closure it can add one landing
+if the video shows two different colors rising together, then the last prop
+changing direction in the hand.
 The catch record identifies that evidence as `paired_landing`. The estimate
-is still a hand-line crossing. Throws, drop decisions and run boundaries
-stay with the original tracker.
+is still a hand-line crossing. The color check alone leaves throws, drop
+decisions and run boundaries unchanged.
 
 In 12 scripted 24 and 25 fps clips with known fourth catches, the count
 went from 2 to 8 correct fourths. The six additions were estimated 28–33 ms
