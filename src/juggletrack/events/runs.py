@@ -9,9 +9,9 @@ from juggletrack.events.periodicity import periodicity_score
 from juggletrack.types import Arc, CatchEvent, Run, ThrowEvent
 
 
-# Throws no further apart than this, in seconds, are one moment: both hands throw
-# together. Even fast patterns leave about 0.2 s between throws that alternate.
-TOGETHER = 0.1
+# Throws less than this many seconds apart are one moment: both hands throw together.
+# Hands that alternate unevenly have such gaps too, and then those do not count either.
+TOGETHER = 0.07
 
 
 def _throw_gaps(times: list[float], together: float) -> np.ndarray:

@@ -120,6 +120,13 @@ def test_both_balls_count_live(hands):
     assert _live(_pairs(**hands)) == (2 * PAIRS, 0)
 
 
+@pytest.mark.parametrize("apart", [0.08, 0.09])
+def test_close_hands_that_throw_a_moment_apart_count_live(apart):
+    """As one throw they would give the streak its beat a second earlier. The first ball
+    then counts before the second one lands, and hides it."""
+    assert _live(_pairs(apart, lag=0.09)) == (2 * PAIRS, 0)
+
+
 @pytest.mark.parametrize("fps", FRAME_RATES)
 def test_most_balls_that_meet_in_the_air_count(fps):
     """Near the top both flights share boxes, and a flight can join the two balls."""
@@ -647,6 +654,8 @@ def test_balls_from_close_hands_are_not_joined_into_one_flight(seen):
 
 @pytest.mark.parametrize("times, period", [
     ([0.0, 0.02, 0.9, 0.93, 1.8, 1.8], 0.875),  # both hands throw together
+    ([0.0, 0.06, 0.9, 0.96, 1.8, 1.86], 0.84),  # still together
+    ([0.0, 0.08, 0.9, 0.98, 1.8, 1.88], 0.08),  # one hand after the other
     ([0.0, 0.2, 0.4, 0.6], 0.2),  # a fast pattern
     ([0.0, 0.01, 5.0, 5.01], 0.5),  # one gap does not show the usual one
     ([0.0, 1.7], 0.5),

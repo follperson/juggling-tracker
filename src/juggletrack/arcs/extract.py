@@ -1918,7 +1918,8 @@ def without_repeats(
 
     The first ``known`` flights stay. A later one that is in the air together with
     a flight before it must keep the gap of a second ball, at any distance, and the
-    detector must be about as sure of it. ``dets`` is as in ``without_shadows``.
+    detector must be about as sure of it. One with nothing beside it stays without
+    a check. ``dets`` is as in ``without_shadows``.
     """
     dets = sorted(dets, key=lambda d: d.t)
     ball = ball_box(dets)
