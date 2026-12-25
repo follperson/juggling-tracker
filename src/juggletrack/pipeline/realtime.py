@@ -502,7 +502,7 @@ class RealtimeAnalyzer:
         # line -- computed BEFORE the truncation filter so it reflects
         # every event-bearing arc in the window, truncated or not.
         seen_from = {a.id: a.t_start for a in session.arcs}
-        landings = {e.arc_id: e.t for e in catches}
+        landings = {e.arc_id: e.t for e in (*catches, *ema_session.drops)}
         launches = {
             e.arc_id: min(max(e.t, seen_from[e.arc_id]), landings.get(e.arc_id, float("inf")))
             for e in throws

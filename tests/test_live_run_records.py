@@ -415,6 +415,17 @@ def test_first_ball_seen_just_after_it_passed_the_hands_keeps_its_catch(monkeypa
     assert (record.catches, record.throws) == (8, 8)
 
 
+def test_first_ball_seen_just_after_it_passed_the_hands_keeps_its_drop(monkeypatch):
+    missed = _flight(0, 1.4, 2.0, seen_from=2.01, seen_until=2.17, height=0.06)
+    missed = missed.model_copy(update={"missed_fall_t": 2.45})
+    flights = [missed] + [
+        _flight(i, 1.75 + 0.3 * i, 2.35 + 0.3 * i, height=0.06) for i in range(1, 8)
+    ]
+    record, = _replay_flights(monkeypatch, lambda now: flights, until=9.0).run_records
+    assert record.start_t == pytest.approx(2.0)
+    assert (record.catches, record.drops) == (7, 1)
+
+
 def test_late_catch_from_the_middle_of_a_streak_does_not_move_its_last_catch(monkeypatch):
     flights = [_flight(i, 1 + 0.5 * i, 2 + 0.5 * i) for i in range(6)]
     analyzer = _replay_flights(
