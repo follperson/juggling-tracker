@@ -114,6 +114,14 @@ crossed the edge. The test supplied the ball position. It measures what the
 display preserves, without testing whether a detector finds the ball or
 whether a juggler needs fewer attempts to set up a camera.
 
+A slow camera read during replay can skip the closest pass to an edge.
+Press `j` or `k` to step through the buffered frames and hold one for
+inspection. In eight scripted warm-ups at 30 fps, a 133 ms delay made
+half-speed replay skip the closest frame at each of four edges in both
+portrait and landscape. One step back showed the exact frame in all
+eight cases. Zoom showed the matching source crop. This can recover a
+frame skipped during playback only if the camera captured it.
+
 ## Low saves at the end of a take
 
 On eight new **simulated** endings, the tracker reported a drop every time
