@@ -66,6 +66,7 @@ class _Fall:
     start_vy: float
     # Distance between its first box and the flight's own continuation.
     offset: float
+    joined: bool = False
 
     def at(self, t: float) -> tuple[float, float]:
         dt = t - self.times[0]
@@ -106,7 +107,7 @@ def _path_from(boxes: np.ndarray, first: int, gravity: float, tol: float) -> np.
 
 
 def _fall_after(arc: Arc, arcs: list[Arc], boxes: np.ndarray, gravity: float,
-                tol: float) -> _Fall | None:
+                tol: float, *, join_short_falls: bool = False) -> _Fall | None:
     """The best supported free fall that starts where ``arc`` ends."""
     x_end, y_end = arc.x_at(arc.t_end), arc.y_at(arc.t_end)
     lo, hi = np.searchsorted(
@@ -128,11 +129,23 @@ def _fall_after(arc: Arc, arcs: list[Arc], boxes: np.ndarray, gravity: float,
     offset = np.hypot(after[:, 1] - x_end, np.maximum(0.0, lead))
 
     best, start, frames = np.empty(0, dtype=int), 0, _MIN_FRAMES - 1
+    short: list[np.ndarray] = []
     for first in np.flatnonzero((dt <= _START_WINDOW_S) & (offset <= _START_REACH)):
         rows = _path_from(after, first, gravity, tol)
         seen = len(np.unique(after[rows, 0]))
+        if join_short_falls and seen == len(rows) == _MIN_FRAMES - 1:
+            short.append(rows)
         if seen > frames:
             best, start, frames = rows, first, seen
+    # A deflection can take the last box outside the first seed's path.
+    # Only join two short paths if they agree on every intervening detection.
+    # Each must start near contact and have just one box per frame.
+    joined = False
+    if not len(best) and len(short) == 2:
+        head, tail = short
+        if np.array_equal(head[1:], tail[:-1]):
+            best, start = np.append(head, tail[-1]), head[0]
+            joined = True
     if not len(best):
         return None
     t, x, y, confidence = after[best].T
@@ -142,7 +155,7 @@ def _fall_after(arc: Arc, arcs: list[Arc], boxes: np.ndarray, gravity: float,
         rows=tuple(source[best].tolist()), times=tuple(np.unique(t).tolist()),
         x=np.polyfit(dt, x, 1, w=weight), y=np.polyfit(dt, y, 2, w=weight),
         start_vy=float(np.polyfit(dt, y - gravity * dt**2, 1, w=weight)[0]),
-        offset=float(offset[start]),
+        offset=float(offset[start]), joined=joined,
     )
 
 
@@ -168,8 +181,15 @@ def _may_have_stopped(fall: _Fall, boxes: np.ndarray, gravity: float, window: fl
     t_end = fall.times[-1]
     if boxes[-1, 0] < t_end + window:
         return True
+    # A different ball can supply the last box of a joined path while the
+    # first ball stays in the hand. Look for a stop at either endpoint.
+    ends = fall.times[-2:] if fall.joined else fall.times[-1:]
+    return any(_held_after(fall, boxes, gravity, t, t_end + window) for t in ends)
+
+
+def _held_after(fall: _Fall, boxes: np.ndarray, gravity: float, t_end: float, until: float) -> bool:
     x, y = fall.at(t_end)
-    lo, hi = np.searchsorted(boxes[:, 0], [t_end + 1e-6, t_end + window], side="right")
+    lo, hi = np.searchsorted(boxes[:, 0], [t_end + 1e-6, until], side="right")
     dt = boxes[lo:hi, 0] - t_end
     moved = boxes[lo:hi, 2] - y
     speed = float(np.polyval(np.polyder(fall.y), t_end - fall.times[0]))
@@ -194,7 +214,7 @@ def _hand_below(fall: _Fall, arc: Arc, arcs: list[Arc], hand: float) -> float:
 
 
 def mark_missed_flights(dets: list[Detection], arcs: list[Arc], hand: float,
-                        tol: float) -> list[Arc]:
+                        tol: float, *, join_short_falls: bool = False) -> list[Arc]:
     """Mark each flight that ended at the hand while its ball fell on.
 
     A separate fit of the same fall is the end of that flight and not another
@@ -209,7 +229,7 @@ def mark_missed_flights(dets: list[Detection], arcs: list[Arc], hand: float,
     found = []
     for arc in arcs:
         if _ends_at_hand(arc, hand):
-            fall = _fall_after(arc, arcs, boxes, gravity, tol)
+            fall = _fall_after(arc, arcs, boxes, gravity, tol, join_short_falls=join_short_falls)
             if (fall is not None
                     and _passes_hand(fall, arc, _hand_below(fall, arc, arcs, hand), gravity)
                     and not _may_have_stopped(fall, boxes, gravity, stop_window)):
