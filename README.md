@@ -338,9 +338,12 @@ three frames. Pause or step through the throw to check them. The tracker
 checks the image against both ends of the gap and skips uncertain positions,
 including those near the hands. When a finger moves with the ball in two
 consecutive frames, the overlay can skip the ring on both frames. After
-release, rings can resume in the same gap. Blur, camera movement and low
-contrast can leave a gap empty. Rendering takes extra work. The estimates affect only
-the saved video. Detections, catches, drops and live tracking stay unchanged.
+release, rings can resume in the same gap. On compressed video, the tracker
+also checks for a grip in small patches of the image when the ball is at
+least eight pixels across. It can still draw a ring on a held ball, especially
+when the hand blends into the background. Blur and camera movement can leave
+a gap empty. The estimates affect only the saved video. Detections, catches,
+drops and live tracking stay unchanged.
 
 If you hold a ball still while setting up or after finishing, the tracker
 can mistake flights through that spot for background. Pick a pause before
