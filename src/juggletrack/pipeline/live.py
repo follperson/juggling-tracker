@@ -742,10 +742,11 @@ def run_live(
                 hud.append(framing_hint)
             if state.run_active:
                 hand_lines.append(state.hand_line_y)
-            elif hand_lines:
-                hands_low = judge_hands()
-            if hands_low and not state.run_active:
-                hud.append("Hands too low to see a drop: step back")
+            else:
+                if hand_lines:
+                    hands_low = judge_hands()
+                if hands_low:
+                    hud.append("Hands low, a drop can go unseen: step back")
             for i, line in enumerate(hud):
                 draw_hud(frame, line, y=24 + 24 * i)
 

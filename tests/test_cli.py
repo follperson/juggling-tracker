@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 from juggletrack.detect.fake import FakeDetector
 from juggletrack.pipeline.offline import save_detections_jsonl
 from juggletrack.sim import CascadeParams, simulate_cascade
-from juggletrack.types import Detection, DropEvent, SessionResult
+from juggletrack.types import ColorRecoveredRun, Detection, DropEvent, SessionResult
 from juggletrack.video.reader import VideoReader
 from tests.helpers import write_test_video
 from tests.test_live_run_records import HAND, _flight
@@ -1234,42 +1234,77 @@ def test_analyze_without_detections_does_not_mention_the_picture(tmp_path):
     assert not _picture_hints(video, dets, tmp_path / "out")
 
 
-def _analyze_hands_at(tmp_path, y, n_throws=12, until=np.inf, **drop):
+def _hands_at(y, n_throws=12, until=np.inf, after=0., **drop):
+    """Throws with the hands at ``y`` and the floor far below the picture, seen up to ``until``."""
+    sim = simulate_cascade(n_throws=n_throws, params=CascadeParams(hand_y=y, floor_y=2.), **drop)
+    return [d.model_copy(update={"frame_idx": d.frame_idx + round(after * 30), "t": d.t + after})
+            for d in sim.detections if d.t <= until]
+
+
+def _analyze_hands(tmp_path, detections):
+    """The saved runs, their printed lines and what went to stderr."""
     from juggletrack.cli import app
 
-    sim = simulate_cascade(n_throws=n_throws, params=CascadeParams(hand_y=y, floor_y=2.), **drop)
     video, dets = tmp_path / "hands.mp4", tmp_path / "hands.jsonl"
-    write_test_video(video, n_frames=max(d.frame_idx for d in sim.detections) + 60, fps=30.0)
-    save_detections_jsonl([d for d in sim.detections if d.t <= until], dets)
+    write_test_video(video, n_frames=max(d.frame_idx for d in detections) + 60, fps=30.0)
+    save_detections_jsonl(detections, dets)
     result = runner.invoke(app, ["analyze", str(video), "--detections", str(dets),
                                  "--out", str(tmp_path / "out"), "--no-overlay"])
     assert result.exit_code == 0, result.output
-    [run] = json.loads((tmp_path / "out" / "analysis.json").read_text())["runs"]
-    [line] = [line for line in result.stdout.splitlines() if line.startswith("run 1:")]
-    return run, line, result.stderr
+    runs = json.loads((tmp_path / "out" / "analysis.json").read_text())["runs"]
+    lines = [line for line in result.stdout.splitlines() if line.startswith("run ")]
+    return runs, lines, result.stderr
 
 
-def test_analyze_says_that_low_hands_hide_a_drop(tmp_path):
-    run, line, hint = _analyze_hands_at(tmp_path, .93, drop_at_throw=11)
+@pytest.mark.parametrize("n_throws", [3, 12])
+def test_analyze_says_that_low_hands_hide_a_drop(tmp_path, n_throws):
+    [run], [line], hint = _analyze_hands(
+        tmp_path, _hands_at(.93, n_throws, drop_at_throw=n_throws - 1))
     assert run["end_reason"] == "stop"
     assert line.endswith("no drop seen (hands too low to tell)")
     assert "close to the lower edge" in hint and "a quarter of the picture" in hint
 
 
-def test_analyze_does_not_judge_the_hands_by_two_catches(tmp_path):
-    run, _, hint = _analyze_hands_at(tmp_path, .93, n_throws=3, until=2.)
-    assert run["catches"] == 2
-    assert "lower edge" not in hint
+def test_analyze_leaves_a_drop_it_saw_with_low_hands_as_it_is(tmp_path):
+    _, [line], hint = _analyze_hands(tmp_path, _hands_at(.88, drop_at_throw=11))
+    assert line.endswith("end=drop") and "lower edge" in hint
 
 
-@pytest.mark.parametrize("y,drop,reason,ending", [
-    (.8, {}, "stop", "no drop seen"),
-    (.65, {"drop_at_throw": 11}, "drop", "end=drop"),
+def test_analyze_judges_low_hands_only_after_three_catches(tmp_path):
+    two = _hands_at(.93, 3, until=2.)
+    [run], _, hint = _analyze_hands(tmp_path, two)
+    assert run["catches"] == 2 and "lower edge" not in hint
+    # Another streak with enough catches brings the hint, whatever comes after it.
+    twelve = _hands_at(.93)
+    pause = _hands_at(.93, 3, until=2., after=15.)
+    runs, lines, hint = _analyze_hands(tmp_path, twelve + pause)
+    assert [run["catches"] for run in runs] == [12, 2] and "lower edge" in hint
+    assert ["too low" in line for line in lines] == [True, False]
+
+
+@pytest.mark.parametrize("y,drop,ending", [
+    (.84, {}, "no drop seen"),
+    (.65, {"drop_at_throw": 11}, "end=drop"),
 ])
-def test_analyze_does_not_mention_hands_with_room(tmp_path, y, drop, reason, ending):
-    run, line, hint = _analyze_hands_at(tmp_path, y, **drop)
-    assert run["end_reason"] == reason and line.endswith(ending)
-    assert "lower edge" not in hint
+def test_analyze_does_not_mention_hands_with_room(tmp_path, y, drop, ending):
+    _, [line], hint = _analyze_hands(tmp_path, _hands_at(y, **drop))
+    assert line.endswith(ending) and "lower edge" not in hint
+
+
+@pytest.mark.parametrize("own,session,low", [(.93, .65, True), (.65, .93, False)])
+def test_analyze_judges_a_recovered_run_by_its_own_hands(tmp_path, monkeypatch, own, session, low):
+    from juggletrack.pipeline import offline
+
+    analyse = offline.run_offline
+
+    def recovered(*args, **kwargs):
+        result, *rest = analyse(*args, **kwargs)
+        runs = [ColorRecoveredRun(**run.model_dump(), hand_line_y=own) for run in result.runs]
+        return result.model_copy(update={"runs": runs, "hand_line_y": session}), *rest
+
+    monkeypatch.setattr(offline, "run_offline", recovered)
+    _, [line], hint = _analyze_hands(tmp_path, _hands_at(.65))
+    assert ("too low" in line, "lower edge" in hint) == (low, low)
 
 
 def test_analyze_link_max_dist_reaches_the_linker(sparse_workspace):

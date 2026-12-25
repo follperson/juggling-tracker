@@ -434,6 +434,7 @@ def analyze(
     from juggletrack.pipeline.framing import first_leaving_throws, hands_too_low
     from juggletrack.practice.activity import run_activity
     from juggletrack.practice.streak_stats import describe
+    from juggletrack.types import run_hand_line
 
     hands_low = False
     activity = run_activity(session)
@@ -446,7 +447,7 @@ def analyze(
         pattern = f"  pattern={evidence[i].family}" if show_patterns else ""
         # "stop" is what is left when no drop was found, and drops get missed.
         ending = "no drop seen" if run.end_reason == "stop" else f"end={run.end_reason}"
-        if hands_too_low(session.hand_line_y, run.catches):
+        if hands_too_low(run_hand_line(run, session.hand_line_y), run.catches):
             hands_low = True
             if run.end_reason == "stop":
                 ending += " (hands too low to tell)"
@@ -473,8 +474,8 @@ def analyze(
     if hands_low:
         typer.echo(
             "Your hands were close to the lower edge of the picture, so a dropped ball can fall "
-            "out of it unseen. The count of catches hardly suffers. Next time, move the camera "
-            "back until a quarter of the picture is free below your hands.",
+            "out of it unseen. The number of catches in a streak is hardly affected. Next time, move "
+            "the camera back until a quarter of the picture is free below your hands.",
             err=True,
         )
     if left := first_leaving_throws(analysed):

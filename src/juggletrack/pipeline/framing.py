@@ -15,9 +15,9 @@ from juggletrack.types import Detection
 _REST_REACH = .015
 _REST_S = 1.5
 # A ball counts as dropped only when it is seen well below the hand line
-# (`FLOOR_MARGIN`). With the hand line this far down, fewer than half of the drops
-# are seen before the ball leaves the picture. With a quarter of the picture below
-# the hands, nearly all are.
+# (`FLOOR_MARGIN`). With the hand line this far down, fewer than half of the simulated
+# drops are seen before the ball leaves the picture. With a quarter of the picture
+# below the hands, as many are seen as with more room.
 _LOW_HANDS_Y = .85
 
 

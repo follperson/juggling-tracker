@@ -56,9 +56,9 @@ the picture. To count throws of 1 m or more to the side, show about four times
 that distance from side to side.
 
 Leave at least a quarter of the picture free below your hands. A dropped ball
-counts only when the tracker sees it fall well below them. With less than about
-a seventh of the picture there, more than half of the drops go unseen, while the
-number of catches stays about as good.
+counts only when the tracker sees it fall well below them. In ten recordings,
+`live` found 12 of 25 drops as filmed and 3 when the picture was cut off a tenth
+of its height below the hands. The number of catches in a streak hardly changed.
 
 When two throws leave the picture at the top, or two at the sides, within four
 seconds, the terminal says so, once for each. The live window shows the advice
@@ -68,17 +68,18 @@ notice all of them. A hint about the sides can be wrong when you walk out of the
 picture with balls in your hands or a dropped ball rolls out. A camera needs at
 least 20 frames a second for the check.
 
-After a streak of at least three catches with your hands too close to the lower
-edge, `live` says so in the same two places. This check can stay silent too: when
-the balls blur near your hands, as they do close to a webcam, the tracker loses
-them in the air and takes that height for your hands.
-
 `analyze` makes the same check on a recording. When it notices such throws, one
 line after the totals names the edge, gives an example time and tells you how
 to place the camera next time. When throws left at the top and at the sides, it
 names the top. If the line is missing, that does not prove that every throw
-stayed in the picture. Another line says when your hands were too close to the
-lower edge.
+stayed in the picture.
+
+Both commands also say when your hands were too close to the lower edge during a
+streak of at least three catches: `live` after the streak, `analyze` after the
+totals. Check the room below your hands yourself, because this hint often stays
+away. When the balls blur near your hands, the tracker loses them in the air and
+takes that height for your hands. That happened in all three videos of other
+people that were filmed with the hands this low.
 
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears

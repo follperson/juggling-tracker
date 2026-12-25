@@ -316,7 +316,7 @@ def _hands_at(y, n_throws=12, **drop):
 def test_live_says_that_low_hands_hide_a_drop(monkeypatch, capsys):
     low, roomy = _hands_at(.93, drop_at_throw=11), _hands_at(.65, drop_at_throw=11)
     states, printed, shown = _live_hints(
-        monkeypatch, capsys, low + _later(low, 450) + _later(roomy, 900), 30 * 45, "Hands too low")
+        monkeypatch, capsys, low + _later(low, 450) + _later(roomy, 900), 30 * 45, "Hands low, a drop can go")
     assert [state.runs_completed for state in states[449::450]] == [1, 2, 3]
     # The drop is the same each time, and only the third one is seen.
     assert [state.drops_total for state in states[449::450]] == [0, 0, 1]
@@ -329,10 +329,24 @@ def test_live_says_that_low_hands_hide_a_drop(monkeypatch, capsys):
     assert not any(shown[third:])
 
 
+def test_live_still_shows_low_hands_after_a_drop_it_saw(monkeypatch, capsys):
+    states, printed, shown = _live_hints(
+        monkeypatch, capsys, _hands_at(.88, drop_at_throw=11), 450, "Hands low, a drop can go")
+    assert states[-1].drops_total == 1 and shown[-1] and len(printed) == 1
+
+
+def test_live_judges_the_hands_only_after_three_catches(monkeypatch, capsys):
+    two = [d for d in _hands_at(.93, 3) if d.t <= 2]
+    states, printed, shown = _live_hints(
+        monkeypatch, capsys, two + _later(_hands_at(.93), 450), 900, "Hands low, a drop can go")
+    assert [state.catches_total for state in states[449::450]] == [2, 14]
+    assert not any(shown[:450]) and shown[-1] and len(printed) == 1
+
+
 def test_live_judges_the_hands_of_a_streak_cut_off_by_the_end(monkeypatch, capsys):
     low = _hands_at(.93)
     states, printed, shown = _live_hints(
-        monkeypatch, capsys, low, max(d.frame_idx for d in low) + 1, "Hands too low")
+        monkeypatch, capsys, low, max(d.frame_idx for d in low) + 1, "Hands low, a drop can go")
     assert states[-1].run_active and not any(shown)
     assert len(printed) == 1 and "lower edge" in printed[0]
 
@@ -341,7 +355,7 @@ def test_live_judges_the_hands_over_the_whole_streak(monkeypatch, capsys):
     # The hands sink only for the last throws.
     streak = ([d for d in _hands_at(.65, 40) if d.t <= 12]
               + [d for d in _hands_at(.93, 40) if d.t > 12])
-    states, printed, shown = _live_hints(monkeypatch, capsys, streak, 694, "Hands too low")
+    states, printed, shown = _live_hints(monkeypatch, capsys, streak, 694, "Hands low, a drop can go")
     assert states[-1].runs_completed == 1
     assert [state.hand_line_y for state in states if state.run_active][-1] > .9
     assert not printed and not any(shown)
@@ -349,7 +363,7 @@ def test_live_judges_the_hands_over_the_whole_streak(monkeypatch, capsys):
 
 def test_live_says_nothing_when_the_hands_have_room(monkeypatch, capsys):
     _, printed, shown = _live_hints(
-        monkeypatch, capsys, _hands_at(.8), 450, "Hands too low")
+        monkeypatch, capsys, _hands_at(.84), 450, "Hands low, a drop can go")
     assert not printed and not any(shown)
 
 
