@@ -41,6 +41,52 @@ def test_turnaround_idle_or_sparse_observations(path):
         assert "Inconclusive" in check.feed(i/30, points)
 
 
+@pytest.mark.parametrize("shape", [(360, 640), (640, 360)])
+@pytest.mark.parametrize("missed", ["turn", "gone", "partial", "stationary", "distractor", "flash"])
+def test_lost_detection_at_the_top_of_a_warmup_throw(shape, missed):
+    import cv2
+
+    check = FramingCheck()
+    h, w = shape
+    frame = np.empty((h, w, 3), np.uint8)
+    # Reuse the camera buffer. A faint ball is visible even when the
+    # detector loses it on the first sample after the apex.
+    for throw in range(2):
+        for i in range(6):
+            frame.fill(80)
+            t = throw + i / 30
+            x, y = w // 2, round(h * (3.5 - i) / 30)
+            points = []
+            if i < 4:
+                points.append(Detection(frame_idx=i, t=t, x=.5, y=y / h, w=8 / w, h=8 / h))
+            else:
+                y = round(h * .5 / 30)
+                if missed in ("turn", "flash"):
+                    y += 2 if i == 4 else 6
+                elif missed == "partial":
+                    y = 1
+            if missed == "distractor":
+                cv2.circle(frame, (x, round(h * .5 / 30) + 7), 4, (79,) * 3, -1)
+            visible = missed in ("turn", "stationary", "partial") or (missed == "flash" and i == 4)
+            if points or visible:
+                cv2.circle(frame, (x, y), 4, (79,) * 3, -1)
+            hint = check.preview(frame, t, points)
+            if throw and i == 4:
+                # A possible return gets one more frame to show continued descent.
+                pending = missed in ("turn", "flash")
+                assert hint.startswith("Inconclusive" if pending else "Tilt up")
+        assert hint.startswith("Tilt up" if throw and missed != "turn" else "Inconclusive")
+
+
+@pytest.mark.parametrize("x", [np.nan, np.inf])
+def test_invalid_horizontal_position_cannot_start_an_apex_crop(x):
+    check = FramingCheck()
+    frame = np.zeros((120, 160, 3), np.uint8)
+    for i in range(4):
+        point = Detection(frame_idx=i, t=i / 30, x=x, y=(3.5 - i) / 30)
+        assert check.preview(frame, i / 30, [point]).startswith("Inconclusive")
+
+
 def test_warmup_never_enters_practice(monkeypatch):
     sim = simulate_cascade(n_throws=12, fps=30., seed=1)
     n = max(d.frame_idx for d in sim.detections) + 1
