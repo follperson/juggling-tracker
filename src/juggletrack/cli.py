@@ -426,8 +426,10 @@ def analyze(
                        detections=analysed, dots=dots.value, patterns=evidence, motion=motion)
 
     from juggletrack.practice.activity import run_activity
+    from juggletrack.practice.streak_stats import describe
 
     activity = run_activity(session)
+    stats = {s.run_number: s for s in session.streak_stats or []}
     for i, run in enumerate(session.runs):
         # A negative start_t is a throw extrapolated to before the first frame.
         span = f"{max(run.start_t, 0.0):.2f}s to {run.end_t:.2f}s"
@@ -435,6 +437,8 @@ def analyze(
             span += " (began before the clip)"
         pattern = f"  pattern={evidence[i].family}" if show_patterns else ""
         typer.echo(f"run {i + 1}: {span}  catches {run.catches}  end={run.end_reason}{pattern}")
+        if i + 1 in stats:
+            typer.echo(f"  throws: {describe(stats[i + 1])}")
         for cue in motion.get(i + 1, []):
             typer.echo(f"  Screen motion {cue.start_t:.2f}s to {cue.end_t:.2f}s  {cue.label}")
         owned = activity[i]

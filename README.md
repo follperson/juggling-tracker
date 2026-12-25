@@ -95,10 +95,12 @@ count during breaks. This changes only the total. A drop first reported
 when you quit has no break in which to correct it.
 
 Between runs, `history` shows the last five completed streaks. The live
-window totals older streaks under `catches in earlier runs`. If the automatic total
-includes catches missing from those streaks, such as a confirmation that
-arrives during a break, the difference appears as `other catches`.
-These catches are already in the total.
+window totals older streaks under `catches in earlier runs`. A catch that is
+confirmed after its streak closed is added to that streak, so a number in
+`history` can still rise, during a break or while the next streak runs. If the
+automatic total includes catches that are in no saved streak yet, the
+difference appears as `other catches`. The next streak can still take such a
+catch when it opens. These catches are already in the total.
 
 After a streak closes, the live window shows your best completed primary
 run. Stopping practice also finishes an open run. The terminal prints the
@@ -106,20 +108,25 @@ last and best primary counts, including that final run. These are automatic
 estimates. Color recovery and manual corrections stay separate.
 
 With `live --out DIR`, sessions with completed runs include
-`primary_runs` in `live_session.json`. Version 1 records the fitted start
-(which may precede the recording or overlap a previous run), the time the
-tracker closed the run, and confirmed catches, throws and drops. Each
-confirmation counts at most once. The streak uses confirmations issued
-since the previous close whose estimated times are at or after the fitted
-start. When starts overlap a previous streak, a late catch or throw can
-therefore belong to the newer one. A drop takes longer to confirm than a
-streak takes to close, so a late drop is added to the streak that was active
-when the ball fell, even after that streak closed. The last confirmed catch
-may have a fitted landing just past the final frame. Catches and throws
-confirmed late, and events outside every streak, can leave the run totals
-below the session totals. A short pause can merge
-two attempts. The end reason is `close` after the waiting period or
-`finalize` when you stop, so the end time is approximate.
+`primary_runs` in `live_session.json`. Version 1 records when each streak
+started, when its last catch landed (`last_catch_t`, empty without a catch),
+when the tracker closed it (`end_t`), and its confirmed catches, throws and
+drops. The start is the first throw, or the moment its ball was first detected
+if the fitted throw lies before that. A streak closes about two seconds after
+its last flight, or when you stop, so use `last_catch_t` for the end of the
+juggling. The end reason is `close` after the waiting period or `finalize` when
+you stop.
+
+Each confirmation counts at most once. A catch or drop that arrives after its
+streak closed is added to that streak, even if the next one is already open. The
+last confirmed catch may have a fitted landing just past the final frame. The
+throws of all streaks can add up to less than the session total. Single tosses
+are in no streak, and a first throw is left out when a later fit places it just
+before the start. A throw near the end of a streak can be left out or counted in
+the neighboring one. The start does not move while a streak is open. A catch
+that landed before the start and is found later is then in no streak, or in the
+streak before if that one had not closed when the catch landed. A short pause
+can merge two attempts.
 
 ### Record a practice take
 
@@ -251,6 +258,54 @@ Analyze a recorded video (writes `analysis.json` + debug overlay):
 ```bash
 uv run juggletrack analyze path/to/video.mp4 --model models/juggletrack-v3/best.pt
 ```
+
+Below each run with enough throws, a line describes them, with what stands out
+first. This example is simulated:
+
+```text
+run 1: 0.51s to 14.72s  catches 36  end=stop
+  throws: 28 cm higher at the end than at the start, heights to each side vary by about 5 cm, 2.6 throws a second (from 36 throws)
+```
+
+- **Higher at the end than at the start** compares the tops of the throws in
+  the last third of the run with those in the first third. Throws that climb
+  slow the pattern down.
+- **Higher to the left of the picture** compares the throws that land left of
+  the juggler's middle with those that land right of it. In a cascade, the
+  throws that land left come from the hand on the right of the picture. The
+  difference is left out when the throws do not clearly land on the two sides in
+  turn. In a half shower, or any other pattern that throws higher to one side, it
+  belongs to the pattern. Film from the front: in a fountain seen from an angle,
+  the nearer hand seems to throw higher.
+- **Heights to each side vary by about** is the typical difference in height
+  between one throw and the next one to that side. When a pattern sends both high
+  and low throws to one side, it includes the difference between them. The line
+  says only **heights vary by about** when the throws do not clearly land on the
+  two sides in turn. Then a difference between the sides is included too.
+- **Throws a second** counts a throw that the tracker missed. The line then
+  ends with, for example, `from 47 of about 54 throws`. It ends with
+  `from about 82 throws` when some of the tracked flights were not throws.
+
+The first two appear only when the difference is at least 8 cm and larger than
+chance, and a climb only from 16 throws. Walking toward or away from the camera
+moves the tops in the picture too, so the more you move, the larger a climb must
+be to appear. Keep the phone level: walking can still look like a climb when the
+phone leans to one side, or stands on the floor and is tilted up steeply.
+
+When the throws do not follow each other evenly, as in 55514 or with one hand
+throwing much higher, the typical difference, the throws a second and the number
+of missed throws can be wrong.
+
+The centimeters come from the fall of the balls, so keep the camera still and
+record at real speed. Slow motion makes the numbers wrong. Most slow recordings
+get no line, because the balls seem to fall in a picture more than 7 m high, but
+half speed close to the camera can go unnoticed. A run also gets no line when it
+has fewer than 12 throws before its first drop or when too many throws were
+missed.
+
+The line does not give the height above your hands, because that number depends
+on how much of each throw the detector sees. `streak_stats` in `analysis.json`
+holds the unrounded values.
 
 If a dot disappears mid-throw, try the experimental `--dots tracked` overlay.
 
@@ -571,7 +626,7 @@ schema of record.
 
 | File | Written by | Contents |
 |---|---|---|
-| `analysis.json` | `analyze` | Runs, drops, fitted arcs, hand height, optional per-catch timing, schema version and metadata |
+| `analysis.json` | `analyze` | Runs, drops, fitted arcs, optional throw measures for each run, hand height, optional per-catch timing, schema version and metadata |
 | `overlay.mp4` | `analyze` | The input video with the hand line, arc tails, drop markers, and a counter |
 | `detections.jsonl` | `analyze --save-intermediates` | One detection per line: `frame_idx`, `t`, `x`, `y`, `w`, `h`, `confidence` |
 | `drop-timeline.json` | `live --drop-timeline FILE` | Confirmation estimates, surfaced frames/source times, HUD changes, clock modes, finalization and stop reason |
