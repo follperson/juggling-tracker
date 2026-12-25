@@ -78,9 +78,9 @@ stayed in the picture.
 Both commands also say when your hands were too close to the lower edge during a
 streak of at least three catches: `live` after the streak, `analyze` after the
 totals. Check the room below your hands yourself, because this hint often stays
-away. When the tracker loses the balls above your hands, for example because they
-blur, it takes that height for your hands. That happened in all three videos of
-other people with the hands this low and a counted streak.
+away. It works only when the tracker follows the balls down to your hands. When
+it loses them higher up, for example because they blur, it takes that height for
+your hands. In two test videos where that happened, it also missed many catches.
 
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears
