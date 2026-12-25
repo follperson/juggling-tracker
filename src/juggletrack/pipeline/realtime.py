@@ -428,7 +428,11 @@ class RealtimeAnalyzer:
         remembered = step_memory.set(self._memory)
         try:
             rejected: list[Arc] = []
-            options = {"rejected_parallel": rejected} if self.check_parallel else {}
+            options = {}
+            if self.check_parallel:
+                options["rejected_parallel"] = rejected
+            if self.cfg.catch_matching == "persistent":
+                options["join_short_falls"] = True
             session = analyze_detections(
                 list(self._buffer), self.cfg.analyze, whole_recording=False, **options,
             )

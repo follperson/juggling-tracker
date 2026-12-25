@@ -11,6 +11,7 @@ from juggletrack.events.catches import derive_events
 from juggletrack.events.missed import mark_missed_flights
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig
 from juggletrack.sim import CascadeParams, simulate_cascade
+from juggletrack.step_memory import StepMemory, step_memory
 from juggletrack.types import Arc, Detection, SessionResult
 
 # The floor lies below the picture, as it does when the camera frames the arms.
@@ -87,6 +88,41 @@ def test_persistent_catches_do_not_restore_a_slip_after_a_pause():
     assert analyzer.finalize().catches_total == len(clip.catch_times)
     assert sorted(times) == pytest.approx(sorted(clip.catch_times), abs=0.1)
     assert analyzer.confirmed_drop_times == (pytest.approx(clip.missed_catch_t, abs=0.1),)
+
+
+@pytest.mark.parametrize("saved", [False, True], ids=["slip", "second-ball"])
+def test_persistent_short_fall_after_contact(saved):
+    """At half rate the first and last sightings fit different four-frame paths."""
+    fps = 25
+    clip, dets = _after_contact(speed=0.24, sideways=0.0, gravity=1.4, fps=fps)
+    contact = round(clip.missed_catch_t * fps)
+    frames = defaultdict(list)
+    for d in dets:
+        if d.frame_idx % 2:
+            continue
+        if d.frame_idx == contact + 10 and d.y > PARAMS.hand_y:
+            # A small localization error near the bottom of the picture.
+            d = d.model_copy(update={"y": d.y + 0.012})
+        frames[d.frame_idx].append(d)
+    if saved:
+        # The hand keeps the ball at the fourth sighting. The fifth box
+        # could continue the fall, but it belongs to another ball.
+        held = max(frames[contact + 8], key=lambda d: d.y)
+        for f in range(contact + 10, contact + 34, 2):
+            frames[f].append(held.model_copy(update={
+                "frame_idx": f, "t": f / fps, "y": held.y + 0.005,
+            }))
+
+    analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching="persistent"))
+    times = []
+    analyzer.on_catch_confirmed = lambda e, arc, hand: times.append(e.t)
+    for f in range(max(frames) + 1 + 4 * fps):
+        analyzer.feed(frames[f], f / fps)
+    analyzer.finalize()
+    expected = clip.catch_times + ([clip.missed_catch_t] if saved else [])
+    assert sorted(times) == pytest.approx(sorted(expected), abs=0.1)
+    drops = [] if saved else [clip.missed_catch_t]
+    assert analyzer.confirmed_drop_times == pytest.approx(drops, abs=0.1)
 
 
 def test_the_fall_is_one_drop_and_no_throw_when_the_other_balls_go_on():
@@ -302,7 +338,7 @@ def _ref_path_from(boxes, first, gravity, tol):
     return best
 
 
-def _ref_fall_after(arc, arcs, boxes, gravity, tol):
+def _ref_fall_after(arc, arcs, boxes, gravity, tol, *, join_short_falls=False):
     x_end, y_end = arc.x_at(arc.t_end), arc.y_at(arc.t_end)
     lo, hi = np.searchsorted(
         boxes[:, 0], [arc.t_end + 1e-6, arc.t_end + missed._FOLLOW_WINDOW_S], side="right")
@@ -323,11 +359,20 @@ def _ref_fall_after(arc, arcs, boxes, gravity, tol):
     offset = np.hypot(after[:, 1] - x_end, np.maximum(0.0, lead))
 
     best, start, frames = np.empty(0, dtype=int), 0, missed._MIN_FRAMES - 1
+    short = []
     for first in np.flatnonzero((dt <= missed._START_WINDOW_S) & (offset <= missed._START_REACH)):
         rows = _ref_path_from(after, first, gravity, tol)
         seen = len(np.unique(after[rows, 0]))
+        if join_short_falls and seen == len(rows) == missed._MIN_FRAMES - 1:
+            short.append(rows)
         if seen > frames:
             best, start, frames = rows, first, seen
+    joined = False
+    if not len(best) and len(short) == 2:
+        head, tail = short
+        if np.array_equal(head[1:], tail[:-1]):
+            best, start = np.append(head, tail[-1]), head[0]
+            joined = True
     if not len(best):
         return None
     t, x, y, confidence = after[best].T
@@ -337,12 +382,13 @@ def _ref_fall_after(arc, arcs, boxes, gravity, tol):
         rows=tuple(source[best].tolist()), times=tuple(np.unique(t).tolist()),
         x=np.polyfit(dt, x, 1, w=weight), y=np.polyfit(dt, y, 2, w=weight),
         start_vy=float(np.polyfit(dt, y - gravity * dt**2, 1, w=weight)[0]),
-        offset=float(offset[start]),
+        offset=float(offset[start]), joined=joined,
     )
 
 
 def _bits(fall):
-    return fall and (fall.rows, fall.times, fall.x.tobytes(), fall.y.tobytes(), fall.start_vy, fall.offset)
+    return fall and (fall.rows, fall.times, fall.x.tobytes(), fall.y.tobytes(), fall.start_vy,
+                     fall.offset, fall.joined)
 
 
 @pytest.mark.parametrize("block_cells", [missed._BLOCK_CELLS, 1])
@@ -365,7 +411,57 @@ def test_the_search_for_a_fall_matches_the_reference(block_cells, monkeypatch):
             short = arc.model_copy(update={"t_end": arc.t_end - 0.25})
             for flight, tol in ((arc, 0.05), (short, 0.02), (short, 0.05)):
                 flights = arcs[:i] + [flight] + arcs[i + 1 :]
-                fall = missed._fall_after(flight, flights, boxes, gravity, tol)
-                assert _bits(fall) == _bits(_ref_fall_after(flight, flights, boxes, gravity, tol))
-                found += fall is not None
-    assert found > 50
+                for join in (False, True):
+                    fall = missed._fall_after(
+                        flight, flights, boxes, gravity, tol, join_short_falls=join)
+                    assert _bits(fall) == _bits(_ref_fall_after(
+                        flight, flights, boxes, gravity, tol, join_short_falls=join))
+                    found += fall is not None
+    assert found > 100
+
+
+def _sparse_slip(seed):
+    """A flight that ends at the hand and the few boxes of its fall, as at half the
+    frame rate: noisy, with a last box off the path, doubled and with strangers."""
+    rng = np.random.default_rng(seed)
+    flight = Arc(id=0, t_start=0.3, t_end=1.0, ay=1.4, by=-0.95, cy=0.8, bx=0.1, cx=0.4,
+                 n_points=20, rmse=0.0)
+    x_end, y_end = flight.x_at(flight.t_end), flight.y_at(flight.t_end)
+    t = flight.t_end + rng.uniform(0.01, 0.08) + rng.uniform(0.065, 0.085) * np.arange(rng.choice([4, 5, 5, 5, 6]))
+    dt = t - flight.t_end
+    fall = np.column_stack([
+        t, x_end + rng.uniform(-0.2, 0.2) * dt, y_end + rng.uniform(0.1, 0.6) * dt + 1.4 * dt**2,
+        rng.uniform(0.3, 1.0, len(t))])
+    fall[:, 1:3] += rng.normal(0, rng.choice([0.0, 0.002, 0.004]), (len(t), 2))
+    fall[-1, 1:3] += rng.uniform(-0.04, 0.04, 2)
+    double = fall[rng.random(len(t)) < rng.choice([0.0, 0.0, 0.2])] + [0, 0.006, 0, 0]
+    strangers = np.column_stack([rng.choice(t, 3), rng.uniform(x_end - 0.1, x_end + 0.1, 3),
+                                 rng.uniform(y_end, y_end + 0.4, 3), rng.uniform(0.1, 1.0, 3)])
+    under_way = [(u, flight.x_at(u), flight.y_at(u), 0.9) for u in np.linspace(0.5, 1.0, 7)]
+    boxes = np.concatenate([under_way, fall, double, strangers[:rng.choice([0, 0, 3])]])
+    return flight, boxes[np.lexsort(boxes.T[::-1])]
+
+
+@pytest.mark.parametrize("block_cells", [missed._BLOCK_CELLS, 1])
+def test_two_short_falls_join_as_in_the_reference(block_cells, monkeypatch):
+    monkeypatch.setattr(missed, "_BLOCK_CELLS", block_cells)
+    joined = long_enough = 0
+    for seed in range(1000):
+        flight, boxes = _sparse_slip(seed)
+        for tol in (0.012, 0.02):
+            expected = [_ref_fall_after(flight, [flight], boxes, 1.4, tol, join_short_falls=join)
+                        for join in (False, True)]
+            # Computed, then computed for a memory, then taken from it.
+            memory = StepMemory()
+            for used in (None, memory, memory):
+                token = step_memory.set(used)
+                try:
+                    falls = [missed._fall_after(flight, [flight], boxes, 1.4, tol, join_short_falls=join)
+                             for join in (False, True)]
+                finally:
+                    step_memory.reset(token)
+                assert [_bits(f) for f in falls] == [_bits(f) for f in expected]
+            long_enough += expected[0] is not None
+            joined += expected[1] is not None and expected[1].joined
+    assert joined > 100
+    assert long_enough > 100

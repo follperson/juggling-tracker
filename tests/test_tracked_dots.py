@@ -87,7 +87,10 @@ def test_suppresses_marks_without_visible_free_flight(visibility):
     [
         (range(7), 0, []),  # a thin finger follows the ball through the gap
         (range(3, 7), 0, [2]),  # contact halfway through the gap
+        (range(1, 3), 0, [3, 4]),  # release after the first missing frame
+        (range(2, 4), 0, [4]),  # a brief grip ends within the gap
         (range(3, 4), 0, [2, 3, 4]),  # a finger passes once
+        (range(2, 5, 2), 0, [2, 3, 4]),  # two separate passes, no sustained contact
         (range(7), 4, [2, 3, 4]),  # nearby motion stays separate
     ],
 )

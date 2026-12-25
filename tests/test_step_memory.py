@@ -256,6 +256,9 @@ def test_a_merge_is_remembered_for_its_own_input(cloud):
 
 
 def test_a_fall_is_remembered_for_its_own_input(cloud):
+    def fall_after(arc, arcs, rows, gravity, tol, join):
+        return missed._fall_after(arc, arcs, rows, gravity, tol, join_short_falls=join)
+
     boxes, flights = cloud
     calls = []
     for a in flights:
@@ -263,11 +266,11 @@ def test_a_fall_is_remembered_for_its_own_input(cloud):
         # A flight cut short leaves the rest of its own path to be found.
         short = a.model_copy(update={"t_end": a.t_end - 0.25})
         aside = short.model_copy(update={"cx": a.cx + 0.03})
-        calls += [(missed._fall_after, arc, arcs, rows, gravity, tol)
+        calls += [(fall_after, arc, arcs, rows, gravity, tol, join)
                   for arc in (short, aside)
                   for arcs in ([arc, *others], [arc.model_copy(), a.model_copy(update={"id": 99}), *others])
                   for rows in (boxes, boxes[7:], boxes + [0, 0.003, 0, 0])
-                  for gravity in (2.0, 2.4) for tol in (0.02, 0.05)]
+                  for gravity in (2.0, 2.4) for tol in (0.02, 0.05) for join in (False, True)]
     assert _assert_same_results(calls) > 100
 
 

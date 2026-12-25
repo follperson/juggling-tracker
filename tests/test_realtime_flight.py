@@ -19,7 +19,8 @@ def _replay(monkeypatch, matcher, first, second, hand_lines=(.53, .53), change_s
 
     Returns the final state and the pending catches shown after each frame from change_s on.
     """
-    def analyze(dets, config, *, whole_recording):
+    def analyze(dets, config, *, whole_recording, join_short_falls=False):
+        assert join_short_falls == (matcher == "persistent")
         fits = () if now < 3.84 else second if now >= change_s else first
         arcs = [_fit(*fit, arc_id=i) for i, fit in enumerate(fits)]
         return SessionResult(arcs=arcs, hand_line_y=hand_lines[now >= change_s], meta={"t_last": now})

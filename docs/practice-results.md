@@ -272,6 +272,27 @@ All 279 marked airborne positions out of 1,080 kept their centers.
 These tests cover the optional display only. They show no improvement
 in catch counts or evidence of transfer to new jugglers.
 
+### The last frame before release
+
+A ring could appear while the ball was still in the hand, just before
+release. The experimental `--dots tracked` overlay now checks for a grip
+on both sides of each missing position. If a finger moves with the ball
+across two consecutive frames, the overlay skips both positions. Checking
+across longer intervals hid a real flight in a simulated two-ball crossing,
+so we kept the comparison to neighbors.
+
+We replayed the same 64 simulated throws in two orientations, with three
+missing detections per throw. Rings on held positions fell from 23 to 18
+of 96 in portrait and from 23 to 21 of 96 in landscape. The overlay kept
+all 125 previously marked airborne positions out of 192 at the same centers.
+All 128 scheduled catch reports kept their paths and times.
+
+In a separate simulation of catches, holds, close passes and releases,
+the portrait replay showed a ring just before release on seven fewer
+throws. A compressed landscape replay still marked 72 of 112 held
+positions. These tests measure the saved overlay. They do not establish
+an improvement in counts or performance on new jugglers.
+
 ## Ending before a ball is parked
 
 Holding a ball still after practice can remove earlier detections from
