@@ -61,6 +61,13 @@ def test_unmatched_runs_count_as_failures():
     assert rep.frac_catch_within_1 == 0.5
 
 
+def test_missed_run_is_a_measured_zero():
+    labels = VideoLabels(video="v.mp4",
+                         runs=[LabeledRun(start_t=1.0, end_t=6.0, catches=12)])
+    rep = evaluate_session(session(), labels)
+    assert rep.frac_runs_iou90 == 0.0 and rep.frac_catch_within_1 == 0.0
+
+
 def test_drop_precision_recall():
     sr = session(runs=[run(1, 6, 12)], drops=[6.0, 30.0])  # one true, one spurious
     labels = VideoLabels(video="v.mp4",
