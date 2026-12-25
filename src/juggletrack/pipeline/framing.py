@@ -14,6 +14,8 @@ class FramingCheck:
         self._exits: deque[tuple[float, str]] = deque()
         self._last_seen: float | None = None
         self._reference = None
+        self._apex = None
+        self._turn = None
 
     def preview(self, frame, t: float, detections: list[Detection]) -> str:
         """Forget pre-adjustment throws without treating a moving ball as a pan."""
@@ -23,26 +25,42 @@ class FramingCheck:
             gray = cv2.cvtColor(cv2.resize(frame, (200, 200)), cv2.COLOR_BGR2GRAY)
             if self._reference is not None and _background_shifted(self._reference, gray):
                 self._path.clear()
+                self._apex = None
+                self._turn = None
                 self._exits.clear()
                 self._last_seen = None
                 self._reference = None
             if self._reference is None:
                 self._reference = gray
-        message = self.feed(t, detections)
-        if not self._path and not self._exits:
+        message = self.feed(t, detections, frame=frame)
+        if not self._path and not self._exits and self._turn is None:
             self._reference = None
         return message
 
-    def feed(self, t: float, detections: list[Detection]) -> str:
+    def feed(self, t: float, detections: list[Detection], *, frame=None) -> str:
         if self._last_seen is not None and t - self._last_seen > .15:
             self._path.clear()
+        if self._turn is not None:
+            # A spot uncovered by the ball can look like a return for
+            # one frame. Restore the original exit unless descent continues.
+            when, patch, row = self._turn
+            self._turn = None
+            if not 0 < t - when <= .15 or _descending_row(patch, frame, row) is None:
+                self._exits.append((when, "top"))
         if not detections and len(self._path) == 4:
             edge = self._exit(t)
             if edge and (not self._exits or t - self._exits[-1][0] > .35):
-                self._exits.append((t, edge))
+                row = _descending_row(self._apex, frame) if edge == "top" else None
+                if row is None:
+                    self._exits.append((t, edge))
+                else:
+                    self._turn = t, self._apex, row
+        self._apex = None
         if len(detections) == 1:
             self._path.append(detections[0])
             self._last_seen = t
+            if frame is not None and len(self._path) == 4:
+                self._apex = _apex_patch(frame, detections[0])
         else:
             # Never combine different balls or count a prolonged absence twice.
             self._path.clear()
@@ -74,6 +92,67 @@ class FramingCheck:
                     and all(a > b for a, b in zip(distances, distances[1:]))):
                 return edge
         return None
+
+
+def _apex_patch(frame, point: Detection):
+    """Save only the last sighting near the top. Cameras may reuse buffers."""
+    if not (0 <= point.y <= .1 and 0 <= point.x <= 1):
+        return None
+    h, w = frame.shape[:2]
+    margin = round(.1 * min(h, w))
+    x, y = round(point.x * w), round(point.y * h)
+    if margin < 2 or not (margin <= x < w - margin):
+        return None
+    region = (slice(0, y + margin + 1), slice(x - margin, x + margin + 1))
+    return frame.shape, region, y, frame[region].copy()
+
+
+def _descending_row(patch, frame, previous: float | None = None) -> float | None:
+    """Return the center row only for a single, fully visible descending ball."""
+    import cv2
+    import numpy as np
+
+    if patch is None or frame is None:
+        return None
+    shape, region, y, before = patch
+    if frame.shape != shape:
+        return None
+    after = frame[region]
+    x = before.shape[1] // 2
+    if y < 1:
+        return None
+    color = np.median(before[y - 1:y + 2, x - 1:x + 2], axis=(0, 1))
+    background = np.median(before, axis=(0, 1))
+    contrast = np.max(np.abs(color - background))
+    if contrast == 0:
+        return None
+
+    # Compare to the ball's own contrast. A fixed brightness cutoff would
+    # discard the same faint ball the detector just lost.
+    boxes = []
+    for image in (before, after):
+        mask = 2 * np.max(np.abs(image - color), axis=2) < contrast
+        if image is before and not mask[y, x]:
+            return None
+        n, _, stats, centers = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+        if n != 2:
+            return None
+        left, top, w, h, area = stats[1]
+        if left == 0 or top == 0 or left + w == mask.shape[1] or top + h == mask.shape[0]:
+            return None
+        if min(w, h) < 3 or max(w, h) > 2 * min(w, h) or 2 * area < w * h:
+            return None
+        boxes.append((centers[1], w, h, area, top + h))
+
+    (a, w, h, size, bottom), (b, _, _, other, new_bottom) = boxes
+    dx, dy = b - a
+    # A static spot exposed by a disappearing ball can shift the
+    # centroid down, but it cannot extend the visible outline.
+    if new_bottom <= bottom or not size / 2 < other < 2 * size or abs(dx) > w:
+        return None
+    if previous is None:
+        return float(b[1]) if 1 <= dy <= h else None
+    return float(b[1]) if b[1] >= previous + 1 else None
 
 
 def _background_shifted(reference, current) -> bool:

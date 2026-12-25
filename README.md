@@ -61,7 +61,12 @@ near an edge, the preview may suggest tilting up or stepping back. When
 the background shifts across both sides of the preview, the check can
 clear the old hint and start fresh. If the hint sticks after you move
 the camera, press `r` to reset it. **Inconclusive** means you
-check your framing yourself. Poor contrast can look like clipping.
+check your framing yourself.
+
+A faint ball can disappear from the detector while you can still see it.
+Near the top, the preview checks for a ball moving back down in the next
+two images. If it sees a clear return, that throw won't trigger a tilt
+suggestion. A busy background can still fool the check.
 
 The warm-up and replay show the whole throw with instructions underneath.
 The overview fits within 640 pixels. The detector sees the original camera frame.
