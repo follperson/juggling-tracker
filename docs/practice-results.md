@@ -208,6 +208,26 @@ checked for continued control. That time is separate from the catch
 estimate. Earlier readers cannot interpret the revised run. Ordinary
 analyses keep their existing format.
 
+### When a pickup looks like a save
+
+A juggler can drop a ball, pick it up and hold it at hand height before
+the recording ends. With both `--recover-low-catches` and `--check-floor-y`,
+the low-save check now keeps the drop if the tracked center reaches the
+floor row. Set the floor value to the height of the **center** of a ball
+resting where it fell, measured from the top as a fraction of frame height.
+For example, use `--check-floor-y 0.875` for row 420 in a 480-row video.
+
+Across 12 simulated pickups at 24–60 fps, false catches fell from 12 to
+zero. All 12 simulated saves that returned to hand height still counted,
+even when the floor setting left just one row of clearance. All 12 saves
+that ended lower still showed up as drops. The tests varied one scripted
+motion and used saved detections.
+
+The check needs accurate local calibration. A real save that projects to
+the same row as the floor can lose credit. A floor set too low can let a
+pickup count. Neither option alone has changed. These results cover
+offline replay and have yet to be verified on independent jugglers.
+
 ## Missed catches in a steady run
 
 On one familiar 30 fps recording replayed with every second frame, the

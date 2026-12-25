@@ -14,7 +14,7 @@ from juggletrack.sim import CascadeParams, scheduled_flight
 from juggletrack.types import Arc, Detection, SessionResult
 
 
-def _finish(video, *, slip=False, hide=False, shift=0.):
+def _finish(video, *, slip=False, hide=False, shift=0., pause=0.):
     """Toss 12 lands low. The detector misses five frames at the bottom of the turn."""
     params = CascadeParams(g=2.2)
     flights = [scheduled_flight(params, i, .5 + i * params.period_s, caught=True) for i in range(13)]
@@ -39,7 +39,7 @@ def _finish(video, *, slip=False, hide=False, shift=0.):
                     # Brake, lift back to hand height and hold there.
                     elapsed = min(dt, .14)
                     travel = elapsed * (1 - elapsed / .28)
-                    u = min(1, (dt - elapsed) / .39)
+                    u = min(1, max(0., dt - elapsed - pause) / .39)
                     lift = u**2 * (3 - 2*u)
                     x = x0 + vx * travel + .059 * lift
                     y = (y0 + speed * travel) * (1 - lift) + params.hand_y * lift
@@ -91,6 +91,40 @@ def test_recover_low_catch_on_video_without_moving_other_reports(tmp_path, shift
     for invalid in [-1, float("inf")]:
         with pytest.raises(ValidationError):
             Arc.model_validate({**target.model_dump(), "returned_to_hand_t": invalid})
+
+
+def test_a_pickup_after_reaching_the_supplied_floor_keeps_the_drop(tmp_path):
+    video = tmp_path / "pickup.mp4"
+    dets, _ = _finish(video, pause=.34)
+    # At the bottom of the turn the ball rests on the floor, then the
+    # juggler lifts it to the hand line and holds it until the video ends.
+    floor = max(d.y for d in dets)
+    uncalibrated = run_offline(video, dets, recover_low_catches=True).session
+    assert uncalibrated.runs[-1].catches == 13 and not uncalibrated.drops
+    baseline = run_offline(video, dets, check_floor_y=floor).session
+    assert baseline.runs[-1].catches == 12 and len(baseline.drops) == 1
+    checked = run_offline(video, dets, recover_low_catches=True, check_floor_y=floor).session
+    assert checked == baseline
+
+    # The same motion with a visible gap can be a low hold followed by
+    # a lift. Rounding uncertainty must not consume a full row of clearance.
+    below = (round(floor * 480) + 1) / 480
+    clear = run_offline(video, dets, recover_low_catches=True, check_floor_y=below).session
+    assert clear == uncalibrated
+
+
+def test_low_save_just_above_the_floor_still_counts(tmp_path):
+    video = tmp_path / "save.mp4"
+    dets, _ = _finish(video)
+    # The detector misses the lowest point. The video shows the center
+    # changing direction a few pixels above the supplied floor.
+    params = CascadeParams(g=2.2)
+    speed = sqrt(params.v0**2 + 2 * params.g * .125)
+    floor = params.hand_y + .125 + speed * .07 + 6 / 480
+    saved = run_offline(video, dets, recover_low_catches=True).session
+    assert not saved.drops and saved.runs[-1].catches == 13
+    checked = run_offline(video, dets, recover_low_catches=True, check_floor_y=floor).session
+    assert checked == saved
 
 
 def test_boxes_without_confidence_do_not_stop_the_recheck(tmp_path):

@@ -249,7 +249,7 @@ def analyze(
     check_floor_y: float | None = typer.Option(None, min=0, max=1,
         help="Experimental slip check. Ball center at rest on the floor, as a fraction from the top."),
     recover_low_catches: bool = typer.Option(False, "--recover-low-catches",
-        help="Experimentally check the video for a low save mistaken for a drop."),
+        help="Experimentally check a low save. With --check-floor-y, require the ball to stay above the floor."),
     recover_noisy_flights: bool = typer.Option(False, "--recover-noisy-flights",
         help="Experimentally recover noisy or joined throws and flights or drops hidden by a stationary ball."),
     detections: Path | None = typer.Option(

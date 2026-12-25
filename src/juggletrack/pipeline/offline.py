@@ -242,7 +242,9 @@ def run_offline(
     if recover_low_catches and session.drops:
         from juggletrack.pipeline.low_catches import recover_low_catches as check_return
 
-        session = check_return(video_path, dets, session, config or AnalyzeConfig())
+        session = check_return(
+            video_path, dets, session, config or AnalyzeConfig(), floor_y=check_floor_y,
+        )
     if recover_color_runs is None:
         recover_color_runs = stride == 1 and not isinstance(source, list)
     if recover_color_runs:
