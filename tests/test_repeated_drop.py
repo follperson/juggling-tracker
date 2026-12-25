@@ -71,3 +71,14 @@ def test_same_cycle_and_unlinked_drops_keep_the_existing_time_rule():
     analyzer._confirm_drops(falls, [], horizon=1.0)
     analyzer._confirm_drops(falls, [], horizon=1.0)
     assert analyzer.confirmed_drop_times == (0.5, 0.55)
+
+
+@pytest.mark.parametrize(("second_x", "times"), [(0.7, (1.0, 1.05)), (0.35, (1.0,))])
+def test_a_second_ball_dropped_elsewhere_counts_in_a_later_cycle(second_x, times):
+    """Both hands lose a ball, and only the first miss has passed the horizon at first."""
+    analyzer = RealtimeAnalyzer()
+    falls = [DropEvent(t=1.0, x=0.3, arc_id=None), DropEvent(t=1.05, x=second_x, arc_id=None)]
+    for horizon in (1.02, 1.12, 1.22):
+        analyzer._confirm_drops(falls, [], horizon=horizon)
+    assert analyzer.confirmed_drop_times == times
+    assert tuple(analyzer._unsaved_drops) == times

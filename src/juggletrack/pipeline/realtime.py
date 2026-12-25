@@ -249,6 +249,7 @@ class RealtimeAnalyzer:
         self._issued_arcs: list[Arc] = []
         self._issued_flights: dict[str, list[_CatchObservation]] = {"throw": [], "catch": []}
         self._seen_falls: list[_CatchObservation] = []  # confirmed drops whose fall was observed
+        self._drop_places: list[tuple[float, float]] = []  # time and x of each confirmed drop
         self._slipped_fits: set[tuple[float, ...]] = set()
         self._pending_catches: list[_CatchObservation] = []
         self._persistent_known: list[_CatchObservation] = []
@@ -845,9 +846,13 @@ class RealtimeAnalyzer:
 
         # Keep simultaneous losses distinct. Only confirmations from
         # earlier cycles suppress reports, never pending candidates.
-        accepted = self._confirm("drop", [drop.t for drop, _ in candidates], horizon)
-        for i in accepted:
-            drop, fall = candidates[i]
+        prior = list(self._drop_places)
+        accepted = [(drop, fall) for drop, fall in candidates if drop.t <= horizon + _CLOCK_EPS_S
+                    and not any(abs(drop.t - t) <= self.cfg.event_match_tol and abs(drop.x - x) <= _SAME_PLACE
+                                for t, x in prior)]
+        for drop, fall in sorted(accepted, key=lambda a: a[0].t):
+            self._confirmed["drop"].append(drop.t)
+            self._drop_places.append((drop.t, drop.x))
             self._unsaved_drops.append(drop.t)
             if fall is not None:
                 self._confirmed_drop_fits.add(_fit_key(fall.arc))
