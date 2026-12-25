@@ -428,6 +428,80 @@ def test_recover_drop_when_later_holds_hide_the_fall_at_the_hand():
     )
 
 
+def _hidden_last_fall():
+    """After a flat flight, the last throw falls past the hand at 5.64 and bounces.
+
+    Balls parked on that path later hide the fall at the hand.
+    """
+    top, floor, ay = .622 - .8 * .32 ** 2, .9, .8
+    apex_t = 5.32
+    impact_t = apex_t + ((floor - top) / ay) ** .5
+    rebound = .8 * ay * (impact_t - apex_t)
+
+    def fall(t):
+        if t <= impact_t:
+            return .80 - .14 * (t - 5), top + ay * (t - apex_t) ** 2
+        up = t - impact_t
+        return .80 - .14 * (impact_t - 5) + .05 * up, floor - rebound * up + ay * up ** 2
+
+    points = [(t, *fall(t)) for t in (5 + i / 20 for i in range(31))]
+    parked = [fall(apex_t + .32 + .03 * i) for i in range(1, 7)]
+    points += [(7.5 + i / 20, x, y) for i in range(60) for x, y in parked]
+    return sorted(_separate_throws() + [
+        Detection(frame_idx=round(120 * t), t=t, x=x, y=y, w=.015, h=.02, confidence=.85)
+        for t, x, y in points
+    ], key=lambda d: d.t)
+
+
+@pytest.mark.parametrize("motion", [True, False])
+def test_hidden_drop_is_found_after_a_flat_flight_is_split(motion):
+    dets, cfg = _hidden_last_fall(), AnalyzeConfig(estimate_contact_times=motion)
+    ordinary = analyze_detections(dets, cfg)
+    assert ordinary.runs[0].catches == 7 and not ordinary.drops
+
+    result = analyze_detections(dets, cfg.model_copy(update={"recover_noisy_flights": True}))
+    assert result.meta["noisy_flights_recovered"] == 2
+    assert [d.t for d in result.drops] == pytest.approx([5.64], abs=.02)
+    assert result.runs[0].catches == 8 and result.runs[0].end_reason == "drop"
+    kept = [c for c in reported_catches(ordinary) if c.arc_id != result.drops[0].arc_id]
+    assert len(kept) == 6 and all(c in reported_catches(result) for c in kept)
+
+
+def test_replay_announces_a_catch_changed_to_a_drop(tmp_path, monkeypatch):
+    from juggletrack.cli import app
+    from juggletrack.pipeline import floor, low_catches
+
+    dets = _hidden_last_fall()
+    video, source = tmp_path / "take.mp4", tmp_path / "dets.jsonl"
+    write_test_video(video, n_frames=dets[-1].frame_idx + 1, size=(64, 48), fps=120)
+    save_detections_jsonl(dets, source)
+
+    def analyze(name, *options):
+        result = CliRunner().invoke(app, [
+            "analyze", str(video), "--detections", str(source), "--no-overlay",
+            "--out", str(tmp_path / name), *options,
+        ])
+        assert result.exit_code == 0, result.output
+        return result
+
+    line = "Experimental recovery changed one catch to a drop"
+    assert line not in analyze("ordinary").output
+    revised = analyze("revised", "--recover-noisy-flights")
+    assert "added 2 catches" in revised.stderr and line in revised.stderr
+    assert "1 drop(s)" in revised.stdout
+
+    # A save confirmed in the picture takes the drop back.
+    monkeypatch.setattr(low_catches, "_verify", lambda *_, **__: dets[-1].t)
+    saved = analyze("saved", "--recover-noisy-flights", "--recover-low-catches")
+    assert "0 drop(s)" in saved.stdout and line not in saved.stderr
+
+    # Another drop, seen by the floor check, does not bring the line back.
+    other = analyze_detections(dets).runs[0].arc_ids[1]
+    monkeypatch.setattr(floor, "_trace", lambda *_, **__: {other: 5.})
+    floored = analyze("floored", "--recover-noisy-flights", "--recover-low-catches", "--check-floor-y", ".95")
+    assert "1 drop(s)" in floored.stdout and line not in floored.stderr
+
+
 @pytest.mark.parametrize("case", [
     "continuous", "missing", "larger_spare", "same_area", "visible_save", "inward_save", "cut",
 ])

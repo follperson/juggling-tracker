@@ -78,10 +78,11 @@ clear the old hint and start fresh. If the hint sticks after you move
 the camera, press `r` to reset it. **Inconclusive** means you
 check your framing yourself.
 
-A faint ball can disappear from the detector while you can still see it.
-Near the top, the preview checks for a ball moving back down in the next
-two images. If it sees a clear return, that throw won't trigger a tilt
-suggestion. A busy background can still fool the check.
+If the detector loses a faint ball near the top, the preview can follow
+its outline for up to 0.15 seconds after the first missed detection.
+A visible turn back into the picture can prevent an unnecessary tilt
+suggestion. Keep tossing one ball at a time. A similar object or a
+busy background can still fool the check.
 
 The warm-up and replay show the whole throw with instructions underneath.
 The overview fits within 640 pixels. The detector sees the original camera frame.
@@ -545,6 +546,11 @@ added. Check them against the video, especially after a slip. Another ball
 near the hand can be misleading. Removing the flat flight can shorten the
 reported run.
 [Results and limits](docs/practice-results.md#missed-catches-in-a-steady-run)
+
+The option can also take a catch away. If a ball held still at another time
+in the video hid a fall at your hand, that catch becomes a drop and the
+terminal says so. Check the video for a save or another ball.
+[How the check works](docs/practice-results.md#when-a-later-hold-hides-a-drop)
 
 ### Review a missed brightly colored ball
 

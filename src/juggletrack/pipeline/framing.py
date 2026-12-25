@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import deque
 from itertools import groupby
 from math import gcd, hypot
+from typing import NamedTuple
 
 from juggletrack.arcs.extract import _STATIC_RUN_GAP_S
 from juggletrack.types import Detection
@@ -79,26 +80,31 @@ class FramingCheck:
         if self._last_seen is not None and t - self._last_seen > .15:
             self._path.clear()
         if self._turn is not None:
-            # A spot uncovered by the ball can look like a return for
-            # one frame. Restore the original exit unless descent continues.
-            when, patch, row = self._turn
+            # If we lose sight of the ball before it turns, keep
+            # the time of the original exit.
+            when, patch, previous = self._turn
             self._turn = None
-            if not 0 < t - when <= .15 or _descending_row(patch, frame, row) is None:
+            step = _apex_step(patch, frame, t, previous) if 0 < t - when <= .15 else None
+            if step is None:
                 self._exits.append((when, "top"))
-        if not detections and len(self._path) == 4:
+            elif not step.returned:
+                self._turn = when, patch, step
+        # The pending exit is inside the .35 s gap between exits. A new
+        # one cannot replace it or get ahead of it in the deque.
+        if self._turn is None and not detections and len(self._path) == 4:
             edge = None if _on_the_way(self._path, t, resting) else _exit(self._path, t)
             if edge and (not self._exits or t - self._exits[-1][0] > .35):
-                row = _descending_row(self._apex, frame) if edge == "top" else None
-                if row is None:
+                step = _apex_step(self._apex, frame, t) if edge == "top" else None
+                if step is None:
                     self._exits.append((t, edge))
                 else:
-                    self._turn = t, self._apex, row
+                    self._turn = t, self._apex, step
         self._apex = None
         if len(detections) == 1:
             self._path.append(detections[0])
             self._last_seen = t
             if frame is not None and len(self._path) == 4:
-                self._apex = _apex_patch(frame, detections[0])
+                self._apex = _apex_patch(frame, self._path)
         else:
             # Never combine different balls or count a prolonged absence twice.
             self._path.clear()
@@ -229,8 +235,9 @@ def _on_the_way(path: deque[Detection], t: float, boxes: list[Detection]) -> boo
     return False
 
 
-def _apex_patch(frame, point: Detection):
+def _apex_patch(frame, path: deque[Detection]):
     """Save only the last sighting near the top. Cameras may reuse buffers."""
+    point = path[-1]
     if not (0 <= point.y <= .1 and 0 <= point.x <= 1):
         return None
     h, w = frame.shape[:2]
@@ -239,17 +246,33 @@ def _apex_patch(frame, point: Detection):
     if margin < 2 or not (margin <= x < w - margin):
         return None
     region = (slice(0, y + margin + 1), slice(x - margin, x + margin + 1))
-    return frame.shape, region, y, frame[region].copy()
+    elapsed = point.t - path[0].t
+    if elapsed <= 0:
+        return None
+    vx = w * (point.x - path[0].x) / elapsed
+    vy = h * (point.y - path[0].y) / elapsed
+    return frame.shape, region, y, frame[region].copy(), point.t, elapsed / (len(path) - 1), vx, vy
 
 
-def _descending_row(patch, frame, previous: float | None = None) -> float | None:
-    """Return the center row only for a single, fully visible descending ball."""
+class _ApexStep(NamedTuple):
+    t: float
+    dx: float
+    dy: float
+    bottom: int
+    leading: int
+    advances: int
+    samples: int
+    returned: bool
+
+
+def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _ApexStep | None:
+    """Follow a single, fully visible ball through a missed detection."""
     import cv2
     import numpy as np
 
     if patch is None or frame is None:
         return None
-    shape, region, y, before = patch
+    shape, region, y, before, seen, interval, vx, vy = patch
     if frame.shape != shape:
         return None
     after = frame[region]
@@ -277,17 +300,55 @@ def _descending_row(patch, frame, previous: float | None = None) -> float | None
             return None
         if min(w, h) < 3 or max(w, h) > 2 * min(w, h) or 2 * area < w * h:
             return None
-        boxes.append((centers[1], w, h, area, top + h))
+        leading = left + w if vx > 0 else -left
+        boxes.append((centers[1], w, h, area, top, top + h, leading))
 
-    (a, w, h, size, bottom), (b, _, _, other, new_bottom) = boxes
-    dx, dy = b - a
-    # A static spot exposed by a disappearing ball can shift the
-    # centroid down, but it cannot extend the visible outline.
-    if new_bottom <= bottom or not size / 2 < other < 2 * size or abs(dx) > w:
+    (a, w, h, size, upper, lower, edge), (b, _, _, other, top, bottom, leading) = boxes
+    if not size / 2 < other < 2 * size:
         return None
+    dx, dy = b - a
+    # A static spot uncovered by a disappearing ball can shift its
+    # centroid, but cannot extend the outline into new pixels.
+    below = bottom > lower and dy >= 1
+    if previous is not None and t <= previous.t:
+        return None
+    samples = previous.samples + 1 if previous else 1
+    if (previous is not None and below and previous.bottom > lower and previous.dy >= 1
+            and dy >= previous.dy + 1 and abs(dx) <= w):
+        return _ApexStep(t, dx, dy, bottom, leading, 0, samples, True)
+
+    # When the detector loses a rising ball, a missing image could
+    # conceal the clipped apex. Follow only consecutive camera frames.
+    gap = t - (previous.t if previous else seen)
+    # At one and a half frame intervals the nearest sample is two frames away.
+    continuous = 0 < gap < 1.5 * interval
+    along = abs(dx - vx * (t - seen)) <= w / 2
     if previous is None:
-        return float(b[1]) if 1 <= dy <= h else None
-    return float(b[1]) if b[1] >= previous + 1 else None
+        descending = below and dy <= h and abs(dx) <= w
+        slowing = top < upper and bottom < lower and vy * gap < dy < -1
+        if not descending and not (continuous and along and slowing):
+            return None
+    elif not continuous or not along:
+        return None
+
+    # A ball can move sideways at nearly the same height. Count
+    # consecutive advances of its leading edge along the throw.
+    advances = 0
+    last_edge = previous.leading if previous else edge
+    last_x = previous.dx if previous else 0.
+    if continuous and along and leading > last_edge and (dx - last_x) * vx > 0:
+        advances = previous.advances + 1 if previous else 1
+
+    returned = False
+    if previous is not None:
+        if previous.dy >= 1 and not (advances and below):
+            return None
+        # Wait for a third sighting before trusting a reversal above
+        # the last detection, or a level path just below it.
+        turning = previous.bottom < lower and bottom > previous.bottom and dy >= previous.dy + 1
+        level = advances >= 3 and below and dy >= previous.dy
+        returned = samples >= 3 and (turning or level)
+    return _ApexStep(t, dx, dy, bottom, leading, advances, samples, returned)
 
 
 def _background_shifted(reference, current) -> bool:
