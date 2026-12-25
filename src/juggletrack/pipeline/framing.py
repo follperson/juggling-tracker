@@ -24,8 +24,8 @@ class _ObjectsAtRest:
               ) -> tuple[list[Detection], list[Detection]]:
         """The boxes that move and those at rest, judged by the frames so far.
 
-        A ball that passes an object at rest is among the second. It has not
-        left the picture while one of them lies where it should be.
+        A ball that passes an object at rest, or is caught in front of it, is
+        among the second. It has not left while one of them lies on its way.
         """
         self._visits = [v for v in self._visits if t - v[3] <= _STATIC_RUN_GAP_S]
         moving, resting = [], []
@@ -85,7 +85,7 @@ class FramingCheck:
             if not 0 < t - when <= .15 or _descending_row(patch, frame, row) is None:
                 self._exits.append((when, "top"))
         if not detections and len(self._path) == 4:
-            edge = None if _following(self._path, t, resting) else _exit(self._path, t)
+            edge = None if _on_the_way(self._path, t, resting) else _exit(self._path, t)
             if edge and (not self._exits or t - self._exits[-1][0] > .35):
                 row = _descending_row(self._apex, frame) if edge == "top" else None
                 if row is None:
@@ -122,15 +122,15 @@ class LeavingThrows:
         self._exits: deque[tuple[float, str]] = deque()
 
     def feed(self, t: float, detections: list[Detection]) -> str | None:
-        """Return "top" or "side" once two throws left there within four seconds.
+        """Return "top" or "side" when a throw leaves there, the second in four seconds.
 
-        A ball lowered or dropped out at the bottom costs no catch, so it is
+        Both sides count together. A ball lowered or dropped out at the bottom costs no catch, so it is
         not reported.
         """
         boxes, resting = self._at_rest.split(t, detections)
         paths = []
-        # Longer paths choose first: their next place is known better.
-        for path in sorted(self._paths, key=len, reverse=True):
+        # Longer paths come first: their next place is known better.
+        for path in self._paths:
             if t - path[-1].t > .15:
                 continue
             following = _following(path, t, boxes)
@@ -139,14 +139,16 @@ class LeavingThrows:
                 path.append(following)
                 paths.append(path)
             elif (len(path) == 4 and (edge := _exit(path, t)) in ("top", "side")
-                    and not _following(path, t, resting)):
+                    and not _on_the_way(path, t, resting)):
                 if not self._exits or t - self._exits[-1][0] > .35:
                     self._exits.append((t, edge))
         self._paths = paths + [deque([box], maxlen=4) for box in boxes]
         while self._exits and t - self._exits[0][0] > 4:
             self._exits.popleft()
+        if not self._exits or self._exits[-1][0] != t:
+            return None
         edges = [edge for _, edge in self._exits]
-        return next((edge for edge in ("top", "side") if edges.count(edge) >= 2), None)
+        return edges[-1] if edges.count(edges[-1]) >= 2 else None
 
 
 def _following(path: deque[Detection], t: float, boxes: list[Detection]) -> Detection | None:
@@ -180,6 +182,23 @@ def _exit(path: deque[Detection], t: float) -> str | None:
                 and all(a > b for a, b in zip(distances, distances[1:]))):
             return edge
     return None
+
+
+def _on_the_way(path: deque[Detection], t: float, boxes: list[Detection]) -> bool:
+    """Whether a box lies where the ball of `path` can be by now.
+
+    That is anywhere up to the place it reaches at its last speed: a caught
+    ball stops before that.
+    """
+    before, last = path[-2], path[-1]
+    steps = (t - last.t) / (last.t - before.t) if last.t > before.t else 0
+    dx, dy = (last.x - before.x) * steps, (last.y - before.y) * steps
+    for b in boxes:
+        x, y = b.x - last.x, b.y - last.y
+        along = max(0, min(1, (x * dx + y * dy) / (dx * dx + dy * dy or 1)))
+        if hypot(x - along * dx, y - along * dy) <= .035:
+            return True
+    return False
 
 
 def _apex_patch(frame, point: Detection):

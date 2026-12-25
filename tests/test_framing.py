@@ -109,17 +109,31 @@ def test_objects_at_rest_do_not_hide_the_exits(fps):
 
 
 @pytest.mark.parametrize("fps", [15, 30, 60])
-def test_ball_that_passes_an_object_at_rest_has_not_left(fps):
+@pytest.mark.parametrize("rest,toss", [
+    ((.02, .514), [(x, .5) for x in (.17, .13, .09, .05, .03, .05, .09, .13, .17)]),
+    ((.5, .94), [(.51, y) for y in (.56, .65, .74, .83, .92, *[.94] * 15)]),
+], ids=["passes", "caught"])
+def test_ball_in_front_of_an_object_at_rest_has_not_left(rest, toss, fps):
     check, leaving = FramingCheck(), LeavingThrows()
-    toss = (.17, .13, .09, .05, .03, .05, .09, .13, .17)
     for i in range(6 * fps):
         t = i / fps
-        places = [(.02, .514)]
+        places = [rest]
         if i >= 2 * fps and i % (2 * fps) < len(toss):
-            places.append((toss[i % (2 * fps)], .5))
+            places.append(toss[i % (2 * fps)])
         boxes = [Detection(frame_idx=i, t=t, x=x, y=y) for x, y in places]
         assert check.feed(t, boxes).startswith("Inconclusive")
         assert leaving.feed(t, boxes) is None
+
+
+def test_a_stray_box_does_not_wake_an_object_at_rest():
+    check = FramingCheck()
+    for i in range(92):
+        # The first box and the stray one lie on both sides of the object.
+        places = [(.3 if i == 0 else .308, .5)] + ([(.316, .5)] if i == 60 else [])
+        places += [(.6, (.07, .05, .03, .01)[i - s]) for s in (66, 87) if 0 <= i - s < 4]
+        hint = check.feed(i / 30, [Detection(frame_idx=i, t=i / 30, x=x, y=y)
+                                   for x, y in places])
+    assert hint.startswith("Tilt up")
 
 
 @pytest.mark.parametrize("returns", [True, False])
@@ -164,6 +178,21 @@ def test_throws_leave_while_other_balls_are_in_the_air(edge, leaves, fps):
     assert seen[fps + 4] == leaves
 
 
+def test_one_throw_with_two_boxes_does_not_count_twice():
+    leaving = LeavingThrows()
+    for i in range(30):
+        d = (4.5 - i) / 30
+        boxes = [(.5, d), (.6, d)] if d > 0 else []
+        assert leaving.feed(i / 30, [Detection(frame_idx=i, t=i / 30, x=x, y=y)
+                                     for x, y in boxes]) is None
+
+
+def test_repeated_time_does_not_stop_the_leaving_throws():
+    leaving = LeavingThrows()
+    for i in range(8):
+        assert leaving.feed(1., [Detection(frame_idx=i, t=1., x=.5, y=.5 - i / 30)]) is None
+
+
 @pytest.mark.parametrize("x", [np.nan, np.inf])
 def test_invalid_box_does_not_stop_the_leaving_throws(x):
     leaving = LeavingThrows()
@@ -193,8 +222,8 @@ def _live_hints(monkeypatch, capsys, detections, n_frames):
     return states, capsys.readouterr().err.splitlines(), shown
 
 
-def _later(detections, seconds):
-    return [d.model_copy(update={"frame_idx": d.frame_idx + 30 * seconds, "t": d.t + seconds})
+def _later(detections, frames):
+    return [d.model_copy(update={"frame_idx": d.frame_idx + frames, "t": d.t + frames / 30})
             for d in detections]
 
 
@@ -206,7 +235,7 @@ def test_live_shows_the_hint_in_the_break_until_the_next_streak(monkeypatch, cap
     fits = simulate_cascade(n_throws=12).detections
     # The third streak fits the picture, as if the juggler had stepped back.
     states, printed, shown = _live_hints(
-        monkeypatch, capsys, leaves + _later(leaves, 15) + _later(fits, 30), 30 * 45)
+        monkeypatch, capsys, leaves + _later(leaves, 450) + _later(fits, 900), 30 * 45)
     assert [state.runs_completed for state in states[449::450]] == [1, 2, 3]
     assert len(printed) == 1
     assert "at the top" in printed[0] and "step back or tilt up" in printed[0]
@@ -215,6 +244,22 @@ def test_live_shows_the_hint_in_the_break_until_the_next_streak(monkeypatch, cap
     third = active.index(True, 900)
     assert shown[449] and shown[899] and shown[third - 1]
     assert not any(shown[third:])
+
+
+def test_live_drops_the_hint_when_the_next_streak_starts_soon(monkeypatch, capsys):
+    fits = simulate_cascade(n_throws=12)
+    # Two balls leave in the break, and 1.5 s later a streak starts that fits.
+    first = round(30 * (fits.run_end + 2.6))
+    out = [Detection(frame_idx=i, t=i / 30, x=.5, y=(4.5 - i) / 30) for i in range(5)]
+    start = first + 18 + 45
+    states, printed, shown = _live_hints(
+        monkeypatch, capsys,
+        fits.detections + _later(out, first) + _later(out, first + 18)
+        + _later(fits.detections, start), start + 30 * 12)
+    assert len(printed) == 1 and states[-1].runs_completed == 2
+    second = next(i for i in range(start, len(states)) if states[i].run_active)
+    assert shown.index(True) == first + 18 + 5 and shown[second - 1]
+    assert not any(shown[second:])
 
 
 @pytest.mark.parametrize("drop_at_throw", [None, 6])

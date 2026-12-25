@@ -476,7 +476,7 @@ def run_live(
     run_history: list[int] = []
     leaving = LeavingThrows()
     framing_hint = ""
-    framing_hint_run = 0
+    framing_hint_t = 0.0
     stream_ended = False
     stop_reason = "source_end"
     last_frame_idx: int | None = None
@@ -704,10 +704,10 @@ def run_live(
                     print(f"hint: throws leave the picture at the {edge}, which can cost "
                           f"catches: {advice}", file=sys.stderr)
                 framing_hint = f"Throws leave at the {edge}: {advice}"
-                # The number of runs once the current one has ended.
-                framing_hint_run = state.runs_completed + state.run_active
+                framing_hint_t = t
             # Only in the break after those throws, when the juggler can act on it.
-            if framing_hint and not state.run_active and state.runs_completed == framing_hint_run:
+            last_start = records[-1].start_t if state.runs_completed else 0.0
+            if framing_hint and not state.run_active and framing_hint_t >= last_start:
                 hud.append(framing_hint)
             for i, line in enumerate(hud):
                 draw_hud(frame, line, y=24 + 24 * i)
