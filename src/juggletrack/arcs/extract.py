@@ -415,9 +415,13 @@ def side_by_side(a: Arc, b: Arc, ball: tuple[float, float] | None, samples: int 
     lo, hi = max(a.t_start, b.t_start), min(a.t_end, b.t_end)
     if hi - lo <= ARC_DEDUP_OVERLAP_FRAC * needed:
         return False
-    return float(np.mean([
-        math.hypot(*_gap(a, b, t, ball)) for t in np.linspace(lo, hi, samples)
-    ])) > _BALLS_APART
+    return _apart(a, b, ball, samples) > _BALLS_APART
+
+
+def _apart(a: Arc, b: Arc, ball: tuple[float, float], samples: int) -> float:
+    """Mean distance of two flights while both are seen, in balls."""
+    times = np.linspace(max(a.t_start, b.t_start), min(a.t_end, b.t_end), samples)
+    return float(np.mean([math.hypot(*_gap(a, b, t, ball)) for t in times]))
 
 
 def _gap(a: Arc, b: Arc, t: float, ball: tuple[float, float]) -> tuple[float, float]:
@@ -1857,18 +1861,31 @@ def without_shadows(
     """Leave out flights beside a ball that the detector is much surer of.
 
     Only pairs that ``dedup_parallel_arcs`` keeps because of their gap are
-    compared. ``dets`` are the boxes without the ones that stand still, because
-    those show the size of something else.
+    compared. A second box on one ball can lie closer to the next ball than its
+    own ball does. It leaves out nothing that its ball is too far from to be
+    compared with. ``dets`` are the boxes without the ones that stand still,
+    because those show the size of something else.
     """
     dets = sorted(dets, key=lambda d: d.t)
     ball = ball_box(dets)
+
+    def reaches_past_its_ball(box, other):
+        return any(
+            _same_flight(own, box, overlap_frac, traj_tol, samples)
+            and _apart(own, box, ball, samples) <= _BALLS_APART
+            and not _same_flight(own, other, overlap_frac, traj_tol, samples)
+            and _confidence(own, dets, ball) >= _confidence(box, dets, ball)
+            for own in arcs)
+
     shadows = set()
     for i, a in enumerate(arcs):
         for j in range(i + 1, len(arcs)):
             if (_same_flight(a, arcs[j], overlap_frac, traj_tol, samples)
                     and side_by_side(a, arcs[j], ball, samples, together=True)
                     and not equally_sure(a, arcs[j], dets, ball)):
-                shadows.add(min(i, j, key=lambda k: _confidence(arcs[k], dets, ball)))
+                weak, sure = sorted((i, j), key=lambda k: _confidence(arcs[k], dets, ball))
+                if not reaches_past_its_ball(arcs[sure], arcs[weak]):
+                    shadows.add(weak)
     return [a for i, a in enumerate(arcs) if i not in shadows]
 
 

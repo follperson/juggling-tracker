@@ -83,11 +83,12 @@ def _offline(dets):
     return len(landing_catches(analyze_detections(dets)))
 
 
-def _replay(dets, fps=30.0):
+def _replay(dets, fps=30.0, on_catch=None):
     frames = {}
     for d in dets:
         frames.setdefault(d.frame_idx, []).append(d)
     live = RealtimeAnalyzer()
+    live.on_catch_confirmed = on_catch
     for i in range(max(frames) + round(2 * fps)):
         live.feed(frames.get(i, []), i / fps)
     return live, live.finalize()
@@ -244,6 +245,44 @@ def test_a_shadow_beside_the_ball_does_not_count(apart, seen):
     assert (_offline(dets), _live(dets)) == (PAIRS, (PAIRS, 0))
 
 
+def _with_box_between(sure, on, second):
+    """Two balls, and a box one ball width from ball ``on`` towards the other ball.
+
+    The detector misses ball ``on`` in every eighth picture, so the second box
+    has the longer flight. It is close enough to the other ball to be compared
+    with it. The two balls are too far apart for that.
+    """
+    rng, towards = random.Random(1), (1 - 2 * on) * 0.069
+    dets = []
+    for d in _pairs(0.19, sure=sure):
+        d = d.model_copy(update=dict(w=0.069, h=0.123))
+        mine = (d.x > 0.5) == bool(on)
+        if not mine or d.frame_idx % 8:
+            dets.append(d)
+        if mine:
+            dets.append(d.model_copy(update=dict(
+                x=d.x + towards + rng.gauss(0, 0.001), y=d.y + rng.gauss(0, 0.001),
+                confidence=second)))
+    return dets
+
+
+BOX_BETWEEN = [
+    pytest.param((0.9, 0.45), 0, 0.72, id="second-box-on-the-surer-ball"),
+    pytest.param((0.45, 0.9), 1, 0.72, id="second-box-on-the-surer-ball-mirrored"),
+    pytest.param((0.9, 0.9), 1, 0.4, id="shadow-of-one-ball"),
+    pytest.param((0.9, 0.9), 0, 0.4, id="shadow-of-one-ball-mirrored"),
+]
+
+
+@pytest.mark.parametrize("sure, on, second", BOX_BETWEEN)
+def test_a_box_between_two_balls_hides_neither(sure, on, second):
+    caught = Counter()
+    _, state = _replay(_with_box_between(sure, on, second),
+                       on_catch=lambda catch, *_: caught.update([catch.x > 0.5]))
+    assert caught == {False: PAIRS, True: PAIRS}
+    assert state.drops_total == 0
+
+
 @pytest.mark.parametrize("known, sure, kept", [
     (1, (0.9, 0.3), [0]),
     (0, (0.9, 0.3), [0]),  # a missed ball and its shadow, both new
@@ -368,6 +407,15 @@ def test_a_count_that_would_lose_an_event_stays_without_second_balls(monkeypatch
     assert _offline(dets) == PAIRS
 
 
+def test_a_run_is_checked_for_copies_once(monkeypatch):
+    """Not once per flight. The check compares all flights of the run with each other."""
+    checked = []
+    monkeypatch.setattr("juggletrack.analyze.shows_copies",
+                        lambda arcs, dets: checked.append(len(arcs)) or shows_copies(arcs, dets))
+    assert _offline(_pairs(0.13)) == 2 * PAIRS
+    assert checked == [2 * PAIRS, 2 * PAIRS]  # the only run, then all that counts
+
+
 @pytest.mark.parametrize("size, scene", [
     (0.3, dict(apart=0.2)),
     (0.4, dict(apart=0.13, fps=60.0, lag=0.03, uneven=0.04)),
@@ -378,6 +426,42 @@ def test_second_balls_far_from_the_camera_are_all_found(size, scene):
         x=0.5 + (d.x - 0.5) * size, y=0.5 + (d.y - 0.5) * size, w=d.w * size, h=d.h * size))
         for d in _pairs(**scene)]
     assert _offline(dets) == 2 * PAIRS
+
+
+def _streaks(count, *, drop=False):
+    """Two balls in each hand, and both hands throw together. One ball rests in each
+    hand, also in the pauses between the streaks. With ``drop`` the last ball is missed."""
+    rng, dets, landings = random.Random(1), [], []
+    hands, sure = (0.45, 0.55), [rng.uniform(0.55, 0.9) for _ in range(4)]
+    flight, beat, throws = 0.75, 0.5, 12
+    for streak in range(count):
+        first = 1.0 + streak * (throws * beat + flight + 4.0)
+        for k in range(throws):
+            for hand in (0, 1):
+                start = first + k * beat + rng.gauss(0, 0.012)
+                length = flight * rng.gauss(1, 0.02)
+                missed = drop and streak == count - 1 and (k, hand) == (throws - 1, 1)
+                if not missed:
+                    landings.append(start + length)
+                for i in range(math.ceil(start * 30), math.ceil((start + length + 0.4 * missed) * 30)):
+                    s = i / 30 - start
+                    y = HAND - G / 2 * s * (length - s)
+                    if y < 1:
+                        dets.append((i, hands[hand], y, sure[(2 * k + hand) % 4]))
+    end = max(d[0] for d in dets) + 90
+    dets += [(i, x, HAND + 0.035, 0.4) for i in range(end) for x in hands if rng.random() < 0.7]
+    dets = [Detection(frame_idx=i, t=i / 30, x=x + rng.gauss(0, 0.0012), y=y + rng.gauss(0, 0.002),
+                      w=BALL_W, h=BALL_H, confidence=c) for i, x, y, c in dets]
+    return dets, len(landings)
+
+
+@pytest.mark.parametrize("streaks", [dict(count=3), dict(count=1, drop=True)], ids=["three", "drop"])
+def test_both_balls_count_in_several_streaks_and_before_a_drop(streaks):
+    """The recovery for a single streak without a drop does not run here."""
+    dets, landings = _streaks(**streaks)
+    result = analyze_detections(dets)
+    assert len(result.runs) == streaks["count"]
+    assert (len(landing_catches(result)), len(result.drops)) == (landings, bool(streaks.get("drop")))
 
 
 def test_second_balls_keep_the_notes_on_the_first_count():
@@ -425,7 +509,8 @@ def test_the_gap_between_two_balls_is_measured_in_ball_widths(widths, kept):
 
 
 @pytest.mark.parametrize("sure, kept", [
-    ((0.9, 0.7), [0, 1]), ((0.9, 0.5), [0]), ((0.5, 0.9), [1]), ((0.3, 0.3), [0, 1])])
+    ((0.9, 0.7), [0, 1]), ((0.9, 0.5), [0]), ((0.5, 0.9), [1]), ((0.3, 0.3), [0, 1]),
+    ((0.35, 0.12), [0])])
 def test_a_second_ball_is_about_as_sure_as_the_first(sure, kept):
     flights = [_flight(0, 0.4), _flight(1, 0.4 + 3 * BALL_W, n_points=15)]
     dets = _boxes(*flights, sure=sure)
@@ -459,6 +544,32 @@ def test_a_shadow_takes_no_flight_of_its_ball_along():
     kept = without_shadows([poor, good, other], dets)
     assert [a.id for a in kept] == [1, 2]
     assert [a.id for a in dedup_parallel_arcs(kept, ball=ball_box(dets))] == [1, 2]
+
+
+@pytest.mark.parametrize("surer, stays", [
+    (dict(widths=-1, distance=7), True),  # a second box, and its ball is too far from the third flight
+    (dict(widths=-1, distance=3), False),  # its ball is close enough, so the third flight is a shadow
+    (dict(widths=-5, distance=3), False),  # another ball, not the one that has this box
+    (dict(widths=-1, distance=7, sure=0.6), False),  # the box itself is the ball
+])
+def test_a_second_box_does_not_reach_further_than_its_ball(surer, stays):
+    """Flights 0 and 1 lie ``widths`` apart, and flight 2 lies ``distance`` from flight 1."""
+    box = 0.4
+    own, other = box + surer["widths"] * BALL_W, box + surer["distance"] * BALL_W * 0.95
+    flights = [_flight(0, own), _flight(1, box), _flight(2, other)]
+    dets = [d for flight, sure in zip(flights, (surer.get("sure", 0.9), 0.72, 0.4))
+            for d in _boxes(flight, sure=(sure,))]
+    assert [a.id for a in without_shadows(flights, dets)] == ([0, 1, 2] if stays else [0, 1])
+
+
+def test_the_throw_before_is_not_the_ball_of_a_second_box():
+    """It lands where the next one of a quick hand starts, but it is another flight."""
+    ball, shadow = _flight(0, 0.4), _flight(1, 0.4 + 3 * BALL_W)
+    ago = FLIGHT + 0.02
+    before = ball.model_copy(update=dict(id=2, t_start=-ago, t_end=-0.02))
+    dets = _boxes(ball, shadow, sure=(0.8, 0.3))
+    dets += [d.model_copy(update=dict(t=d.t - ago)) for d in _boxes(ball)]
+    assert [a.id for a in without_shadows([ball, shadow, before], dets)] == [0, 2]
 
 
 def test_a_piece_without_its_top_is_no_second_ball():
@@ -591,6 +702,15 @@ def test_label_boxes_the_ball_and_not_its_shadow(tmp_path):
     middle = [(a["bbox"][0] + a["bbox"][2] / 2) / width[a["image_id"]] for a in coco["annotations"]]
     assert len(middle) > 100
     assert max(middle) < 0.5
+
+
+@pytest.mark.parametrize("sure, on, second", BOX_BETWEEN)
+def test_label_boxes_both_balls_with_a_box_between(sure, on, second, tmp_path):
+    coco = _labels(_with_box_between(sure, on, second), tmp_path)
+    width = {i["id"]: i["width"] for i in coco["images"]}
+    sides = Counter((a["bbox"][0] + a["bbox"][2] / 2) / width[a["image_id"]] > 0.5
+                    for a in coco["annotations"])
+    assert min(sides[False], sides[True]) > 100
 
 
 def test_label_does_not_box_a_reflection_beside_its_ball(tmp_path):

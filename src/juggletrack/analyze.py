@@ -277,8 +277,9 @@ def _with_second_balls(
                     hand_line_override=result.hand_line_y)
     candidate = count(extended) if len(extended) > len(arcs) else result
     copied = {
-        i for run in candidate.runs for i in run.arc_ids
-        if shows_copies([a for a in candidate.arcs if a.id in run.arc_ids], used)}
+        i for run in candidate.runs
+        if shows_copies([a for a in candidate.arcs if a.id in run.arc_ids], used)
+        for i in run.arc_ids}
     if copied:
         candidate = count([
             *(a for a in result.arcs if a.id in copied),
