@@ -387,6 +387,7 @@ def run_live(
     review_score: bool = False,
     check_framing: bool = False,
     preview_catches: bool = False,
+    pattern_motion: bool = False,
 ) -> tuple[RealtimeState, float]:
     """Run the realtime engine over a webcam (``source: int``) or file
     (``source: str``) until the stream ends, ``max_frames`` is reached,
@@ -431,6 +432,7 @@ def run_live(
         )
     analyzer = RealtimeAnalyzer(config)
     analyzer.preview_catches = preview_catches
+    analyzer.preview_motion = pattern_motion
     paired = None
     if config is not None and config.catch_matching == "paired":
         from juggletrack.pipeline.paired_landing import PairedLanding
@@ -668,6 +670,10 @@ def run_live(
                     hud.append(f"Practice runs: {recent}  best {max(counts)}")
             if color_preview is not None:
                 hud.append(f"Tentative color catches: {color_preview.pending}")
+            if pattern_motion and state.run_active:
+                cue = analyzer.motion_cue
+                if cue is not None and cue.start_t <= t < cue.end_t:
+                    hud.append(f"Recent: {cue.label}")
             for i, line in enumerate(hud):
                 draw_hud(frame, line, y=24 + 24 * i)
 

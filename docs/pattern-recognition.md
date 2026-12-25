@@ -23,6 +23,27 @@ The report gives each run's time range, the number of fitted flights with enough
 
 The command reads the fitted arcs already saved by the analyzer. It requires six usable flights, coverage of at least 65% of the run's arc IDs, similar flight durations, overlap between successive flights, and regular spacing and alternating landings on at least 80% of adjacent pairs. Launch positions set the horizontal midpoint for each run. An endpoint near the midpoint stays unresolved. A named family needs clear geometry on at least 80% of usable flights. A family describes the observed throws. Ball count, exact siteswap, and changes of pattern within a run require additional evidence.
 
+## Watch the directions while you practice
+
+Keep the full throw and both hands in view and try a few high throws in the
+same direction with a low return the other way.
+
+```bash
+uv run juggletrack live 0 --pattern-motion
+```
+
+If the preview says **Recent: High right, low left**, the high throws moved
+to the right of the picture and the lower motion went back to the left.
+Mirroring the input reverses both directions. A carried ball can produce
+the same cue. It cannot tell you whether you released the ball or which
+exact pattern you performed.
+
+The cue needs three high flights with two visible returns. Expect a delay
+of several throws. It can blink or stay blank when the tracker loses sight
+of the high balls or the return. After a break it needs fresh evidence.
+This experimental option requires the live display. It leaves the catch
+count, drop history and saved results unchanged.
+
 ## Find a high throw and a low return on replay
 
 When your high throws keep traveling one way and the ball comes back lower,

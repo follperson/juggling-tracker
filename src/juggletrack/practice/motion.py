@@ -1,4 +1,4 @@
-"""Retrospective screen directions for repeated high and low motion."""
+"""Screen directions for repeated high and low motion."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from math import hypot
 from juggletrack.analyze import AnalyzeConfig
 from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import FLOOR_MARGIN
-from juggletrack.practice.patterns import PatternFlight, RunPattern
-from juggletrack.types import Arc, Detection
+from juggletrack.practice.patterns import PatternFlight, RunPattern, recognize_patterns
+from juggletrack.types import Arc, Detection, SessionResult
 
 
 @dataclass(frozen=True)
@@ -19,6 +19,7 @@ class MotionCue:
     start_t: float
     end_t: float
     high_right: bool
+    last_high_id: int | None = None  # local to this analysis window
 
     @property
     def label(self) -> str:
@@ -220,10 +221,44 @@ def opposing_motion(
             if last_end is None or start <= last_end:
                 first_end = end
             elif first_end == last_end:
-                cues.append(MotionCue(first_end, end, high_right))
+                cues.append(MotionCue(first_end, end, high_right, f.arc_id))
             else:
-                cues[-1] = MotionCue(cues[-1].start_t, end, high_right)
+                cues[-1] = MotionCue(cues[-1].start_t, end, high_right, f.arc_id)
             last_end = end
         if cues:
             result[run.run_number] = cues
     return result
+
+
+def recent_motion(
+    session: SessionResult, detections: list[Detection], cfg: AnalyzeConfig, now: float,
+) -> MotionCue | None:
+    """Show recent motion only while the same run is still in view."""
+    if not session.runs or len(session.runs[-1].arc_ids) < 3:
+        return None
+    run = session.runs[-1]
+    if run.end_t < now - cfg.link_max_dt or run.end_reason == "drop" or not run.period_s:
+        return None
+    points = [d for d in detections if run.start_t <= d.t <= now]
+    pattern = recognize_patterns(session.model_copy(update={"runs": [run]}))[0]
+    if pattern.hand_line_y is None or len(pattern.flights) < 3:
+        return None
+    cues = opposing_motion([pattern], session.arcs, points, cfg).get(pattern.run_number)
+    if not cues:
+        return None
+    cue = cues[-1]
+    # Keep the actual high flight that witnessed the last return.
+    # Another overlapping throw could have a different landing time.
+    flight = next(f for f in pattern.flights if f.arc_id == cue.last_high_id)
+    arc = next(a for a in session.arcs if a.id == flight.arc_id)
+
+    # A hand or a spare near the catch cannot keep the cue alive.
+    # Require a recent sighting in the upper half of the throw.
+    left, right = sorted((flight.launch_x, flight.landing_x))
+    high = (pattern.hand_line_y + arc.apex_y()) / 2
+    seen = max((d.t for d in points if left <= d.x <= right and d.y <= high), default=None)
+    if seen is None:
+        return None
+    # Give the next exchange at most one beat after this landing.
+    end = min(flight.landing_t + run.period_s, run.end_t + cfg.link_max_dt, seen + cfg.link_max_dt)
+    return MotionCue(now, end, cue.high_right, cue.last_high_id) if now < end else None
