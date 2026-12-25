@@ -40,6 +40,8 @@ def _pictures(root: Path, entry: str | list[str]) -> list[Path]:
     found = []
     for item in [entry] if isinstance(entry, str) else entry:
         path = (root / item).resolve()
+        if not path.exists() and item.startswith("../"):
+            path = (root / item[3:]).resolve()
         if path.is_dir():
             found += glob.glob(f"{glob.escape(str(path))}/**/*.*", recursive=True)
         else:
@@ -49,11 +51,8 @@ def _pictures(root: Path, entry: str | list[str]) -> list[Path]:
 
 
 def _label(picture: Path) -> Path:
-    """The label file Ultralytics reads: the last `images` folder becomes `labels`."""
-    parts = list(picture.parts)
-    if "images" in parts:
-        parts[len(parts) - 1 - parts[::-1].index("images")] = "labels"
-    return Path(*parts).with_suffix(".txt")
+    """The label file Ultralytics reads: the last `/images/` becomes `/labels/`."""
+    return Path("/labels/".join(str(picture).rsplit("/images/", 1))).with_suffix(".txt")
 
 
 def _some(items) -> str:
@@ -105,7 +104,7 @@ def check_training_data(
             else:
                 origin = known[prefix]
                 splits_of[origin["recording"]].add(split)
-                source = origin.get("source", f"{origin['recording']} (no source named)")
+                source = origin.get("source", f"{origin['recording']} (no training_source named)")
                 audit = audits.get(source, {})
                 if "audited" not in audit:
                     unaudited.add(source)

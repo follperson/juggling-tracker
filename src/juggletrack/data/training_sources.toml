@@ -19,7 +19,7 @@ shifted = 0.031
 
 [owner]
 title = "The maintainer's own phone and webcam recordings"
-labels = "model proposals, corrected by a reader"
+labels = "model proposals, corrected afterwards"
 audited = 2026-12-24
 pictures = 100
 missing = 0.017
@@ -37,7 +37,7 @@ shifted = 0.006
 
 [outdoor]
 title = "One garden clip with tennis balls"
-labels = "model proposals, corrected by a reader"
+labels = "model proposals, corrected afterwards"
 audited = 2026-12-24
 pictures = 60
 missing = 0.006
@@ -46,7 +46,7 @@ shifted = 0.006
 
 [home]
 title = "Single frames of 86 home videos from the Kinetics action set, many people and rooms"
-labels = "model proposals, corrected by a reader"
+labels = "model proposals, corrected by a second model"
 audited = 2026-12-24
 pictures = 140
 missing = 0.0
@@ -55,7 +55,7 @@ shifted = 0.005
 
 [tutorial]
 title = "One Creative Commons video tutorial"
-labels = "model proposals, corrected by a reader"
+labels = "model proposals, corrected afterwards"
 audited = 2026-12-24
 pictures = 60
 missing = 0.0

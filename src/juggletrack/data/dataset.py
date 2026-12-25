@@ -52,20 +52,20 @@ def source_recording_id(src: Path, *, manifest: dict | None = None) -> str:
 def _origins(sources: list[Path], recording_of: dict[str, str]) -> dict[str, dict]:
     """What data/training_check.py reads: the recording and audited source of each picture.
 
-    A picture's file name starts with the name of its directory. A directory
-    whose manifest names no `training_source` stands for itself, which the
-    check refuses until someone audits it. `"test": true` in a manifest marks a
-    recording that the check keeps out of training.
+    A picture's file name starts with the name of its directory. The check
+    refuses a directory whose manifest names no `training_source`, and one
+    marked `"test": true`.
     """
     origins = {}
     for src in sources:
         path = src / "manifest.json"
         manifest = json.loads(path.read_text()) if path.exists() else {}
-        origins[f"{src.name}_"] = {
-            "recording": recording_of[src.name],
-            "source": manifest.get("training_source", src.name),
-            **({"test": True} if manifest.get("test") else {}),
-        }
+        origin = {"recording": recording_of[src.name]}
+        if "training_source" in manifest:
+            origin["source"] = manifest["training_source"]
+        if manifest.get("test"):
+            origin["test"] = True
+        origins[f"{src.name}_"] = origin
     return origins
 
 

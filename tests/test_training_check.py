@@ -152,20 +152,27 @@ def test_a_text_list_counts_repeated_pictures(build, check, root):
     assert "16.7%" in problem
 
 
-def test_other_relative_lines_of_a_text_list_start_in_the_working_directory(
-        build, check, root, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("folder", "line", "found"), [
+    ("..", "set/images/train", True),
+    ("../..", "set/images/train", False),
+    (".", "images/train", False),  # training replaces /images/, so it finds no label here
+])
+def test_other_relative_lines_start_in_the_working_directory(
+        build, check, root, monkeypatch, folder, line, found):
     build(GOOD, VAL)
-    (root / "train.txt").write_text(
-        "\n".join(f"images/train/a_{i}.jpg" for i in range(4)) + "\n")
-    monkeypatch.chdir(root)
-    assert check(train="train.txt") == []
-    monkeypatch.chdir(tmp_path)
-    assert "no label file for a_0.jpg, a_1.jpg, a_2.jpg and 1 more" in check(train="train.txt")[0]
+    (root / "train.txt").write_text("\n".join(f"{line}/a_{i}.jpg" for i in range(4)) + "\n")
+    monkeypatch.chdir(root / folder)
+    problems = check(train="train.txt")
+    if found:
+        assert problems == []
+    else:
+        assert "no label file for a_0.jpg, a_1.jpg, a_2.jpg and 1 more" in problems[0]
 
 
 @pytest.mark.parametrize("config", [
     {"path": None},
     {"train": ["images/train"]},
+    {"train": "../images/train"},
     {"val": None, "validation": "images/val"},
 ])
 def test_the_spellings_of_data_yaml_that_training_accepts(build, check, config):
@@ -189,17 +196,18 @@ def test_an_assembled_dataset_names_its_unaudited_sources(tmp_path):
     (sources[0] / "manifest.json").write_text(json.dumps({"training_source": "meschke"}))
     assemble_dataset(sources, tmp_path / "out")
     problems = check_training_data(tmp_path / "out" / "data.yaml", min_ball_free=0)
-    assert problems == ["labels never audited: clip-b (see docs/training-data.md)"]
+    [problem] = problems
+    assert "labels never audited: clip-b (no training_source named)" in problem
 
 
 def test_an_assembled_dataset_carries_recordings_and_test_marks(tmp_path):
-    sources = [make_coco_source(tmp_path / "src", name, 2) for name in ("one", "two", "three")]
+    sources = [make_coco_source(tmp_path / "src", name, 2) for name in ("one", "owner", "three")]
     manifest = {"training_source": "meschke", "recording_id": "take-1", "test": True}
     (sources[0] / "manifest.json").write_text(json.dumps(manifest))
-    assemble_dataset(sources, tmp_path / "out", recordings={"two": "take-1"})
+    assemble_dataset(sources, tmp_path / "out", recordings={"owner": "take-1"})
     known = json.loads((tmp_path / "out/recordings.json").read_text())
     assert known["one_"] == {"recording": "take-1", "source": "meschke", "test": True}
-    assert known["two_"] == {"recording": "take-1", "source": "two"}
+    assert known["owner_"] == {"recording": "take-1"}  # a folder name is not an audited source
     problems = check_training_data(tmp_path / "out/data.yaml", min_ball_free=0)
     assert "test recordings in use: take-1" in problems
 
