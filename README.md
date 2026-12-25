@@ -95,10 +95,12 @@ count during breaks. This changes only the total. A drop first reported
 when you quit has no break in which to correct it.
 
 Between runs, `history` shows the last five completed streaks. The live
-window totals older streaks under `catches in earlier runs`. If the automatic total
-includes catches missing from those streaks, such as a confirmation that
-arrives during a break, the difference appears as `other catches`.
-These catches are already in the total.
+window totals older streaks under `catches in earlier runs`. A catch that is
+confirmed after its streak closed is added to that streak, so a number in
+`history` can still rise, during a break or while the next streak runs. If the
+automatic total includes catches that are in no saved streak yet, the
+difference appears as `other catches`. The next streak can still take such a
+catch when it opens. These catches are already in the total.
 
 After a streak closes, the live window shows your best completed primary
 run. Stopping practice also finishes an open run. The terminal prints the
@@ -106,20 +108,25 @@ last and best primary counts, including that final run. These are automatic
 estimates. Color recovery and manual corrections stay separate.
 
 With `live --out DIR`, sessions with completed runs include
-`primary_runs` in `live_session.json`. Version 1 records the fitted start
-(which may precede the recording or overlap a previous run), the time the
-tracker closed the run, and confirmed catches, throws and drops. Each
-confirmation counts at most once. The streak uses confirmations issued
-since the previous close whose estimated times are at or after the fitted
-start. When starts overlap a previous streak, a late catch or throw can
-therefore belong to the newer one. A drop takes longer to confirm than a
-streak takes to close, so a late drop is added to the streak that was active
-when the ball fell, even after that streak closed. The last confirmed catch
-may have a fitted landing just past the final frame. Catches and throws
-confirmed late, and events outside every streak, can leave the run totals
-below the session totals. A short pause can merge
-two attempts. The end reason is `close` after the waiting period or
-`finalize` when you stop, so the end time is approximate.
+`primary_runs` in `live_session.json`. Version 1 records when each streak
+started, when its last catch landed (`last_catch_t`, empty without a catch),
+when the tracker closed it (`end_t`), and its confirmed catches, throws and
+drops. The start is the first throw, or the moment its ball was first detected
+if the fitted throw lies before that. A streak closes about two seconds after
+its last flight, or when you stop, so use `last_catch_t` for the end of the
+juggling. The end reason is `close` after the waiting period or `finalize` when
+you stop.
+
+Each confirmation counts at most once. A catch or drop that arrives after its
+streak closed is added to that streak, even if the next one is already open. The
+last confirmed catch may have a fitted landing just past the final frame. The
+throws of all streaks can add up to less than the session total. Single tosses
+are in no streak, and a first throw is left out when a later fit places it just
+before the start. A throw near the end of a streak can be left out or counted in
+the neighboring one. The start does not move while a streak is open. A catch
+that landed before the start and is found later is then in no streak, or in the
+streak before if that one had not closed when the catch landed. A short pause
+can merge two attempts.
 
 ### Record a practice take
 
