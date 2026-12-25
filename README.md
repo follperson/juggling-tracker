@@ -97,8 +97,16 @@ lists adjusted counts in the same order as `primary_runs.records`.
 
 A drop correction adds `practice.drops_total` and
 `practice.manually_removed_drops`. The window shows the adjusted drop
-count during breaks. This changes only the total. A drop first reported
-when you quit has no break in which to correct it.
+count during breaks. This changes only the total.
+
+For a chance to fix a drop or catch first counted when you stop, run
+`juggletrack live 0 --review-score`. Press `q` to stop the camera. The
+score window opens after the last confirmations, including when a file
+ends or you reach `--max-frames`. Use the same keys as during a break.
+The automatic totals stay visible below the practice totals. Press Enter
+to finish and write any requested output. Closing the window also keeps
+your edits. This option requires a display. Ctrl-C during capture skips
+the score window.
 
 Between runs, `history` shows the last five completed streaks. The live
 window totals older streaks under `catches in earlier runs`. A catch that is

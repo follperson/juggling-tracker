@@ -384,3 +384,18 @@ passes below it. Skipping the extra stop check lost that catch. With
 the check, all 11 catches remain and there is no drop. These cases
 exercise `live --catch-matching persistent`. The default is unchanged.
 A ball hidden in the hand can still make the association ambiguous.
+
+## Correcting a score after the last frame
+
+Some drops become final only when the camera stops. During the last run,
+`d` has no effect and no further break follows. With `live --review-score`,
+the camera releases before the juggler adjusts the final practice score.
+
+In 40 simulated endings at five frame rates, the tracker reported one
+drop at shutdown in every case. Half were low saves and half were losses.
+Using the existing break controls gave 20 correct practice totals.
+A scripted `d` on each known save brought that to 40. The 200 automatic
+catch reports, their issue times and the automatic drop timelines stayed
+identical. The script knew which balls were saved. This measures whether
+a juggler can correct the score, and leaves automatic recognition untested
+beyond these cases.

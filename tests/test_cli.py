@@ -1259,6 +1259,52 @@ def test_live_break_correction_keeps_automatic_counts(workspace, monkeypatch, co
         assert "Practice runs" not in result.output
 
 
+def test_live_review_score_corrects_a_drop_first_reported_at_shutdown(tmp_path, monkeypatch):
+    import cv2
+
+    from juggletrack.cli import app
+
+    sim = simulate_cascade(n_throws=12, drop_at_throw=11, seed=1)
+    video, dets = tmp_path / "short.mp4", tmp_path / "dets.jsonl"
+    frames = max(d.frame_idx for d in sim.detections) + 1
+    write_test_video(video, n_frames=frames, fps=30.0)
+    save_detections_jsonl(sim.detections, dets)
+    screens = []
+    keys = iter([ord("d"), ord("u"), ord("d"), 13])
+
+    def show(title, image):
+        if title == "juggletrack score":
+            screens.append(image.tobytes())
+
+    monkeypatch.setattr(cv2, "imshow", show)
+    monkeypatch.setattr(cv2, "waitKey", lambda _: next(keys) if screens else -1)
+    monkeypatch.setattr(cv2, "getWindowProperty", lambda *args: 1)
+    monkeypatch.setattr(cv2, "destroyWindow", lambda title: None)
+    monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
+    result = runner.invoke(app, [
+        "live", str(video), "--detections", str(dets), "--display", "--review-score",
+        "--out", str(tmp_path / "out"), "--drop-timeline", str(tmp_path / "drops.json"),
+    ])
+    assert result.exit_code == 0, result.output
+    assert len(screens) == 4
+    assert screens[0] == screens[2] != screens[1] == screens[3]
+    report = json.loads((tmp_path / "out/live_session.json").read_text())
+    timeline = json.loads((tmp_path / "drops.json").read_text())
+    assert [d["phase"] for d in timeline["confirmations"]] == ["finalize"]
+    assert report["drops_total"] == report["practice"]["manually_removed_drops"] == 1
+    assert report["practice"]["drops_total"] == 0
+    assert report["practice"]["catches_total"] == report["catches_total"]
+    assert "Practice drops: 0 (1 manually removed)" in result.output
+
+
+def test_live_review_score_requires_a_display():
+    from juggletrack.cli import app
+
+    result = runner.invoke(app, ["live", "--review-score", "--no-display"])
+    assert result.exit_code == 2
+    assert "requires a display" in plain(result.output)
+
+
 @pytest.mark.parametrize("undo", [False, True])
 def test_live_drop_correction_keeps_automatic_counts(tmp_path, monkeypatch, undo):
     import cv2

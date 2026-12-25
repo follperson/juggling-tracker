@@ -156,6 +156,62 @@ class PracticeScore:
         return lines
 
 
+def _score_view(practice: PracticeScore, state: RealtimeState) -> np.ndarray:
+    """Show the editable totals alongside the automatic count after capture stops."""
+    image = np.full((356, 720, 3), (38, 29, 22), dtype=np.uint8)
+    white, muted, mint = (248, 245, 239), (190, 175, 158), (182, 230, 108)
+
+    def text(x, y, message, scale=.58, color=white, thickness=1):
+        cv2.putText(image, message, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color,
+                    thickness, cv2.LINE_AA)
+
+    text(32, 43, "Practice score", .84, thickness=2)
+    text(549, 42, "[Enter] Done", color=mint)
+    catches = state.catches_total - practice.removed
+    drops = state.drops_total - practice.removed_drops
+    for x, label, value, original in (
+        (32, "Catches", catches, state.catches_total),
+        (380, "Drops", drops, state.drops_total),
+    ):
+        text(x, 94, label, .68)
+        text(x, 154, str(value), 1.65, mint, 3)
+        text(x, 187, f"Automatic {original}", color=muted)
+    counts = practice.primary_run_catches or [r.catches for r in practice.primary_runs]
+    if counts:
+        text(32, 232, f"Primary runs    Last {counts[-1]}    Best {max(counts)}")
+    cv2.line(image, (32, 254), (688, 254), (91, 73, 60))
+    if catches:
+        text(32, 290, "[-] Remove a catch")
+        if counts and counts[-1]:
+            text(32, 328, "[s] Last run and total -1")
+    if drops:
+        text(380, 290, "[d] Remove a drop")
+    if practice.removed or practice.removed_drops:
+        text(380, 328, "[u] Undo last edit", color=mint)
+    return image
+
+
+def _review_score(practice: PracticeScore, state: RealtimeState) -> None:
+    """Use the break controls on the final score, including late confirmations."""
+    title = "juggletrack score"
+    try:
+        cv2.imshow(title, _score_view(practice, state))
+        while True:
+            key = cv2.waitKey(50) & 0xFF
+            if key in (10, 13, 27) or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
+                break
+            if key in (ord("d"), ord("s"), ord("-"), ord("u")):
+                practice.handle_key(key, state)
+                cv2.imshow(title, _score_view(practice, state))
+    except cv2.error as exc:
+        print(f"warning: practice score window unavailable ({exc})", file=sys.stderr)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        with suppress(cv2.error):
+            cv2.destroyWindow(title)
+
+
 # Consecutive failed reads a webcam is allowed before it counts as gone: a
 # dropped frame is a transient hiccup, not a stopped camera.
 _WEBCAM_READ_RETRIES = 3
@@ -328,6 +384,7 @@ def run_live(
     color_support_evidence: dict | None = None,
     color_preview=None,
     practice: PracticeScore | None = None,
+    review_score: bool = False,
     check_framing: bool = False,
     preview_catches: bool = False,
 ) -> tuple[RealtimeState, float]:
@@ -342,6 +399,8 @@ def run_live(
     frame-to-frame intervals can carry residual cap-open/backend-init
     latency and would otherwise drag a from-the-start mean down.
     """
+    if review_score and (not display or practice is None):
+        raise ValueError("score review requires a display and a practice score")
     if learn_colors_for is not None and (recovery_profiles or recovery_after):
         raise ValueError("learn_colors_for cannot be combined with explicit color profiles or activation")
     if color_preview is not None and not recovery_profiles and learn_colors_for is None:
@@ -703,4 +762,7 @@ def run_live(
         if is_file and stream_ended and expected_frames > 0 and idx < 0.9 * expected_frames:
             stop_reason = "short_read"
         drop_timeline.finish(final, stop_reason=stop_reason, frames_processed=len(frame_ts))
+    if (review_score and display and practice is not None
+            and frame_ts and stop_reason != "keyboard_interrupt"):
+        _review_score(practice, final)
     return final, mean_fps
