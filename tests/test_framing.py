@@ -109,16 +109,30 @@ def test_objects_at_rest_do_not_hide_the_exits(fps):
 
 
 @pytest.mark.parametrize("fps", [15, 30, 60])
-def test_ball_that_passes_an_object_at_rest_has_not_left(fps):
+@pytest.mark.parametrize("rest,toss", [
+    ((.02, .514), [(x, .5) for x in (.17, .13, .09, .05, .03, .05, .09, .13, .17)]),
+    ((.5, .94), [(.51, y) for y in (.56, .65, .74, .83, .92, *[.94] * 15)]),
+], ids=["passes", "caught"])
+def test_ball_in_front_of_an_object_at_rest_has_not_left(rest, toss, fps):
     check = FramingCheck()
-    toss = (.17, .13, .09, .05, .03, .05, .09, .13, .17)
     for i in range(6 * fps):
         t = i / fps
-        places = [(.02, .514)]
+        places = [rest]
         if i >= 2 * fps and i % (2 * fps) < len(toss):
-            places.append((toss[i % (2 * fps)], .5))
+            places.append(toss[i % (2 * fps)])
         hint = check.feed(t, [Detection(frame_idx=i, t=t, x=x, y=y) for x, y in places])
         assert hint.startswith("Inconclusive")
+
+
+def test_a_stray_box_does_not_wake_an_object_at_rest():
+    check = FramingCheck()
+    for i in range(92):
+        # The first box and the stray one lie on both sides of the object.
+        places = [(.3 if i == 0 else .308, .5)] + ([(.316, .5)] if i == 60 else [])
+        places += [(.6, (.07, .05, .03, .01)[i - s]) for s in (66, 87) if 0 <= i - s < 4]
+        hint = check.feed(i / 30, [Detection(frame_idx=i, t=i / 30, x=x, y=y)
+                                   for x, y in places])
+    assert hint.startswith("Tilt up")
 
 
 @pytest.mark.parametrize("returns", [True, False])

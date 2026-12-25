@@ -62,9 +62,9 @@ class FramingCheck:
                 self._exits.append((when, "top"))
         if not detections and len(self._path) == 4:
             edge = self._exit(t)
-            # A ball that passes an object at rest is left out too. It has not
-            # left while there is a box where it should be.
-            if edge and _following(self._path, t, boxes):
+            # A ball that passes an object at rest, or is caught in front of it,
+            # is left out too. It has not left while a box lies on its way.
+            if edge and _on_the_way(self._path, t, boxes):
                 edge = None
             if edge and (not self._exits or t - self._exits[-1][0] > .35):
                 row = _descending_row(self._apex, frame) if edge == "top" else None
@@ -127,13 +127,21 @@ class FramingCheck:
         return None
 
 
-def _following(path: deque[Detection], t: float, boxes: list[Detection]) -> Detection | None:
-    """The box where the ball of `path` should be by now, if there is one."""
+def _on_the_way(path: deque[Detection], t: float, boxes: list[Detection]) -> bool:
+    """Whether a box lies where the ball of `path` can be by now.
+
+    That is anywhere up to the place it reaches at its last speed: a caught
+    ball stops before that.
+    """
     before, last = path[-2], path[-1]
     steps = (t - last.t) / (last.t - before.t) if last.t > before.t else 0
-    x = last.x + (last.x - before.x) * steps
-    y = last.y + (last.y - before.y) * steps
-    return next((b for b in boxes if hypot(b.x - x, b.y - y) <= .06), None)
+    dx, dy = (last.x - before.x) * steps, (last.y - before.y) * steps
+    for b in boxes:
+        x, y = b.x - last.x, b.y - last.y
+        along = max(0, min(1, (x * dx + y * dy) / (dx * dx + dy * dy or 1)))
+        if hypot(x - along * dx, y - along * dy) <= .035:
+            return True
+    return False
 
 
 def _apex_patch(frame, point: Detection):
