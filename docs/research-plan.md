@@ -372,7 +372,7 @@ drops when one ball fell and the other moved sideways in the hand.
 
 The experimental `live --catch-matching paired` mode now checks for a
 continuous turn at nearly constant height after the ball slows. An earlier
-confirmed loss must have happened while the second ball was in flight,
+loss must have happened while the second ball was in flight,
 with detections descending farther on the same side. A gap through the
 turn, a competing path or renewed descent leaves the report in place.
 The check applies only to a miss inferred from depth and a pause in
@@ -382,10 +382,17 @@ On the simulation and its mirror, paired mode reports one drop and keeps
 all six earlier catch reports. A second miss and a slip after a brief hold
 still give two drops. The check can miss a save when the hand disappears.
 It gives no extra catch credit and does not change the default matcher.
-The first loss must be confirmed on an earlier update. Stopping the
-simulation right after the turn leaves both decisions pending until the
-final frame, so both drops still count. A single low landing without a
-prior loss still needs separate evidence.
+
+If the juggler stops recording before either decision is final, the
+tracker can still see both balls in the same frames. It checks that one
+falls deeper while the other turns and stays level through the last
+frame. It keeps both reports if the second ball starts to fall again,
+even slightly. A slip that starts after recording stops is unknowable.
+
+Stopping the simulation just after the turn used to give two drops.
+Paired mode now reports one at 30 and 60 fps, including mirrored and
+shortened runs. At 25 fps it still reports two. A single low landing
+without a prior loss still needs separate evidence.
 
 ## A short fall after contact (#133)
 
@@ -430,3 +437,42 @@ catch reports, their issue times and the automatic drop timelines stayed
 identical. The script knew which balls were saved. This measures whether
 a juggler can correct the score, and leaves automatic recognition untested
 beyond these cases.
+
+### Adding a drop the tracker missed (#133, #21)
+
+A loss can disappear from the saved score if the juggler stops before
+the next run. On one reviewed phone recording, three early stops all
+showed zero drops. The second gravity check discarded the falling
+ball's path. Later throws changed the estimated gravity enough for the
+same path to survive.
+
+A trial that looked for the ball bouncing at the bottom edge found the
+loss at two of the three stops. It also called a deliberate low throw a
+drop in a cropped view. Another ball could take over the path while the
+first was hidden in the hand. The automatic decision stays unchanged.
+
+With `live --review-score`, press `a` once on the final screen to add
+a missed drop. This edits the practice total after all pending decisions
+have settled. If a slip also earned a catch, correct that separately
+with `s` for the last run or `-` for the session total alone.
+
+### Passing an object of the same color (#135, #51)
+
+The registered-color detector fills small gaps in each color mask to keep
+a highlight from splitting one ball. That step can also join a ball to a
+strip on the wall or a passing sleeve. The result is too large to be a ball,
+even when the original image shows open space between the two.
+
+The experimental `balls propose --separate-neighbors` checks the original
+mask for a round component in that oversized region. It adds an observed
+position only between two confirmed positions with an unambiguous motion
+match. One added point cannot support another. The detector waits one
+extra frame when exporting these proposals.
+
+In simulated portrait and landscape passes with a one-pixel gap at the
+working resolution, this restored the missing apex position. A square
+patch at the same location failed the shape check. A moving round mark
+can still impersonate the ball. Two frames of missing evidence or actual
+contact can leave the gap open. Review the export before relying on
+a refitted path. Automatic counts and live color recovery use the original
+detector.

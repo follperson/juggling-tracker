@@ -908,6 +908,27 @@ option on and off across 27 simulated playbacks. These are controlled
 checks of the display. They do not establish recognition accuracy on
 new performers.
 
+### Earlier live feedback during a short exchange
+
+We repeated the same switches with `live --pattern-motion` enabled in
+both versions. Once the second low return has crossed, the preview can
+use a high throw that is still in progress. On the short exchange before
+the pickup, the cue started at 2.87 s instead of 3.17 s. It still ended
+at 3.37 s. That gave the juggler half a second to read it, up from 0.20 s.
+
+| Simulated switch | Full history | Fresh start |
+| --- | ---: | ---: |
+| High right | 2.43 s | 2.47 s |
+| Faster high left | 2.27 s | 2.37 s |
+| High right followed by a pickup | 2.37 s | 2.47 s |
+
+The table uses the same half-second criterion as above. The three
+fresh starts still blinked later. In three abrupt stops with a moving
+hand, the early cue cleared on the first frame without the high ball.
+The display can also come on earlier for a carried return. These
+simulations measure when the directions appear on screen. They cannot
+establish accuracy on a new performer.
+
 ## Comparing marked pattern changes with the tracker
 
 On a familiar mixed-pattern recording, the reviewer had marked 19 frames as

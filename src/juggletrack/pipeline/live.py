@@ -26,6 +26,7 @@ from juggletrack.pipeline.draw import (
     draw_hud,
 )
 from juggletrack.pipeline.drop_timeline import DropTimeline
+from juggletrack.pipeline.framing import LeavingThrows
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState, RunRecord
 from juggletrack.types import Arc, CatchEvent, Detection
 
@@ -85,16 +86,27 @@ class PracticeScore:
     primary_runs: tuple[RunRecord, ...] = ()
     # Integers address a specific primary run. Total-only edits and streak
     # edits share a single undo order, even across breaks.
-    _edits: list[int | Literal["catch", "drop"]] = field(default_factory=list)
+    _edits: list[int | Literal["catch", "drop", "add_drop"]] = field(default_factory=list)
 
     @property
     def removed(self) -> int:
         """Number of catches removed, including streak corrections."""
-        return len(self._edits) - self.removed_drops
+        return len(self._edits) - self.removed_drops - self.added_drops
 
     @property
     def removed_drops(self) -> int:
         return self._edits.count("drop")
+
+    @property
+    def added_drops(self) -> int:
+        return self._edits.count("add_drop")
+
+    @property
+    def has_drop_edits(self) -> bool:
+        return bool(self.removed_drops or self.added_drops)
+
+    def drop_total(self, state: RealtimeState) -> int:
+        return state.drops_total + self.added_drops - self.removed_drops
 
     @property
     def primary_run_catches(self) -> list[int] | None:
@@ -112,12 +124,15 @@ class PracticeScore:
             return False
         return self._edits.count(len(self.primary_runs) - 1) < self.primary_runs[-1].catches
 
-    def handle_key(self, key: int, state: RealtimeState) -> None:
+    def handle_key(self, key: int, state: RealtimeState, *, final: bool = False) -> None:
         if state.run_active:
             return
         if key == ord("u") and self._edits:
             self._edits.pop()
-        elif key == ord("d") and self.removed_drops < state.drops_total:
+        elif key == ord("a") and final:
+            # A break can still have a late confirmation waiting to arrive.
+            self._edits.append("add_drop")
+        elif key == ord("d") and self.drop_total(state) > 0:
             self._edits.append("drop")
         elif self.removed < state.catches_total:
             if key == ord("-"):
@@ -143,11 +158,11 @@ class PracticeScore:
             return []
         lines = []
         if self._edits:
-            kind = "drop" if self._edits[-1] == "drop" else "catch"
+            kind = "drop" if self._edits[-1] in ("drop", "add_drop") else "catch"
             lines.append(f"[u] undo {kind} edit")
-        if self.removed_drops:
-            lines.append(f"Practice drops {state.drops_total - self.removed_drops}")
-        if self.removed_drops < state.drops_total:
+        if self.has_drop_edits:
+            lines.append(f"Practice drops {self.drop_total(state)}")
+        if self.drop_total(state) > 0:
             lines.append("[d] drop -1")
         if catch_hint := self.hint(state):
             lines.append(catch_hint)
@@ -168,7 +183,7 @@ def _score_view(practice: PracticeScore, state: RealtimeState) -> np.ndarray:
     text(32, 43, "Practice score", .84, thickness=2)
     text(549, 42, "[Enter] Done", color=mint)
     catches = state.catches_total - practice.removed
-    drops = state.drops_total - practice.removed_drops
+    drops = practice.drop_total(state)
     for x, label, value, original in (
         (32, "Catches", catches, state.catches_total),
         (380, "Drops", drops, state.drops_total),
@@ -184,10 +199,11 @@ def _score_view(practice: PracticeScore, state: RealtimeState) -> np.ndarray:
         text(32, 290, "[-] Remove a catch")
         if counts and counts[-1]:
             text(32, 328, "[s] Last run and total -1")
+    text(380, 290, "[a] Add a missed drop")
     if drops:
-        text(380, 290, "[d] Remove a drop")
-    if practice.removed or practice.removed_drops:
-        text(380, 328, "[u] Undo last edit", color=mint)
+        text(380, 328, "[d] Remove a drop")
+    if practice.removed or practice.has_drop_edits:
+        text(494, 232, "[u] Undo last edit", color=mint)
     return image
 
 
@@ -200,8 +216,8 @@ def _review_score(practice: PracticeScore, state: RealtimeState) -> None:
             key = cv2.waitKey(50) & 0xFF
             if key in (10, 13, 27) or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                 break
-            if key in (ord("d"), ord("s"), ord("-"), ord("u")):
-                practice.handle_key(key, state)
+            if key in (ord("a"), ord("d"), ord("s"), ord("-"), ord("u")):
+                practice.handle_key(key, state, final=True)
                 cv2.imshow(title, _score_view(practice, state))
     except cv2.error as exc:
         print(f"warning: practice score window unavailable ({exc})", file=sys.stderr)
@@ -473,6 +489,10 @@ def run_live(
     frame_ts: list[float] = []
     fps_ema = 0.0
     run_history: list[int] = []
+    leaving = LeavingThrows()
+    framing_hint = ""
+    framing_hint_t = 0.0
+    printed_edges: set[str] = set()
     stream_ended = False
     stop_reason = "source_end"
     last_frame_idx: int | None = None
@@ -692,8 +712,20 @@ def run_live(
                 hud.append(f"Tentative color catches: {color_preview.pending}")
             if pattern_motion and state.run_active:
                 cue = analyzer.motion_cue
-                if cue is not None and cue.start_t <= t < cue.end_t:
+                if cue is not None and cue.visible(t, dets, analyzer.cfg.analyze.resid_tol):
                     hud.append(f"Recent: {cue.label}")
+            if edge := leaving.feed(t, dets):
+                advice = "step back" if edge == "side" else "step back or tilt up"
+                if edge not in printed_edges:
+                    printed_edges.add(edge)
+                    print(f"hint: throws leave the picture at the {edge}, which can cost "
+                          f"catches: {advice}", file=sys.stderr)
+                framing_hint = f"Throws leave at the {edge}: {advice}"
+                framing_hint_t = t
+            # Only in the break after those throws, when the juggler can act on it.
+            last_start = records[-1].start_t if state.runs_completed else 0.0
+            if framing_hint and not state.run_active and framing_hint_t >= last_start:
+                hud.append(framing_hint)
             for i, line in enumerate(hud):
                 draw_hud(frame, line, y=24 + 24 * i)
 

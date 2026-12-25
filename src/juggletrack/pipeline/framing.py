@@ -2,8 +2,43 @@
 from __future__ import annotations
 
 from collections import deque
+from math import hypot
 
+from juggletrack.arcs.extract import _STATIC_RUN_GAP_S
 from juggletrack.types import Detection
+
+# An object is at rest once its boxes have stayed this close to the first one,
+# on both axes, for this long. The counter's `filter_static_detections` uses a
+# grid of the same size, but a box that shakes across a grid line can restart.
+_REST_REACH = .015
+_REST_S = 1.5
+
+
+class _ObjectsAtRest:
+    def __init__(self) -> None:
+        # Places with a box just now, the oldest first: x and y of the first
+        # box, its time, and the time of the last one.
+        self._visits: list[list[float]] = []
+
+    def split(self, t: float, detections: list[Detection],
+              ) -> tuple[list[Detection], list[Detection]]:
+        """The boxes that move and those at rest, judged by the frames so far.
+
+        A ball that passes an object at rest, or is caught in front of it, is
+        among the second. It has not left while one of them lies on its way.
+        """
+        self._visits = [v for v in self._visits if t - v[3] <= _STATIC_RUN_GAP_S]
+        moving, resting = [], []
+        for d in detections:
+            near = [v for v in self._visits if abs(d.x - v[0]) <= _REST_REACH
+                    and abs(d.y - v[1]) <= _REST_REACH]
+            if not near:
+                near = [[d.x, d.y, t, t]]
+                self._visits += near
+            for visit in near:
+                visit[3] = t
+            (moving if t - near[0][2] <= _REST_S else resting).append(d)
+        return moving, resting
 
 
 class FramingCheck:
@@ -16,6 +51,7 @@ class FramingCheck:
         self._reference = None
         self._apex = None
         self._turn = None
+        self._at_rest = _ObjectsAtRest()
 
     def preview(self, frame, t: float, detections: list[Detection]) -> str:
         """Forget pre-adjustment throws without treating a moving ball as a pan."""
@@ -38,6 +74,7 @@ class FramingCheck:
         return message
 
     def feed(self, t: float, detections: list[Detection], *, frame=None) -> str:
+        detections, resting = self._at_rest.split(t, detections)
         if self._last_seen is not None and t - self._last_seen > .15:
             self._path.clear()
         if self._turn is not None:
@@ -48,7 +85,7 @@ class FramingCheck:
             if not 0 < t - when <= .15 or _descending_row(patch, frame, row) is None:
                 self._exits.append((when, "top"))
         if not detections and len(self._path) == 4:
-            edge = self._exit(t)
+            edge = None if _on_the_way(self._path, t, resting) else _exit(self._path, t)
             if edge and (not self._exits or t - self._exits[-1][0] > .35):
                 row = _descending_row(self._apex, frame) if edge == "top" else None
                 if row is None:
@@ -74,24 +111,95 @@ class FramingCheck:
             return "Tilt up to fit the apex"
         return "Inconclusive - check hands and apex"
 
-    def _exit(self, t: float) -> str | None:
-        # Require consistent outward motion, with the border within roughly
-        # one more frame of travel. A visible turnaround is not an exit.
-        elapsed = self._path[-1].t - self._path[0].t
-        if elapsed <= 0:
+
+class LeavingThrows:
+    """Notice that throws of any ball leave the picture while catches are counted."""
+
+    def __init__(self) -> None:
+        self._at_rest = _ObjectsAtRest()
+        # The last boxes of every ball in sight.
+        self._paths: list[deque[Detection]] = []
+        self._exits: deque[tuple[float, str]] = deque()
+
+    def feed(self, t: float, detections: list[Detection]) -> str | None:
+        """Return "top" or "side" when a throw leaves there, the second in four seconds.
+
+        Both sides count together. The bottom is left out: hands that work just below the
+        picture lower balls out of it all the time, and most of those catches still count.
+        Balls carried out in the hands, or rolling out, can look like throws at the side.
+        """
+        boxes, resting = self._at_rest.split(t, detections)
+        paths = []
+        # Longer paths come first: their next place is known better.
+        for path in self._paths:
+            if t - path[-1].t > .15:
+                continue
+            following = _following(path, t, boxes)
+            if following is not None:
+                boxes = [box for box in boxes if box is not following]
+                path.append(following)
+                paths.append(path)
+            elif (len(path) == 4 and (edge := _exit(path, t)) in ("top", "side")
+                    and not _on_the_way(path, t, resting)):
+                if not self._exits or t - self._exits[-1][0] > .35:
+                    self._exits.append((t, edge))
+        self._paths = paths + [deque([box], maxlen=4) for box in boxes]
+        while self._exits and t - self._exits[0][0] > 4:
+            self._exits.popleft()
+        if not self._exits or self._exits[-1][0] != t:
             return None
-        for edge, distances in (
-            ("top", [p.y for p in self._path]),
-            ("bottom", [1 - p.y for p in self._path]),
-            ("side", [p.x for p in self._path]),
-            ("side", [1 - p.x for p in self._path]),
-        ):
-            speed = (distances[0] - distances[-1]) / elapsed
-            reach = speed * (t - self._path[-1].t)
-            if (speed >= .45 and 0 <= distances[-1] <= min(.1, reach + .015)
-                    and all(a > b for a, b in zip(distances, distances[1:]))):
-                return edge
+        edges = [edge for _, edge in self._exits]
+        return edges[-1] if edges.count(edges[-1]) >= 2 else None
+
+
+def _following(path: deque[Detection], t: float, boxes: list[Detection]) -> Detection | None:
+    """The box where the ball of `path` should be by now, if there is one."""
+    last = path[-1]
+    x, y, reach = last.x, last.y, .15
+    if len(path) > 1 and last.t > path[-2].t:
+        steps = (t - last.t) / (last.t - path[-2].t)
+        x += (last.x - path[-2].x) * steps
+        y += (last.y - path[-2].y) * steps
+        reach = .06
+    near = min(boxes, key=lambda box: hypot(box.x - x, box.y - y), default=None)
+    return near if near is not None and hypot(near.x - x, near.y - y) <= reach else None
+
+
+def _exit(path: deque[Detection], t: float) -> str | None:
+    # Require consistent outward motion, with the border within roughly
+    # one more frame of travel. A visible turnaround is not an exit.
+    elapsed = path[-1].t - path[0].t
+    if elapsed <= 0:
         return None
+    for edge, distances in (
+        ("top", [p.y for p in path]),
+        ("bottom", [1 - p.y for p in path]),
+        ("side", [p.x for p in path]),
+        ("side", [1 - p.x for p in path]),
+    ):
+        speed = (distances[0] - distances[-1]) / elapsed
+        reach = speed * (t - path[-1].t)
+        if (speed >= .45 and 0 <= distances[-1] <= min(.1, reach + .015)
+                and all(a > b for a, b in zip(distances, distances[1:]))):
+            return edge
+    return None
+
+
+def _on_the_way(path: deque[Detection], t: float, boxes: list[Detection]) -> bool:
+    """Whether a box lies where the ball of `path` can be by now.
+
+    That is anywhere up to the place it reaches at its last speed: a caught
+    ball stops before that.
+    """
+    before, last = path[-2], path[-1]
+    steps = (t - last.t) / (last.t - before.t) if last.t > before.t else 0
+    dx, dy = (last.x - before.x) * steps, (last.y - before.y) * steps
+    for b in boxes:
+        x, y = b.x - last.x, b.y - last.y
+        along = max(0, min(1, (x * dx + y * dy) / (dx * dx + dy * dy or 1)))
+        if hypot(x - along * dx, y - along * dy) <= .035:
+            return True
+    return False
 
 
 def _apex_patch(frame, point: Detection):

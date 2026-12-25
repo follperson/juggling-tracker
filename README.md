@@ -55,6 +55,15 @@ throws need more room. An upright phone works as long as your throws stay in
 the picture. To count throws of 1 m or more to the side, show about four times
 that distance from side to side.
 
+When two throws leave the picture at the top, or two at the sides, within four
+seconds, the terminal says so, once for each. The live window shows the advice
+while no streak is being counted and hides it when the next streak starts.
+Without a hint, some throws can still leave the picture: the check doesn't
+notice all of them, and it says nothing about the bottom edge. A hint about the
+sides can be wrong when you walk out of the picture with balls in your hands or
+a dropped ball rolls out. A camera needs at least 20 frames a second for the
+check.
+
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears
 near an edge, the preview may suggest tilting up or stepping back. When
@@ -108,14 +117,21 @@ and color cohorts stay unchanged. With `--out`, `live_session.json` saves
 remain. If a streak correction remains, `practice.primary_run_catches`
 lists adjusted counts in the same order as `primary_runs.records`.
 
-A drop correction adds `practice.drops_total` and
-`practice.manually_removed_drops`. The window shows the adjusted drop
-count during breaks. This changes only the total.
+During a break, the window shows the adjusted drop count. To correct
+the final score, run `juggletrack live 0 --review-score`. Press `q` to
+stop the camera. The score window opens after the last confirmations,
+including when a file ends or you reach `--max-frames`.
 
-For a chance to fix a drop or catch first counted when you stop, run
-`juggletrack live 0 --review-score`. Press `q` to stop the camera. The
-score window opens after the last confirmations, including when a file
-ends or you reach `--max-frames`. Use the same keys as during a break.
+Use the break keys above, plus `a` to add a missed drop. For example,
+if the tracker counted your last slip as a catch, press `s` to subtract
+the catch from the last run and the total, then `a` to add the drop.
+Each press of `u` undoes one edit. Adding a drop is available only
+here because more drops can still come in during a break.
+
+With `--out`, drop edits save `practice.drops_total` and the applicable
+`practice.manually_added_drops` and `practice.manually_removed_drops`
+counts. They leave individual run drops and the automatic timeline intact.
+
 The automatic totals stay visible below the practice totals. Press Enter
 to finish and write any requested output. Closing the window also keeps
 your edits. This option requires a display. Ctrl-C during capture skips
@@ -519,6 +535,14 @@ For headless use, replace `--pick` with `--circle X Y R` in upright source
 pixels. Frame numbers start at zero. Repeat `--profile` to use several colors.
 Profiles store numeric color and size, and can be reused across recordings.
 
+If a ball disappears for one frame as it passes a similar-colored sleeve
+or sign, try `balls propose --separate-neighbors` with the same profile.
+The experimental option looks for a round patch of the enrolled color
+separated from the larger object by a visible gap. It needs confirmed
+motion on both sides. Check the result in the overlay, since a moving
+decoration can also look like a ball. Use this option on its own, without
+`--ballistic-apex` or `--merge-overlapping-profiles`.
+
 For an experimental low-rate color pass, add `--ballistic-apex` to `balls propose`.
 It requires five positions around an apex and adjacent-frame foreground contrast.
 It can recover dim props against a similar-colored wall, but camera motion can
@@ -657,6 +681,7 @@ Use `--help` on any command for its options.
 | `focal-proposal-eval` | Check raw detector coverage near one source-reviewed ball; report native pixel offsets. [Usage](docs/offline-track-ids.md#check-raw-proposals-around-a-missed-reception) |
 | `focal-track-eval` | Measure how long one track stays near the reviewed ball after a fixed start frame. [Usage](docs/offline-track-ids.md#follow-a-reviewed-ball-through-contact) |
 | `reviewed-detection-eval` | Compare ball centers and optional visible box extents on reviewed source frames |
+| `check-training-data` | Stop a training list with unaudited labels, untraceable pictures, test recordings or too few pictures without a ball. `train` runs it first ([sources and rules](docs/training-data.md)) |
 | `train` | Fine-tune YOLO on an assembled dataset |
 | `export` | Export weights to CoreML (blocked by torch/coremltools version skew as of 2026-08; see bench findings) |
 

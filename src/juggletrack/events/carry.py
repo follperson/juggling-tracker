@@ -60,6 +60,8 @@ def held_after_loss(
     arc: SupportedArc,
     losses: list[Arc],
     *,
+    pending: list[SupportedArc],
+    now: float,
     tol: float,
     max_dt: float,
 ) -> bool:
@@ -69,7 +71,7 @@ def held_after_loss(
     *caught* balls below the hands. A depth comparison alone cannot tell
     a low catch from a second ball headed for the floor.
     """
-    if not losses or not arc.bx or not arc._members:
+    if not (losses or pending) or not arc.bx or not arc._members:
         return False
     dets = sorted(dets, key=lambda d: (d.t, -d.confidence, d.x, d.y))
     times = [d.t for d in dets]
@@ -120,14 +122,33 @@ def held_after_loss(
     if any(arc.t_end < d.t <= last.t and d.y > turn.y + tol
            and math.hypot(d.x - arc.x_at(d.t), d.y - arc.y_at(d.t)) < 2 * tol for d in dets):
         return False
-    return any(_lower_fall(frames, loss, turn, tol, max_dt) for loss in losses)
+    if any(_lower_fall(frames, loss, turn, tol, max_dt) for loss in losses):
+        return True
+
+    # On shutdown both reports may still be pending. With no later
+    # frames to reveal a slip, require the grip through the final frame
+    # and reject even a small renewed descent within the level band.
+    if not pending or last.t != now or last.y > min(level[-2], median(level[:-1])):
+        return False
+    # See both balls in the same frames. A projected fall or a second
+    # fit of the same observations cannot establish a separate loss.
+    above = {t: y for t, _, y in arc._members}
+    for loss in pending:
+        witnessed = {(t, x, y) for t, x, y in loss._members
+                     if t in above and above[t] + FLOOR_MARGIN < y}
+        if _lower_fall(frames, loss, turn, tol, max_dt, witnessed):
+            return True
+    return False
 
 
 def _lower_fall(
     frames: dict[int, list[Detection]], loss: Arc, turn: Detection, tol: float, max_dt: float,
+    witnessed: set[tuple[float, float, float]] | None = None,
 ) -> bool:
     """Require two consecutive descending observations below the turn on that side."""
     def below(d: Detection) -> bool:
+        if witnessed is not None and (d.t, d.x, d.y) not in witnessed:
+            return False
         return (abs(d.t - loss.t_end) <= max_dt and loss.vy_at(d.t) > 0
                 and abs(d.x - loss.x_at(d.t)) < 2 * tol and abs(d.x - turn.x) < 4 * tol
                 and d.y > turn.y + FLOOR_MARGIN)
