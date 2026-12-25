@@ -195,6 +195,19 @@ def test_empty_input():
     assert sr.runs == [] and sr.arcs == [] and sr.drops == []
 
 
+@pytest.mark.parametrize(("start", "end"), [(4.0, 5.5), (5.0, 5.3), (9.0, 99.0), (0.0, 99.0)])
+def test_boxes_without_confidence_change_nothing(start, end):
+    """In a long stretch, a short one, at the end and everywhere."""
+    params = CascadeParams(g=2.0, period_s=0.4, dwell_s=0.24)
+    dets = simulate_cascade(n_throws=20, params=params, noise=0.001, seed=0).detections
+    seen = [d for d in dets if not start <= d.t < end]
+    mixed = [d.model_copy(update={"confidence": 0.0}) if start <= d.t < end else d for d in dets]
+    result, expected = analyze_detections(mixed), analyze_detections(seen)
+    if seen:
+        assert (result.meta.pop("n_detections"), expected.meta.pop("n_detections")) == (len(dets), len(seen))
+    assert result == expected
+
+
 def test_cluster_merge_dist_rejects_negative():
     """Plan 5 task 2: cluster_merge_dist feeds cluster_detections' merge_dist
     directly -- a negative value has no sane meaning there (euclidean

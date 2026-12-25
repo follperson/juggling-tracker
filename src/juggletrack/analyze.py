@@ -342,11 +342,12 @@ def analyze_detections(
 ) -> SessionResult:
     """Count a recording, or analyze a rolling window with causal fragment recovery."""
     cfg = config or AnalyzeConfig()
+    n_raw = len(dets)
+    clustered = cluster_detections(dets, merge_dist=cfg.cluster_merge_dist)
+    # Fits weight boxes by confidence. One at 0 supports no flight, and a fit of only those fails.
+    dets = [d for d in clustered if d.confidence > 0]
     if not dets:
         return SessionResult()
-
-    n_raw = len(dets)
-    dets = cluster_detections(dets, merge_dist=cfg.cluster_merge_dist)
 
     extract = partial(
         extract_arcs, dets, g_range=cfg.g_range, resid_tol=cfg.resid_tol,
