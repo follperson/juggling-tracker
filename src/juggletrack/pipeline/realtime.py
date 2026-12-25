@@ -32,7 +32,15 @@ from juggletrack.arcs.fit import SupportedArc, record_members
 from juggletrack.events import EVENT_RULES, FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.step_memory import StepMemory, step_memory
-from juggletrack.types import Arc, CatchEvent, Detection, DropEvent, SessionResult, ThrowEvent
+from juggletrack.types import (
+    Arc,
+    CatchEvent,
+    Detection,
+    DropEvent,
+    Run,
+    SessionResult,
+    ThrowEvent,
+)
 
 # window_s, window_s - edge_pad, freeze_s and RUN_CLOSE_DEBOUNCE_S are whole
 # numbers of frames at common frame rates, so a time lands exactly on a cut
@@ -164,9 +172,11 @@ class RealtimeConfig(BaseModel):
 
 
 class RunRecord(BaseModel, frozen=True):
-    """Primary confirmations at close, and drops confirmed later.
+    """Confirmed events of one primary streak, including those confirmed after it closed.
 
-    end_t is the decision clock, including debounce.
+    start_t is the first throw, or the first sight of its ball if the fit places
+    the throw earlier. end_t is the decision clock, including debounce, about two
+    seconds after the last flight. last_catch_t is None without a catch.
     """
 
     start_t: float
@@ -175,6 +185,7 @@ class RunRecord(BaseModel, frozen=True):
     throws: int
     drops: int
     end_reason: Literal["close", "finalize"]
+    last_catch_t: float | None = None
 
 
 class RealtimeState(BaseModel):
@@ -243,9 +254,12 @@ class RealtimeAnalyzer:
         self._persistent_known: list[_CatchObservation] = []
         self._persistent_recent: list[_CatchObservation] = []
         self._run_records: list[RunRecord] = []
-        self._closed_offsets = {"throw": 0, "catch": 0}
-        self._unsaved_drops: list[float] = []  # confirmed, not in a saved streak yet
+        # Confirmed, not in a saved streak yet. `_unsaved` keeps throws and catches up to date.
+        self._unsaved_flights: dict[str, list[float]] = {"throw": [], "catch": []}
+        self._collected = {"throw": 0, "catch": 0}
+        self._unsaved_drops: list[float] = []
         self._run_start: float | None = None
+        self._throw_seen: dict[float, float] = {}  # this window's fitted throws, no earlier than seen
         self._pending_close_t: float | None = None
         self._finalized = False
         self._last_state = RealtimeState(t=0.0)
@@ -302,61 +316,89 @@ class RealtimeAnalyzer:
     def run_records(self) -> tuple[RunRecord, ...]:
         """Snapshot completed primary streaks without exposing mutable analyzer state.
 
-        A later snapshot can hold more drops for the same streak.
+        A later snapshot can hold more events for the same streak.
         """
         return tuple(self._run_records)
 
-    def _run_count(self, kind: Literal["throw", "catch"]) -> int:
-        # Refits can backdate a new start. Each confirmation belongs to at
-        # most one streak, even if two fitted intervals overlap. Count through
-        # the decision clock, including a final fit landing beyond the video.
-        start = self._run_start
-        if start is None:
-            return 0
-        times = self._confirmed[kind]
-        return sum(t >= start for t in times[self._closed_offsets[kind]:])
+    def _unsaved(self, kind: Literal["throw", "catch", "drop"]) -> list[float]:
+        """Confirmed events that no saved streak holds."""
+        if kind == "drop":
+            return self._unsaved_drops
+        waiting = self._unsaved_flights[kind]
+        new = self._confirmed[kind][self._collected[kind]:]
+        waiting.extend(self._throw_seen.get(t, t) if kind == "throw" else t for t in new)
+        self._collected[kind] = len(self._confirmed[kind])
+        return waiting
+
+    def _open_events(self, kind: Literal["throw", "catch", "drop"]) -> list[float]:
+        """Events of the open streak. Each confirmation belongs to at most one.
+
+        Count through the decision clock, including a final fit landing beyond
+        the video.
+        """
+        if self._run_start is None:
+            return []
+        return [t for t in self._unsaved(kind) if t >= self._run_start]
 
     @property
     def current_streak(self) -> int:
         """HUD count using the same attribution as completed records."""
-        return self._run_count("catch")
+        return len(self._open_events("catch"))
 
     def _close_run(self, reason: Literal["close", "finalize"]) -> None:
-        start = self._run_start
-        assert start is not None
+        assert self._run_start is not None
+        catches = self._open_events("catch")
         self._run_records.append(RunRecord(
-            start_t=start, end_t=self._now, catches=self.current_streak,
-            throws=self._run_count("throw"),
-            drops=sum(t >= start for t in self._unsaved_drops), end_reason=reason,
+            start_t=self._run_start, end_t=self._now, catches=len(catches),
+            throws=len(self._open_events("throw")), drops=len(self._open_events("drop")),
+            end_reason=reason, last_catch_t=max(catches, default=None),
         ))
-        self._unsaved_drops.clear()
-        self._closed_offsets = {k: len(self._confirmed[k]) for k in self._closed_offsets}
+        for waiting in (*self._unsaved_flights.values(), self._unsaved_drops):
+            waiting.clear()
         self._run_start = None
         self._pending_close_t = None
 
-    def _save_late_drops(self) -> None:
-        """Move each drop that belongs to a closed streak into its record.
+    @property
+    def _silence_s(self) -> float:
+        """How long a streak goes without a flight before it closes."""
+        return self.cfg.freeze_s + self.RUN_CLOSE_DEBOUNCE_S
 
-        drop_freeze_s outlasts the close of a streak whose last ball fell, and
-        the next streak can already be open with a fitted start before that
-        drop. A streak closes after `silence` seconds without a flight, so a
-        drop before the silence goes to the closed streak. A drop during it
-        goes to the open streak if that one had started, else to the closed
-        one. A drop outside every streak counts in the session total only.
+    def _closed_owner(self, kind: Literal["throw", "catch", "drop"], t: float) -> int | None:
+        """The closed streak that an event confirmed after its close belongs to.
+
+        The next streak can already be open. An event before a streak's
+        silence goes to that streak. A catch or drop during the silence goes
+        to the open streak if that one had started, else to the closed one. A
+        throw during the silence can start a streak that is not open yet. An
+        event outside every streak counts in the session total only.
         """
-        silence = self.cfg.freeze_s + self.RUN_CLOSE_DEBOUNCE_S
-        for t in tuple(self._unsaved_drops):
-            spans = [i for i, r in enumerate(self._run_records) if r.start_t <= t <= r.end_t]
-            flying = [i for i in spans if t <= self._run_records[i].end_t - silence]
-            if flying:
-                owner = flying[0]
-            elif spans and (self._run_start is None or t < self._run_start):
-                owner = spans[-1]
-            else:
-                continue
-            record = self._run_records[owner]
-            self._run_records[owner] = record.model_copy(update={"drops": record.drops + 1})
-            self._unsaved_drops.remove(t)
+        spans = [i for i, r in enumerate(self._run_records) if r.start_t <= t <= r.end_t]
+        flying = [i for i in spans if t <= self._run_records[i].end_t - self._silence_s]
+        if flying:
+            return flying[0]
+        if kind != "throw" and spans and (self._run_start is None or t < self._run_start):
+            return spans[-1]
+        return None
+
+    def _save_late_events(self) -> None:
+        """Move each event that belongs to a closed streak into its record.
+
+        drop_freeze_s outlasts the close of a streak whose last ball fell. A
+        catch or throw is late when only a later window finds its flight, or
+        finds enough flights around it to call them a run.
+        """
+        for kind, field in (("throw", "throws"), ("catch", "catches"), ("drop", "drops")):
+            waiting = self._unsaved(kind)
+            for t in tuple(waiting):
+                owner = self._closed_owner(kind, t)
+                if owner is None:
+                    continue
+                record = self._run_records[owner]
+                update = {field: getattr(record, field) + 1}
+                if kind == "catch":
+                    update["last_catch_t"] = t if record.last_catch_t is None else max(t, record.last_catch_t)
+                self._run_records[owner] = record.model_copy(update=update)
+                waiting.remove(t)
 
     def finalize(self) -> RealtimeState:
         if not self._finalized:
@@ -462,7 +504,13 @@ class RealtimeAnalyzer:
         # actually produced a derived throw -- i.e. apex cleared the hand
         # line -- computed BEFORE the truncation filter so it reflects
         # every event-bearing arc in the window, truncated or not.
-        event_bearing_ids = {e.arc_id for e in throws}
+        seen_from = {a.id: a.t_start for a in session.arcs}
+        landings = {e.arc_id: e.t for e in catches}
+        launches = {
+            e.arc_id: min(max(e.t, seen_from[e.arc_id]), landings.get(e.arc_id, float("inf")))
+            for e in throws
+        }
+        self._throw_seen = {e.t: launches[e.arc_id] for e in throws}
         run_arc_ids = {aid for run in ema_session.runs for aid in run.arc_ids}
 
         throws = [e for e in throws if e.arc_id not in truncated_ids]
@@ -636,7 +684,7 @@ class RealtimeAnalyzer:
         else:
             recent_activity = any(
                 a.t_end > live_horizon
-                for a in session.arcs if a.id in event_bearing_ids
+                for a in session.arcs if a.id in launches
             )
             live = strict_live or recent_activity
 
@@ -644,15 +692,14 @@ class RealtimeAnalyzer:
             # Live again: cancel any pending close outright. run_start is
             # left untouched when one was already open (the debounce below
             # never cleared it), so a flap-and-recover never mints a second
-            # run identity or resets catches_current_run.
+            # run identity or resets catches_current_run. A later window that
+            # joins an earlier toss does not move the start either.
             self._pending_close_t = None
             if self._run_start is None:
-                starts = [
-                    r.start_t for r in ema_session.runs
-                    if r.end_t > live_horizon
-                ]
-                self._run_start = min(starts)
-        self._save_late_drops()
+                self._run_start = self._first_throw(
+                    [r for r in ema_session.runs if r.end_t > live_horizon], seen_from, launches,
+                )
+        self._save_late_events()
         if not live and self._run_start is not None:
             if self._pending_close_t is None:
                 self._pending_close_t = self._now
@@ -677,6 +724,23 @@ class RealtimeAnalyzer:
             window_arcs=session.arcs,
             last_analysis_ms=(time.perf_counter() - t0) * 1000.0,
         )
+
+    def _first_throw(self, runs: list[Run], seen_from: dict[int, float],
+                     launches: dict[int, float]) -> float:
+        """When the streak that these live runs belong to began.
+
+        The window can still hold flights of the last streak, so only those
+        that began after its last catch and after it went quiet count. A fit
+        that saw only the fall can place the launch seconds before the ball was
+        in view.
+        """
+        after = float("-inf")
+        if self._run_records:
+            last = self._run_records[-1]
+            taken = last.start_t if last.last_catch_t is None else last.last_catch_t
+            after = max(taken, last.end_t - self._silence_s)
+        new = [launches[i] for r in runs for i in r.arc_ids if seen_from[i] > after]
+        return min(new or [r.start_t for r in runs])
 
     def _check_last_landing(self, flight: Arc | None, hand: float) -> None:
         # Only after the decision to close. Keep this separate from time

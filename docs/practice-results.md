@@ -120,6 +120,20 @@ simulations already had the right total but credited the upward return
 instead of the original throw. The option leaves those mistakes in place
 because there is no drop to check.
 
+A tighter camera view can leave the whole ball visible but cut off some
+background around it. The same option now searches the visible area and
+checks that the ball stays inside the picture. In seven simulated views of
+one low save, it corrected six false drops, up from zero. In the seventh,
+the ball touched the bottom edge and the check abstained. The six added
+catches used the original flights and were 95 ms early.
+
+Shifting eight simulated views with different frame rates and backgrounds
+closer to the bottom edge reduced false drops from eight to six. The
+two added catches were 94 and 104 ms early. All 24 paired misses and slips
+kept their reports. The check also abstained on eight clipped returns.
+These tests reuse the earlier motion model. They do not measure how often
+a juggler will see a correction on a phone.
+
 The revised run uses `event_rules: 3`. Its fitted trajectory keeps the
 observed depth, and `returned_to_hand_t` records the last source time
 checked for continued control. That time is separate from the catch
@@ -505,7 +519,38 @@ The window now shows one other catch during the break. The displayed
 breakdown accounted for the automatic total on all 60 affected idle
 frames, up from zero on the previous version. This was one replay with
 a simulated window. The tracker still reports the same nine events.
-The late confirmation alone cannot establish which streak it belongs to.
+A later change, described next, gives such a catch to its streak.
+
+## Giving a late catch to its own streak
+
+A catch can be confirmed after its streak closed. The saved streak then
+missed it, although the session total was right. A start could also lie
+seconds too early. A fit that saw only the fall places the throw before the
+ball was in view, and the window can still hold throws of the last streak.
+
+We replayed 63 saved recordings with the default counter on the recorded
+clock and gave each confirmed event to a streak by its own time. Before, 76
+of 102 streaks held exactly their own catches, and 21 of 2,824 catches were
+in no streak. Eighteen streaks started before the first detection and 15
+inside the streak before them. Now all 102 streaks hold their own catches
+and drops, and no start has either fault. Two catches are in no streak. They
+are lone tosses before a streak. Session totals, event times and confirmation
+times did not change.
+
+That count uses each streak's own start, so it cannot show a wrong start. We
+also compared the streaks with the runs found in the whole recording. On the
+same 84 runs, the first streak now starts 0.53 seconds from the run at the
+median, from 0.59, and 1.42 on average, from 1.71. Where one streak matches one
+run, 21 of 64 hold the same number of catches, from 18 of 63. Most others hold
+more, because live mode confirms catches that the whole-recording analysis
+leaves out.
+
+A number in `history` can now rise after its streak closed, during a break or
+while the next streak runs. On nine labelled phone recordings the first saved
+streak of a run still starts about 0.6 s from the true first throw at the
+median, because the tracker misses early flights. A start can also be a few
+tenths of a second later than before when the first ball was seen late in its
+flight. The tracker finds no more catches than it did.
 
 ## Keeping the last and best run when practice stops
 
@@ -518,8 +563,7 @@ On the familiar long cascade, the recorded-clock live replay kept nine
 primary streaks. The last had 21 catches and the best had 49. All 208
 automatic confirmations kept their fitted paths and issue times. A
 half-rate phone replay had 12 confirmations, but only six belonged to
-streaks at close. Late confirmations stay in the total without rewriting
-a completed streak. These checks measure what the tracker retains. They
+streaks at close. These checks measure what the tracker retains. They
 do not establish the true streak lengths.
 
 ## Correcting a streak after a slip
