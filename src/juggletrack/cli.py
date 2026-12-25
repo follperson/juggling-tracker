@@ -1544,6 +1544,21 @@ def reviewed_detection_eval(
 
 
 @app.command()
+def check_training_data(
+    data_yaml: Path = typer.Argument(..., exists=True, dir_okay=False),
+) -> None:
+    """Check that a training list is audited, split by recording and has ball-free pictures."""
+    from juggletrack.data import training_check
+
+    problems = training_check.check_training_data(data_yaml)
+    for problem in problems:
+        typer.echo(f"- {problem}", err=True)
+    if problems:
+        raise typer.Exit(1)
+    typer.echo("training data: OK")
+
+
+@app.command()
 def train(
     data_yaml: Path = typer.Argument(..., exists=True, dir_okay=False),
     model: str = typer.Option("yolo11n.pt", help="Base weights to fine-tune"),
@@ -1556,10 +1571,22 @@ def train(
     name: str = typer.Option(
         "juggletrack", help="Run name; an existing run gets a numbered suffix, never overwritten",
     ),
+    skip_data_check: bool = typer.Option(
+        False, "--skip-data-check", help="Train even if check-training-data finds problems",
+    ),
 ) -> None:
     """Fine-tune the ball detector on an assembled dataset."""
     from juggletrack.train.finetune import train_detector
 
+    if not skip_data_check:
+        try:
+            check_training_data(data_yaml)
+        except typer.Exit:
+            typer.echo(
+                "Training did not start. See docs/training-data.md, or add --skip-data-check "
+                "for a smoke test.", err=True,
+            )
+            raise
     best = train_detector(
         data_yaml, base_model=model, epochs=epochs, imgsz=imgsz,
         device=device, project=project, name=name,
@@ -1595,7 +1622,7 @@ def live(
     display: bool = typer.Option(True, "--display/--no-display"),
     review_score: bool = typer.Option(
         False, "--review-score",
-        help="Adjust practice totals after capture stops. Press Enter to finish.",
+        help="Adjust practice totals after capture stops. Press a to add a missed drop, Enter to finish.",
     ),
     check_framing: bool = typer.Option(
         False, "--check-framing", help="Experimental webcam warm-up. Z toggles detail, P replays up to two seconds. "
@@ -1841,24 +1868,27 @@ def live(
             temporary.write_text(json.dumps(timeline.report, indent=2) + "\n")
     practice_total = final.catches_total - practice.removed
     practice_runs = practice.primary_run_catches
-    practice_drops = final.drops_total - practice.removed_drops
+    practice_drops = practice.drop_total(final)
     if calibration_info is not None:
         enrollment["calibration_detector"] = calibration_info
     if out is not None:
         with _atomic_report(out / "live_session.json") as temporary:
-            if (practice.primary_runs or practice.removed or practice.removed_drops
+            if (practice.primary_runs or practice.removed or practice.has_drop_edits
                     or catch_events or catch_matching != CatchMatching.time or profiles or learn_colors_for is not None):
                 report = final.model_dump()
                 if practice.primary_runs:
                     report["primary_runs"] = dict(
                         schema_version=1, records=[r.model_dump() for r in practice.primary_runs],
                     )
-                if practice.removed or practice.removed_drops:
+                if practice.removed or practice.has_drop_edits:
                     report["practice"] = dict(catches_total=practice_total,
                                               manually_removed=practice.removed)
+                    if practice.has_drop_edits:
+                        report["practice"]["drops_total"] = practice_drops
                     if practice.removed_drops:
-                        report["practice"].update(drops_total=practice_drops,
-                                                  manually_removed_drops=practice.removed_drops)
+                        report["practice"]["manually_removed_drops"] = practice.removed_drops
+                    if practice.added_drops:
+                        report["practice"]["manually_added_drops"] = practice.added_drops
                     if practice_runs:
                         report["practice"]["primary_run_catches"] = practice_runs
                 if preview is not None:
@@ -1906,8 +1936,13 @@ def live(
         other = getattr(final, "primary_catches_total", final.catches_total) - sum(counts)
         if other:
             typer.echo(f"Other primary catches already in the total: {other}")
-    if practice.removed_drops:
-        typer.echo(f"Practice drops: {practice_drops} ({practice.removed_drops} manually removed)")
+    if practice.has_drop_edits:
+        edits = []
+        if practice.added_drops:
+            edits.append(f"{practice.added_drops} manually added")
+        if practice.removed_drops:
+            edits.append(f"{practice.removed_drops} manually removed")
+        typer.echo(f"Practice drops: {practice_drops} ({', '.join(edits)})")
     if practice.removed:
         typer.echo(f"Practice total: {practice_total} catches ({practice.removed} manually removed)")
         if practice_runs:

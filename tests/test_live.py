@@ -487,6 +487,28 @@ def test_practice_drop_correction_is_bounded_even_without_catches():
     assert idle.drops_total == 1
 
 
+def test_only_final_review_can_add_a_drop_even_when_no_drops_were_detected():
+    from juggletrack.pipeline.live import PracticeScore
+
+    score = PracticeScore()
+    state = RealtimeState(t=1, catches_total=1)
+    score.handle_key(ord("a"), state)
+    assert score.drop_total(state) == 0
+    score.handle_key(ord("-"), state)
+    score.handle_key(ord("a"), state, final=True)
+    assert score.hints(state)[0] == "[u] undo drop edit"
+    assert score.drop_total(state) == score.removed == 1
+    for _ in range(2):
+        score.handle_key(ord("d"), state, final=True)
+    assert score.added_drops == score.removed_drops == 1
+    assert score.drop_total(state) == 0
+    for drops, removed in [(1, 1), (0, 1), (0, 0)]:
+        score.handle_key(ord("u"), state, final=True)
+        assert (score.drop_total(state), score.removed) == (drops, removed)
+    assert not score.has_drop_edits
+    assert state.drops_total == 0
+
+
 def test_practice_undo_follows_drop_and_catch_edits_across_runs():
     from juggletrack.pipeline.live import PracticeScore
     from juggletrack.pipeline.realtime import RunRecord

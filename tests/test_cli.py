@@ -1297,6 +1297,48 @@ def test_live_review_score_corrects_a_drop_first_reported_at_shutdown(tmp_path, 
     assert "Practice drops: 0 (1 manually removed)" in result.output
 
 
+def test_live_review_score_records_an_added_missed_drop(tmp_path, monkeypatch):
+    import cv2
+
+    from juggletrack.cli import app
+
+    sim = simulate_cascade(n_throws=12, seed=1)
+    video, dets = tmp_path / "missed-drop.mp4", tmp_path / "missed-drop-dets.jsonl"
+    frames = max(d.frame_idx for d in sim.detections) + 1
+    write_test_video(video, n_frames=frames, fps=30.0)
+    save_detections_jsonl(sim.detections, dets)
+    keys = iter([ord("a"), ord("u"), ord("a"), 13])
+    screens = []
+
+    def show(title, image):
+        if title == "juggletrack score":
+            screens.append(image)
+
+    monkeypatch.setattr(cv2, "imshow", show)
+    monkeypatch.setattr(cv2, "waitKey", lambda _: next(keys) if screens else -1)
+    monkeypatch.setattr(cv2, "getWindowProperty", lambda *args: 1)
+    monkeypatch.setattr(cv2, "destroyWindow", lambda title: None)
+    monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
+
+    result = runner.invoke(app, [
+        "live", str(video), "--detections", str(dets), "--display", "--review-score",
+        "--out", str(tmp_path / "out"),
+    ])
+
+    assert result.exit_code == 0, result.output
+    report = json.loads((tmp_path / "out/live_session.json").read_text())
+    assert len(screens) == 4
+    assert screens[0].tobytes() == screens[2].tobytes() != screens[1].tobytes()
+    assert report["drops_total"] == 0
+    assert report["practice"] == {
+        "catches_total": report["catches_total"],
+        "manually_removed": 0,
+        "drops_total": 1,
+        "manually_added_drops": 1,
+    }
+    assert "Practice drops: 1 (1 manually added)" in result.output
+
+
 def test_live_review_score_requires_a_display():
     from juggletrack.cli import app
 
