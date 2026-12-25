@@ -41,6 +41,27 @@ def test_turnaround_idle_or_sparse_observations(path):
         assert "Inconclusive" in check.feed(i/30, points)
 
 
+@pytest.mark.parametrize("fps", [15, 30, 60])
+def test_objects_at_rest_do_not_hide_the_exits(fps):
+    check = FramingCheck()
+    # One lies under the ball. The other lies at the edge where the ball
+    # leaves and has two boxes. All boxes shake a little and are missing in
+    # every third frame.
+    objects = np.array([(.5, .69), (.17, .03), (.185, .03)])
+    shake = np.random.default_rng(0).normal(0, .002, (6 * fps, 3, 2))
+    hints = []
+    for i in range(6 * fps):
+        t = i / fps
+        places = [*(objects + shake[i])] if i % 3 else []
+        toss = i % (2 * fps)
+        if i >= 2 * fps and toss < 4:
+            places.append((.5, (3.5 - toss) * .6 / fps))
+        hints.append(check.feed(t, [Detection(frame_idx=i, t=t, x=x, y=y) for x, y in places]))
+    second_exit = 4 * fps + 4
+    assert all(hint.startswith("Inconclusive") for hint in hints[:second_exit])
+    assert hints[second_exit].startswith("Tilt up")
+
+
 def test_warmup_never_enters_practice(monkeypatch):
     sim = simulate_cascade(n_throws=12, fps=30., seed=1)
     n = max(d.frame_idx for d in sim.detections) + 1

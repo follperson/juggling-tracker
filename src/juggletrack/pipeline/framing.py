@@ -3,7 +3,14 @@ from __future__ import annotations
 
 from collections import deque
 
+from juggletrack.arcs.extract import _STATIC_RUN_GAP_S
 from juggletrack.types import Detection
+
+# An object is at rest once its boxes have stayed this close to the first one,
+# on both axes, for this long. The counter's `filter_static_detections` uses a
+# grid of the same size, but a box that shakes across a grid line can restart.
+_REST_REACH = .015
+_REST_S = 1.5
 
 
 class FramingCheck:
@@ -14,6 +21,9 @@ class FramingCheck:
         self._exits: deque[tuple[float, str]] = deque()
         self._last_seen: float | None = None
         self._reference = None
+        # Places with a box just now, the oldest first: x and y of the first
+        # box, its time, and the time of the last one.
+        self._visits: list[list[float]] = []
 
     def preview(self, frame, t: float, detections: list[Detection]) -> str:
         """Forget pre-adjustment throws without treating a moving ball as a pan."""
@@ -34,6 +44,7 @@ class FramingCheck:
         return message
 
     def feed(self, t: float, detections: list[Detection]) -> str:
+        detections = self._moving(t, detections)
         if self._last_seen is not None and t - self._last_seen > .15:
             self._path.clear()
         if not detections and len(self._path) == 4:
@@ -55,6 +66,22 @@ class FramingCheck:
         if edges.count("top") >= 2:
             return "Tilt up to fit the apex"
         return "Inconclusive - check hands and apex"
+
+    def _moving(self, t: float, detections: list[Detection]) -> list[Detection]:
+        """Leave out objects at rest, judged by the frames so far."""
+        self._visits = [v for v in self._visits if t - v[3] <= _STATIC_RUN_GAP_S]
+        moving = []
+        for d in detections:
+            near = [v for v in self._visits if abs(d.x - v[0]) <= _REST_REACH
+                    and abs(d.y - v[1]) <= _REST_REACH]
+            if not near:
+                near = [[d.x, d.y, t, t]]
+                self._visits += near
+            for visit in near:
+                visit[3] = t
+            if t - near[0][2] <= _REST_S:
+                moving.append(d)
+        return moving
 
     def _exit(self, t: float) -> str | None:
         # Require consistent outward motion, with the border within roughly
