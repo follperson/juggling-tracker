@@ -107,7 +107,8 @@ single run with no reported drops gets one more check. The original
 detections must show one path through the gap to a low bounce, with
 at least three observations after the gap. A competing ball, even one
 back near the body, or a change in box dimensions can veto the correction. The drop uses
-the original hand crossing time. The default and live paths are unchanged.
+the original hand crossing time. The terminal says when a catch changed to
+a drop. The default and live paths are unchanged.
 
 On [slow-motion simulations](../tests/test_noisy_recovery.py) at 10 fps,
 the option detected **7 of 12 drops before this check and 12 of 12
