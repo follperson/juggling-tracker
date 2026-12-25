@@ -331,8 +331,9 @@ uv run juggletrack analyze path/to/video.mp4 --model models/juggletrack-v3/best.
 Each run gets a line. It shows `end=drop` when the tracker saw a drop, and
 `end=video_end` when the recording ends before the last throw comes down. When
 it says `no drop seen`, you can still have dropped a ball: the tracker misses
-some drops, so look at the end of the run in the video. `(hands too low to tell)`
-after it means that a dropped ball could have left the picture unseen.
+some drops, so look at the end of the run in the video. `(hands too low)` after
+it means that a dropped ball could have left the picture unseen. The marked video
+and the list after `live` use the same words.
 
 Below each run with enough throws, a line describes them, with what stands out
 first. This example is simulated:

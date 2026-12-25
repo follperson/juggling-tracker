@@ -1,12 +1,13 @@
 import shutil
 import subprocess
 
+import cv2
 import numpy as np
 import pytest
 
 from juggletrack.analyze import analyze_detections
 from juggletrack.pipeline.overlay import render_overlay
-from juggletrack.sim import simulate_cascade
+from juggletrack.sim import CascadeParams, simulate_cascade
 from juggletrack.types import Detection
 from juggletrack.video.reader import VideoReader
 from tests.helpers import write_test_video
@@ -271,8 +272,10 @@ def test_final_number_and_ending_stay_until_the_next_run(tmp_path, monkeypatch):
     from juggletrack.types import DropEvent, Run, SessionResult
 
     # The drop ends the first run at .8 s. A ball in the air then is caught at 1.5 s and counts.
+    # Another one lands only after the second run has begun.
     session = SessionResult(
-        arcs=_flights(.5, 1.5, 4), hand_line_y=.65, drops=[DropEvent(t=.8, x=.5, arc_id=0)],
+        arcs=_flights(.5, 1.5, 4), hand_line_y=.65,
+        drops=[DropEvent(t=.8, x=.5, arc_id=0), DropEvent(t=3.6, x=.5, arc_id=1)],
         runs=[Run(start_t=0, end_t=.8, arc_ids=[0, 1], catches=2, throws=2, end_reason="drop"),
               Run(start_t=3.5, end_t=4, arc_ids=[2], catches=1, throws=1)],
     )
@@ -280,7 +283,7 @@ def test_final_number_and_ending_stay_until_the_next_run(tmp_path, monkeypatch):
 
     assert lines[36] == "run 1/2  catches 1  drops 1"
     assert set(lines[46:105]) == {"run 1/2  catches 2  end=drop"}
-    assert lines[106] == "run 2/2  catches 0  drops 1"
+    assert set(lines[106:119]) == {"run 2/2  catches 0  drops 0"}
     assert set(lines[121:]) == {"run 2/2  catches 1  no drop seen"}
 
 
@@ -348,6 +351,22 @@ def test_text_is_readable_on_a_bright_picture(tmp_path, monkeypatch, shape):
     assert (strips < 255).any(axis=(1, 2)).sum() <= .12 * min(shape), "high throws are up there"
 
 
+def test_longest_ending_fits_an_upright_picture(tmp_path, monkeypatch):
+    from juggletrack.types import Run, SessionResult
+
+    monkeypatch.setattr(VideoReader, "frames", lambda reader: iter([(0, 0., np.full((1920, 1080, 3), 255, np.uint8))]))
+    video, replay = tmp_path / "source.mp4", tmp_path / "replay.mp4"
+    write_test_video(video, n_frames=1, fps=30.)
+    earlier = Run(start_t=-1, end_t=-1, arc_ids=[], catches=0, throws=0)
+    last = Run(start_t=0, end_t=.6, arc_ids=list(range(123)), catches=123, throws=123)
+    arcs = [a.model_copy(update={"cy": .93}) for a in _flights(*np.linspace(.5, .6, 123))]
+    session = SessionResult(arcs=arcs, hand_line_y=.93, runs=[earlier] * 9 + [last])
+    render_overlay(video, session, replay)
+
+    darkest = cv2.VideoCapture(str(replay)).read()[1][:70].min(axis=(0, 2))
+    assert darkest[950] < 200 < darkest[-20:].min()
+
+
 def test_marks_keep_their_color_behind_the_text(tmp_path, monkeypatch):
     from juggletrack.pipeline import overlay
     from juggletrack.pipeline.bridge import paint
@@ -373,8 +392,11 @@ def test_marks_keep_their_color_behind_the_text(tmp_path, monkeypatch):
     assert (frame[17, 45] < 200).all(), "the picture between them is dimmed"
 
 
-@pytest.mark.parametrize("drop_at_throw", [8, None])
-def test_replay_ends_with_the_number_and_the_words_of_the_summary(tmp_path, monkeypatch, drop_at_throw):
+@pytest.mark.parametrize("hand_y,drop_at_throw,ending", [
+    (.65, 8, "end=drop"), (.65, None, "no drop seen"), (.93, 19, "no drop seen (hands too low)"),
+])
+def test_replay_ends_with_the_number_and_the_words_of_the_summary(
+        tmp_path, monkeypatch, hand_y, drop_at_throw, ending):
     import re
 
     from typer.testing import CliRunner
@@ -383,7 +405,8 @@ def test_replay_ends_with_the_number_and_the_words_of_the_summary(tmp_path, monk
     from juggletrack.pipeline import overlay
     from juggletrack.pipeline.offline import save_detections_jsonl
 
-    sim = simulate_cascade(n_throws=20, fps=30.0, drop_at_throw=drop_at_throw, seed=1)
+    params = CascadeParams(hand_y=hand_y, floor_y=hand_y + .3)
+    sim = simulate_cascade(n_throws=20, fps=30.0, params=params, drop_at_throw=drop_at_throw, seed=1)
     video, dets = tmp_path / "in.mp4", tmp_path / "in.jsonl"
     write_test_video(video, n_frames=max(d.frame_idx for d in sim.detections) + 1, fps=30.0)
     save_detections_jsonl(sim.detections, dets)
@@ -395,7 +418,7 @@ def test_replay_ends_with_the_number_and_the_words_of_the_summary(tmp_path, monk
 
     assert result.exit_code == 0, result.output
     printed = re.findall(r"^run (\d+): .*?  catches (\d+)  (.+)$", result.output, re.M)
-    assert printed
-    for number, catches, ending in printed:
+    assert ending in [words for _, _, words in printed]
+    for number, catches, words in printed:
         last = [text for text in shown if text.startswith(f"run {number}/")][-1]
-        assert last == f"run {number}/{len(printed)}  catches {catches}  {ending}"
+        assert last == f"run {number}/{len(printed)}  catches {catches}  {words}"

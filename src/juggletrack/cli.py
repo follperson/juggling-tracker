@@ -445,12 +445,11 @@ def analyze(
         render_overlay(video, session, out_dir / "overlay.mp4",
                        detections=analysed, dots=dots.value, patterns=evidence, motion=motion)
 
-    from juggletrack.pipeline.framing import first_leaving_throws, hands_too_low
+    from juggletrack.pipeline.framing import first_leaving_throws, hands_too_low, run_ending
     from juggletrack.practice.activity import run_activity
     from juggletrack.practice.streak_stats import describe
     from juggletrack.types import run_hand_line
 
-    hands_low = False
     activity = run_activity(session)
     stats = {s.run_number: s for s in session.streak_stats or []}
     for i, run in enumerate(session.runs):
@@ -459,12 +458,7 @@ def analyze(
         if run.start_t < 0:
             span += " (began before the clip)"
         pattern = f"  pattern={evidence[i].family}" if show_patterns else ""
-        # "stop" is what is left when no drop was found, and drops get missed.
-        ending = "no drop seen" if run.end_reason == "stop" else f"end={run.end_reason}"
-        if hands_too_low(run_hand_line(run, session.hand_line_y), run.catches):
-            hands_low = True
-            if run.end_reason == "stop":
-                ending += " (hands too low to tell)"
+        ending = run_ending(run, session.hand_line_y)
         typer.echo(f"run {i + 1}: {span}  catches {run.catches}  {ending}{pattern}")
         if i + 1 in stats:
             typer.echo(f"  throws: {describe(stats[i + 1])}")
@@ -485,7 +479,7 @@ def analyze(
         f"{len(session.runs)} run(s), {len(session.drops)} drop(s); "
         f"results in {out_dir}"
     )
-    if hands_low:
+    if any(hands_too_low(run_hand_line(run, session.hand_line_y), run.catches) for run in session.runs):
         typer.echo(
             "Your hands were close to the lower edge of the picture, so a dropped ball can fall "
             "out of it unseen. The number of catches in a streak is hardly affected. Next time, move "
@@ -1907,6 +1901,8 @@ def live(
         else:
             message = f"could not open source {src}"
         raise typer.BadParameter(message, param_hint="source") from exc
+    from juggletrack.pipeline.framing import no_drop_seen
+
     # Print the streaks before anything is written, so that they survive a failed save.
     practice_runs = practice.primary_run_catches
     for i, run in enumerate(practice.primary_runs):
@@ -1916,7 +1912,7 @@ def live(
         corrected = practice_runs[i] if practice_runs else run.catches
         edited = f" (corrected to {corrected})" if corrected != run.catches else ""
         # A streak can go on after a drop, so do not say that the drop ended it.
-        ending = f"drops {run.drops}" if run.drops else "no drop seen"
+        ending = f"drops {run.drops}" if run.drops else no_drop_seen(practice.hand_lines.get(i, 0.), run.catches)
         typer.echo(f"run {i + 1}: {span}  catches {run.catches}{edited}  {ending}")
     if (timeline is not None or trace_catches) and local and sha256_file(src) != provenance["source_sha256"]:
         raise typer.BadParameter("source changed during the timeline recording", param_hint="source")

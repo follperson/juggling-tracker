@@ -1341,7 +1341,7 @@ def test_analyze_says_that_low_hands_hide_a_drop(tmp_path, n_throws):
     [run], [line], hint = _analyze_hands(
         tmp_path, _hands_at(.93, n_throws, drop_at_throw=n_throws - 1))
     assert run["end_reason"] == "stop"
-    assert line.endswith("no drop seen (hands too low to tell)")
+    assert line.endswith("no drop seen (hands too low)")
     assert "close to the lower edge" in hint and "a quarter of the picture" in hint
 
 
@@ -1360,6 +1360,29 @@ def test_analyze_judges_low_hands_only_after_three_catches(tmp_path):
     runs, lines, hint = _analyze_hands(tmp_path, twelve + pause)
     assert [run["catches"] for run in runs] == [12, 2] and "lower edge" in hint
     assert ["too low" in line for line in lines] == [True, False]
+
+
+def test_live_says_which_streaks_had_low_hands(tmp_path):
+    from juggletrack.cli import app
+
+    streaks = (
+        _hands_at(.93, drop_at_throw=11),               # the ball falls out of the picture unseen
+        _hands_at(.88, drop_at_throw=11, after=15.),
+        _hands_at(.93, 3, until=2., after=30.),         # two catches are too few to judge the hands
+        _hands_at(.65, after=45.),
+        _hands_at(.93, after=60.),                      # the recording stops in this one
+    )
+    video, dets = tmp_path / "hands.mp4", tmp_path / "hands.jsonl"
+    detections = [d for streak in streaks for d in streak]
+    write_test_video(video, n_frames=detections[-1].frame_idx + 1, fps=30.0)
+    save_detections_jsonl(detections, dets)
+    result = runner.invoke(app, ["live", str(video), "--detections", str(dets), "--no-display"])
+    assert result.exit_code == 0, result.output
+    lines = [line for line in result.stdout.splitlines() if line.startswith("run ")]
+    assert [line.split("  ", 2)[2] for line in lines] == [
+        "no drop seen (hands too low)", "drops 1", "no drop seen", "no drop seen",
+        "no drop seen (hands too low)",
+    ]
 
 
 @pytest.mark.parametrize("y,drop,ending", [
