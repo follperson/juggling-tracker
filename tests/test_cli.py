@@ -653,6 +653,58 @@ def test_live_command_file_replay(workspace):
     assert record["end_t"] == saved["t"]
 
 
+def test_live_names_every_streak_before_the_totals(tmp_path):
+    from juggletrack.cli import app
+
+    video, dets, out = tmp_path / "three.mp4", tmp_path / "dets.jsonl", tmp_path / "live_out"
+    detections, end = [], 0
+    for throws, drop in ((12, 11), (20, None), (7, None)):
+        streak = simulate_cascade(n_throws=throws, drop_at_throw=drop).detections
+        detections += [d.model_copy(update={"frame_idx": d.frame_idx + end, "t": d.t + end / 30}) for d in streak]
+        end = detections[-1].frame_idx + 120
+    write_test_video(video, n_frames=end, fps=30.0)
+    save_detections_jsonl(detections, dets)
+    result = runner.invoke(app, [
+        "live", str(video), "--detections", str(dets), "--no-display", "--out", str(out),
+    ])
+    assert result.exit_code == 0, result.output
+    saved = json.loads((out / "live_session.json").read_text())["primary_runs"]["records"]
+    spans = [f"{r['start_t']:.2f}s to {r['last_catch_t']:.2f}s" for r in saved]
+    *new, totals, best = result.stdout.splitlines()
+    assert new == [
+        f"run 1: {spans[0]}  catches 11  drops 1",
+        f"run 2: {spans[1]}  catches 20  no drop seen",
+        f"run 3: {spans[2]}  catches 7  no drop seen",
+        f"results in {out / 'live_session.json'}",
+    ]
+    assert totals.startswith("3 runs, 38 catches, 1 drops @ ")
+    assert best == "Primary runs: last 7 catches, best 20 catches"
+
+
+def test_live_keeps_the_sessions_already_in_the_folder(workspace):
+    from juggletrack.cli import app
+
+    _, video, dets, tmp = workspace
+    out = tmp / "practice"
+    newest = out / "live_session.json"
+    sessions = []
+    for frames in (60, 120, 180):
+        result = runner.invoke(app, [
+            "live", str(video), "--detections", str(dets), "--no-display",
+            "--max-frames", str(frames), "--out", str(out),
+        ])
+        assert result.exit_code == 0, result.output
+        kept = out / f"live_session-{len(sessions)}.json"
+        assert (f"earlier session kept as {kept}" in result.stdout) == bool(sessions)
+        sessions.append(newest.read_bytes())
+    assert len(set(sessions)) == 3
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == {
+        "live_session-1.json": sessions[0],
+        "live_session-2.json": sessions[1],
+        "live_session.json": sessions[2],
+    }
+
+
 def test_live_preview_is_a_separate_hud_line_only(workspace, monkeypatch):
     from juggletrack.cli import app
 
@@ -1318,6 +1370,8 @@ def test_live_break_correction_keeps_automatic_counts(workspace, monkeypatch, co
     assert f"Primary runs: last {counts[-1]} catches, best {max(counts)} catches" in result.output
     assert any(line.startswith(f"Practice {total - 1} ") for line in lines)
     adjusted = [*counts[:-1], counts[-1] - 1]
+    edited = f"catches {counts[-1]} (corrected to {adjusted[-1]})  no drop seen"
+    assert (edited in result.output) == (correction == "s" and not undo)
     if correction == "s":
         recent = ", ".join(str(count) for count in adjusted[-5:])
         assert any("[s]" in line for line in lines)

@@ -178,6 +178,16 @@ def _atomic_report(out: Path, *, overwrite: bool = True):
             os.link(path, out)
 
 
+def _set_aside(path: Path) -> Path | None:
+    """Rename an existing file to the first free name with a number, name-1 onward."""
+    if not path.exists():
+        return None
+    number = 1
+    while (kept := path.with_stem(f"{path.stem}-{number}")).exists():
+        number += 1
+    return path.rename(kept)
+
+
 def _write_patterns(out: Path, evidence: list[RunPattern]) -> None:
     with _atomic_report(out) as path:
         path.write_text(json.dumps([r.model_dump() for r in evidence], indent=2) + "\n")
@@ -1652,7 +1662,7 @@ def live(
              "Space starts practice.",
     ),
     max_frames: int | None = typer.Option(None, min=1),
-    out: Path | None = typer.Option(None, help="Directory to write live_session.json into"),
+    out: Path | None = typer.Option(None, help="Directory to write live_session.json into. An earlier one is kept under a number"),
     catch_events: bool = typer.Option(False, help="Save individual catch fits and confirmation frames in --out"),
     catch_matching: CatchMatching = typer.Option(
         CatchMatching.flight,
@@ -1894,6 +1904,7 @@ def live(
     practice_drops = practice.drop_total(final)
     if calibration_info is not None:
         enrollment["calibration_detector"] = calibration_info
+    earlier = None
     if out is not None:
         with _atomic_report(out / "live_session.json") as temporary:
             if (practice.primary_runs or practice.removed or practice.has_drop_edits
@@ -1949,6 +1960,21 @@ def live(
                 temporary.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
             else:
                 temporary.write_text(final.model_dump_json(indent=2))
+            # A practice session cannot be repeated, so never replace one.
+            earlier = _set_aside(out / "live_session.json")
+    for i, run in enumerate(practice.primary_runs):
+        span = f"{run.start_t:.2f}s"
+        if run.last_catch_t is not None:
+            span += f" to {run.last_catch_t:.2f}s"
+        corrected = practice_runs[i] if practice_runs else run.catches
+        edited = f" (corrected to {corrected})" if corrected != run.catches else ""
+        # A streak can go on after a drop, so do not say that the drop ended it.
+        ending = f"drops {run.drops}" if run.drops else "no drop seen"
+        typer.echo(f"run {i + 1}: {span}  catches {run.catches}{edited}  {ending}")
+    if out is not None:
+        typer.echo(f"results in {out / 'live_session.json'}")
+    if earlier is not None:
+        typer.echo(f"earlier session kept as {earlier}")
     typer.echo(
         f"{final.runs_completed} runs, {final.catches_total} catches, "
         f"{final.drops_total} drops @ {fps:.0f} fps"
