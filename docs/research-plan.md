@@ -372,7 +372,7 @@ drops when one ball fell and the other moved sideways in the hand.
 
 The experimental `live --catch-matching paired` mode now checks for a
 continuous turn at nearly constant height after the ball slows. An earlier
-confirmed loss must have happened while the second ball was in flight,
+loss must have happened while the second ball was in flight,
 with detections descending farther on the same side. A gap through the
 turn, a competing path or renewed descent leaves the report in place.
 The check applies only to a miss inferred from depth and a pause in
@@ -382,10 +382,17 @@ On the simulation and its mirror, paired mode reports one drop and keeps
 all six earlier catch reports. A second miss and a slip after a brief hold
 still give two drops. The check can miss a save when the hand disappears.
 It gives no extra catch credit and does not change the default matcher.
-The first loss must be confirmed on an earlier update. Stopping the
-simulation right after the turn leaves both decisions pending until the
-final frame, so both drops still count. A single low landing without a
-prior loss still needs separate evidence.
+
+If the juggler stops recording before either decision is final, the
+tracker can still see both balls in the same frames. It checks that one
+falls deeper while the other turns and stays level through the last
+frame. It keeps both reports if the second ball starts to fall again,
+even slightly. A slip that starts after recording stops is unknowable.
+
+Stopping the simulation just after the turn used to give two drops.
+Paired mode now reports one at 30 and 60 fps, including mirrored and
+shortened runs. At 25 fps it still reports two. A single low landing
+without a prior loss still needs separate evidence.
 
 ## A short fall after contact (#133)
 
