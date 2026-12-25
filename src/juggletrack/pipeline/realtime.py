@@ -836,7 +836,7 @@ class RealtimeAnalyzer:
     def _confirm_drops(self, drops: list[DropEvent], arcs: list[Arc], horizon: float) -> None:
         """Confirm each loss once, however its fit and hand crossing move."""
         # Keep simultaneous losses distinct. Only confirmations from
-        # earlier cycles suppress reports, never pending candidates.
+        # earlier cycles participate in duplicate detection.
         prior = [(d, k) for d, k in self._issued_drops if d.t >= self._now - 2 * self.cfg.window_s]
 
         def reported(drop: DropEvent, fall: _CatchObservation | None) -> bool:
@@ -858,10 +858,20 @@ class RealtimeAnalyzer:
                         and drop.signals == ["floor_descent", "periodicity_collapse"]):
                     losses = [k.arc for d, k in prior if k is not None
                               and arc.t_start < d.t < drop.t and k.arc.t_end < arc.t_end]
+                    # Only finalize() advances the horizon past now. Two
+                    # losses can then be flushed together in miss-time order.
+                    # A deeper fall may witness a save, never a duplicate.
+                    pending = [
+                        k.arc for d, k in accepted
+                        if k is not None and isinstance(k.arc, SupportedArc)
+                        and arc.t_start < d.t < drop.t and k.arc.t_end < arc.t_end
+                        and k.arc._members.isdisjoint(arc._members)
+                    ] if horizon > self._now else []
                     cfg = self.cfg.analyze
-                    if losses and held_after_loss(
+                    if (losses or pending) and held_after_loss(
                         cluster_detections(self._buffer, merge_dist=cfg.cluster_merge_dist),
-                        arcs, arc, losses, tol=cfg.resid_tol, max_dt=cfg.link_max_dt,
+                        arcs, arc, losses, pending=pending, now=self._now,
+                        tol=cfg.resid_tol, max_dt=cfg.link_max_dt,
                     ):
                         continue
                 accepted.append((drop, fall))

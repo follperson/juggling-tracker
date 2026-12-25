@@ -165,3 +165,54 @@ def test_paired_keeps_a_second_loss_or_an_ambiguous_turn(ending, fps):
     for frame in range(6 * fps):
         analyzer.feed(frames[frame], frame / fps)
     assert analyzer.finalize().drops_total == 2
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("fps", [30, 60])
+def test_stop_while_holding_the_other_ball(mirror, fps):
+    """Stopping now rather than waiting for confirmation should give the same loss."""
+    frames = _after_miss("hold", mirror, fps)
+    stop = round(11 * fps / 3)
+    reports = []
+    for mode, last in (("flight", stop), ("paired", stop), ("paired", 6 * fps)):
+        analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching=mode))
+        catches = []
+        analyzer.on_catch_confirmed = lambda e, a, _: catches.append((frame, e.t, a.model_dump()))
+        for frame in range(last + 1):
+            analyzer.feed(frames[frame], frame / fps)
+        if last == stop:
+            assert not analyzer.confirmed_drop_times
+        count = analyzer.finalize().drops_total
+        assert count == analyzer.finalize().drops_total == sum(r.drops for r in analyzer.run_records)
+        reports.append((analyzer.confirmed_drop_times, catches))
+    (both, before), (early, after), (late, _) = reports
+    assert len(both) == 2 and early == both[:1]
+    assert late == pytest.approx(early, abs=1 / fps)
+    assert before == after and len(after) == 6
+
+
+@pytest.mark.parametrize(("ending", "last"), [
+    ("slip", 105), ("slip", 107), ("hidden slip", 108),
+    ("miss", 110), ("cross", 110), ("gap", 110), ("hold", 111),
+])
+def test_stopping_during_a_second_fall_or_uncertain_save(ending, last):
+    """Even slight downward movement or losing sight at shutdown can mask a slip."""
+    analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching="paired"))
+    frames = _after_miss(ending, False)
+    for frame in range(last + 1):
+        analyzer.feed(frames[frame], frame / FPS)
+    assert not analyzer.confirmed_drop_times
+    assert analyzer.finalize().drops_total == 2
+    assert sum(r.drops for r in analyzer.run_records) == 2
+
+
+def test_stop_with_only_one_shared_frame_during_the_lower_fall():
+    frames = _after_miss("hold", False)
+    analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching="paired"))
+    for frame in range(111):
+        points = frames[frame]
+        if 83 <= frame <= 85:
+            # Lose sight of the higher ball as the other falls past the hand.
+            points = [d for d in points if d.y > 0.7]
+        analyzer.feed(points, frame / FPS)
+    assert analyzer.finalize().drops_total == 2
