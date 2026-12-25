@@ -2,7 +2,7 @@
 # explains the columns and how to audit a new source.
 #
 # audited    date of the last audit; without it the check refuses the source
-# pictures   how many pictures a reader compared with their boxes
+# pictures   how many pictures a model, not a person, compared with their boxes
 # missing    share of the balls without a box
 # wrong      share of the boxes with no ball in them
 # shifted    share of the boxes that sit beside their ball

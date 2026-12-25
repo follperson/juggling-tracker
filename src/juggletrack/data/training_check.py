@@ -5,11 +5,15 @@ maps the start of a picture's file name to its recording and source:
 `{"clip-a_": {"recording": "clip-a", "source": "meschke"}}`. The longest match
 wins. `"test": true` marks a recording that no training may touch.
 
+Paths are read the way Ultralytics reads them. A picture that training would
+see and this check would not is worse than no check.
+
 `training_sources.toml` holds the label audit of each source. See
 docs/training-data.md.
 """
 from __future__ import annotations
 
+import glob
 import json
 import tomllib
 from collections import defaultdict
@@ -20,16 +24,28 @@ import yaml
 RECORDINGS = "recordings.json"
 SOURCES = Path(__file__).with_name("training_sources.toml")
 MIN_BALL_FREE = 0.04
-_IMAGES = {".jpg", ".jpeg", ".png"}
+# ultralytics.data.utils.IMG_FORMATS. A copy, because importing it loads torch.
+_IMAGES = {
+    ".avif", ".bmp", ".dng", ".heic", ".heif", ".jp2", ".jpeg", ".jpg", ".mpo", ".png", ".tif",
+    ".tiff", ".webp",
+}
 
 
-def _pictures(root: Path, entry: str) -> list[Path]:
-    """Pictures of one split, with repeats: a folder, or a text file of paths."""
-    path = root / entry
-    if path.is_dir():
-        return sorted(p for p in path.rglob("*") if p.suffix.lower() in _IMAGES)
-    lines = path.read_text().splitlines()
-    return [path.parent / line.strip() for line in lines if line.strip()]
+def _pictures(root: Path, entry: str | list[str]) -> list[Path]:
+    """Pictures of one split, with repeats: folders, or text files of paths.
+
+    A line that starts with `./` is relative to its text file, any other
+    relative line to the working directory.
+    """
+    found = []
+    for item in [entry] if isinstance(entry, str) else entry:
+        path = (root / item).resolve()
+        if path.is_dir():
+            found += glob.glob(f"{glob.escape(str(path))}/**/*.*", recursive=True)
+        else:
+            lines = path.read_text().strip().splitlines()
+            found += [path.parent / line if line.startswith("./") else line for line in lines]
+    return sorted(p for p in map(Path, found) if p.suffix.lower() in _IMAGES)
 
 
 def _label(picture: Path) -> Path:
@@ -52,19 +68,30 @@ def check_training_data(
     """Return what is wrong with a training list; an empty list means it passes."""
     data_yaml = Path(data_yaml)
     config = yaml.safe_load(data_yaml.read_text())
-    root = data_yaml.parent / config.get("path", ".")
     known_path = data_yaml.with_name(RECORDINGS)
     if not known_path.exists():
-        return [f"{known_path} is missing, so no picture can be traced to its recording"]
+        return [
+            f"{known_path} is missing, so no picture can be traced to its recording: build the "
+            "dataset again with assemble_dataset, or write the file (see docs/training-data.md)"
+        ]
     known = json.loads(known_path.read_text())
     prefixes = sorted(known, key=len, reverse=True)
+    test_recordings = {origin["recording"] for origin in known.values() if origin.get("test")}
     audits = tomllib.loads(sources.read_text())
 
+    root = Path(config.get("path") or data_yaml.parent)
+    entries = {"train": config.get("train"), "val": config.get("val") or config.get("validation")}
+    try:
+        splits = {split: _pictures(root, entry) for split, entry in entries.items() if entry}
+    except FileNotFoundError as error:
+        return [f"{error.filename}, named in {data_yaml}, does not exist"]
+    if empty := [split for split in entries if not splits.get(split)]:
+        return [f"{data_yaml} names no pictures for {_some(empty)}"]
     # A build with one recording validates on its own training pictures. That is
     # a smoke test, and data/dataset.py documents it.
-    splits = {"train": _pictures(root, config["train"])}
-    if config["val"] != config["train"]:
-        splits["val"] = _pictures(root, config["val"])
+    validates_on_train = splits["val"] == splits["train"]
+    if validates_on_train:
+        del splits["val"]
 
     problems = []
     unknown, unlabelled, unaudited, rejected, held_back = (set() for _ in range(5))
@@ -78,12 +105,13 @@ def check_training_data(
             else:
                 origin = known[prefix]
                 splits_of[origin["recording"]].add(split)
-                audit = audits.get(origin["source"], {})
+                source = origin.get("source", f"{origin['recording']} (no source named)")
+                audit = audits.get(source, {})
                 if "audited" not in audit:
-                    unaudited.add(origin["source"])
+                    unaudited.add(source)
                 elif "rejected" in audit:
-                    rejected.add(f"{origin['source']} ({audit['rejected']})")
-                if origin.get("test"):
+                    rejected.add(f"{source} ({audit['rejected']})")
+                if origin["recording"] in test_recordings:
                     held_back.add(origin["recording"])
             label = _label(picture)
             if not label.exists():
@@ -101,12 +129,14 @@ def check_training_data(
         problems.append(f"test recordings in use: {_some(held_back)}")
     if both := {recording for recording, used in splits_of.items() if len(used) > 1}:
         problems.append(f"recordings in both train and val: {_some(both)}")
+    if validates_on_train and len(splits_of) > 1:
+        problems.append(f"train and val are the same pictures, of {len(splits_of)} recordings")
     if unlabelled:
         problems.append(
             f"no label file for {_some(unlabelled)}: training would read them as pictures "
             "without a ball. Write an empty file if that is true"
         )
-    share = ball_free / len(splits["train"]) if splits["train"] else 0.0
+    share = ball_free / len(splits["train"])
     if share < min_ball_free:
         problems.append(
             f"{share:.1%} of the training pictures show no ball, at least {min_ball_free:.0%} should"

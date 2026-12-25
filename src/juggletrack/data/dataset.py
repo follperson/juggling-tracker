@@ -49,12 +49,13 @@ def source_recording_id(src: Path, *, manifest: dict | None = None) -> str:
     return _MESCHKE_RECORDING if known_pair else src.name
 
 
-def _origins(sources: list[Path], recording_of: dict[str, str]) -> dict[str, dict[str, str]]:
+def _origins(sources: list[Path], recording_of: dict[str, str]) -> dict[str, dict]:
     """What data/training_check.py reads: the recording and audited source of each picture.
 
     A picture's file name starts with the name of its directory. A directory
     whose manifest names no `training_source` stands for itself, which the
-    check refuses until someone audits it.
+    check refuses until someone audits it. `"test": true` in a manifest marks a
+    recording that the check keeps out of training.
     """
     origins = {}
     for src in sources:
@@ -63,6 +64,7 @@ def _origins(sources: list[Path], recording_of: dict[str, str]) -> dict[str, dic
         origins[f"{src.name}_"] = {
             "recording": recording_of[src.name],
             "source": manifest.get("training_source", src.name),
+            **({"test": True} if manifest.get("test") else {}),
         }
     return origins
 

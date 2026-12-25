@@ -236,7 +236,7 @@ def crop_coco_source(
 
     (out / "manifest.json").write_text(json.dumps({
         **{key: manifest[key]
-           for key in ("citation", "source_video", "source_csv", "training_source")
+           for key in ("citation", "source_video", "source_csv", "training_source", "test")
            if key in manifest},
         "recording_id": recording_id,
     }, indent=2))

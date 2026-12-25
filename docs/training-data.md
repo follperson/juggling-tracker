@@ -20,20 +20,20 @@ the list lacks. More pictures of a room that is already covered add little.
 ## Sources
 
 `src/juggletrack/data/training_sources.toml` lists every source with its label
-audit. A reader compared a random sample of pictures with their boxes, without
-knowing which sources they came from. Copies with planted errors were mixed in
-to measure how many errors the reader finds: every extra and every missing box,
-16 of 17 shifted boxes and 11 of 17 boxes that were too large. `home` was read
-later the same way: every extra, missing and shifted box, 4 of 6 too large ones.
-Of the 288 frames read for it, 119 were left out because a hand or a blur stayed
-unclear.
+audit. A model, not a person, compared a random sample of pictures with their
+boxes, without knowing which sources they came from. Copies with planted errors
+were mixed in to measure how many errors it finds: every extra and every missing
+box, 16 of 17 shifted boxes and 11 of 17 boxes that were too large. `home` was
+read later the same way: every extra, missing and shifted box, 4 of 6 too large
+ones. Of the 288 frames read for it, 119 were left out because a hand or a blur
+stayed unclear.
 
 | Source | Balls without a box | Boxes without a ball | Use |
 |---|---|---|---|
 | `meschke` | 2.1% | 0% | Yes, at most 6 pictures a recording from the sports court |
 | `owner` | 1.7% | 1.2% | Yes, the closest to real use |
 | `universe` | 3.6% | 0% | Yes, after undoing the squeezed picture shape |
-| `home` | 0% | 0% | Yes, one to four frames a video: the only source with many people and rooms |
+| `home` | 0% | 0% | Yes, one to three frames a video: the only source with many people and rooms |
 | `outdoor` | 0.6% | 0.6% | Yes |
 | `tutorial` | 0% | 0% | Yes, thinned: one video |
 | `one-cycle` | 5.3% | 10.7% | No. One clip, squeezed, noise burnt in, worst labels |
@@ -53,7 +53,8 @@ Known gaps:
 
 - a picture cannot be traced to a recording through `recordings.json`,
 - the labels of its source were never audited, or the audit rejected them,
-- a recording is in both training and validation, or is marked `"test": true`,
+- a recording is in both training and validation, or is marked `"test": true`.
+  Only a smoke test with a single recording may validate on its training pictures,
 - a picture has no label file. The trainer would read that as "no ball here",
 - fewer than 4% of the training pictures show no ball.
 
@@ -62,7 +63,8 @@ anyway, for smoke tests.
 
 `assemble_dataset` writes `recordings.json`. For a list made another way, write
 it beside `data.yaml`. It maps the start of a file name to its origin, and the
-longest match wins:
+longest match wins. End each name with the character that separates it from the
+frame number, or `clip-1` also claims the pictures of `clip-10`:
 
 ```json
 {"clip-a_": {"recording": "clip-a", "source": "meschke"},
@@ -77,7 +79,9 @@ longest match wins:
    Someone who did not make the labels does this. Mix in copies with planted
    errors, so that you know how many errors the reader misses.
 3. Write the result into `training_sources.toml` with the date. For an imported
-   directory, name the source as `training_source` in its `manifest.json`.
+   directory, name the source as `training_source` in its `manifest.json`, and
+   mark a recording that is kept for tests with `"test": true`. `assemble_dataset`
+   copies both.
 4. Run the check.
 
 Do not add more than the source needs to show. Frames that follow each other are
