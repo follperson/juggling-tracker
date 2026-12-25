@@ -36,8 +36,46 @@ too large ones. Of the 288 frames read for it, 140 went into the audit. Most of
 the others (119) were left out because a hand or a blur stayed unclear.
 
 The audit of `meschke` read repaired labels: centres shifted to the right frame,
-box size fitted for each recording, only frames with every ball marked.
-`export_meschke_source` writes none of that, so its output counts as not audited.
+box size fitted for each recording, one box for balls on one spot, only frames
+with every ball marked and no two marks on one flying ball.
+`export_meschke_source` repairs the labels the same way and names the source in
+`manifest.json`. Run it once for each recording, then pass the directories to
+`assemble_dataset`:
+
+```python
+from juggletrack.data.meschke_import import export_meschke_source
+
+export_meschke_source("<clip>.csv", "<clip>.MP4", "<sources>/<clip>", max_frames=6)
+```
+
+It raises `ValueError` for a recording that cannot be used: rows and frames do
+not match, fewer than 60 balls could be measured, the repaired marks are still
+more than 4.5 pixels away from the balls, or the recording is one of 13 that show
+balls without a mark. Leave that recording out. Boxes made from the marks in
+another way count as not audited.
+
+The limit of 4.5 pixels is wide for small balls. In the 134 usable recordings a
+ball is 7 to 68 pixels across, 16 in the median recording, so the limit is 64% of
+the smallest ball. The measured errors are smaller. As a share of the ball's
+diameter, the median error of a recording is 6.5% in the middle recording, above
+15% in 8 recordings and 29% in the worst, `trick_5bOverhead_id_303` with 4.0 of
+14 pixels. The recording with the smallest balls has 0.6 of 7 pixels.
+
+These errors are upper estimates, because some of the moving spots that count as
+balls are arms or heads. In the worst recording the spots of the ball's size are
+0.7 pixels away from the marks. `mark_fit` in `manifest.json` holds `error` and
+`diameter` of each recording.
+
+The exported pictures differ from the audited ones in two ways:
+
+- A detector had looked for balls without a mark in the audited pictures. That
+  took out another 162 of 2,986 (5%). The exporter has no such check, so look
+  through the pictures before you train on them.
+- 53 of the 90 audited pictures were cut-outs. The exporter writes whole frames.
+
+Keep the recordings on which you compare changes out of a training list. The lists
+in use leave out 36. Mark such a recording `"test": true` in `recordings.json`, and
+the check below refuses a list that contains it.
 
 | Source | Balls without a box | Boxes without a ball | Use |
 |---|---|---|---|

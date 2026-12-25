@@ -11,9 +11,8 @@
 
 [meschke]
 title = "Stephen Meschke Juggling Data Set, one man, mostly on one sports court"
-# The audit read these repaired labels, not what export_meschke_source writes:
-# its boxes have one fixed size, about twice the ball, and frames with an
-# unmarked ball stay in.
+# export_meschke_source writes labels repaired like these. Boxes made from the
+# marks in another way were not audited.
 labels = "hand marks of the ball centres, frame lag corrected, box size fitted for each recording"
 audited = 2026-12-24
 pictures = 90
@@ -58,7 +57,7 @@ wrong = 0.0
 shifted = 0.005
 
 [tutorial]
-title = "One Creative Commons video tutorial"
+title = "One juggling tutorial from YouTube"
 labels = "model proposals, corrected afterwards"
 audited = 2026-12-24
 pictures = 60
