@@ -74,7 +74,7 @@ def test_cli_train_command(tmp_path, monkeypatch):
     data_yaml.write_text("names:\n  0: ball\n")
     result = CliRunner().invoke(app, [
         "train", str(data_yaml), "--epochs", "2",
-        "--project", str(tmp_path / "runs"), "--name", "clitest",
+        "--project", str(tmp_path / "runs"), "--name", "clitest", "--skip-data-check",
     ])
     assert result.exit_code == 0, result.output
     assert "best.pt" in result.output

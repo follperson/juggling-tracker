@@ -1544,6 +1544,21 @@ def reviewed_detection_eval(
 
 
 @app.command()
+def check_training_data(
+    data_yaml: Path = typer.Argument(..., exists=True, dir_okay=False),
+) -> None:
+    """Check that a training list is audited, split by recording and has ball-free pictures."""
+    from juggletrack.data import training_check
+
+    problems = training_check.check_training_data(data_yaml)
+    for problem in problems:
+        typer.echo(f"- {problem}", err=True)
+    if problems:
+        raise typer.Exit(1)
+    typer.echo("training data: OK")
+
+
+@app.command()
 def train(
     data_yaml: Path = typer.Argument(..., exists=True, dir_okay=False),
     model: str = typer.Option("yolo11n.pt", help="Base weights to fine-tune"),
@@ -1556,10 +1571,22 @@ def train(
     name: str = typer.Option(
         "juggletrack", help="Run name; an existing run gets a numbered suffix, never overwritten",
     ),
+    skip_data_check: bool = typer.Option(
+        False, "--skip-data-check", help="Train even if check-training-data finds problems",
+    ),
 ) -> None:
     """Fine-tune the ball detector on an assembled dataset."""
     from juggletrack.train.finetune import train_detector
 
+    if not skip_data_check:
+        try:
+            check_training_data(data_yaml)
+        except typer.Exit:
+            typer.echo(
+                "Training did not start. See docs/training-data.md, or add --skip-data-check "
+                "for a smoke test.", err=True,
+            )
+            raise
     best = train_detector(
         data_yaml, base_model=model, epochs=epochs, imgsz=imgsz,
         device=device, project=project, name=name,

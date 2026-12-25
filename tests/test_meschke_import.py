@@ -96,6 +96,7 @@ def test_export_meschke_source_writes_canonical_coco(tmp_path):
 
     manifest = json.loads((out / "manifest.json").read_text())
     assert manifest["citation"] == CITATION
+    assert "training_source" not in manifest  # the audit read repaired labels, not these
 
 
 def test_export_meschke_source_respects_stride_max_frames_and_is_deterministic(tmp_path):

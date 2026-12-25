@@ -664,6 +664,7 @@ Use `--help` on any command for its options.
 | `focal-proposal-eval` | Check raw detector coverage near one source-reviewed ball; report native pixel offsets. [Usage](docs/offline-track-ids.md#check-raw-proposals-around-a-missed-reception) |
 | `focal-track-eval` | Measure how long one track stays near the reviewed ball after a fixed start frame. [Usage](docs/offline-track-ids.md#follow-a-reviewed-ball-through-contact) |
 | `reviewed-detection-eval` | Compare ball centers and optional visible box extents on reviewed source frames |
+| `check-training-data` | Stop a training list with unaudited labels, untraceable pictures, test recordings or too few pictures without a ball. `train` runs it first ([sources and rules](docs/training-data.md)) |
 | `train` | Fine-tune YOLO on an assembled dataset |
 | `export` | Export weights to CoreML (blocked by torch/coremltools version skew as of 2026-08; see bench findings) |
 
