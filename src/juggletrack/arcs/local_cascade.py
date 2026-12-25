@@ -37,7 +37,9 @@ class LocalFlightGroup:
     hand_line: float
 
 
-def _verify(group: list[Arc], tol: float) -> LocalFlightGroup | None:
+def _verify(
+    group: list[Arc], tol: float, *, allow_terminal_launch: bool = False,
+) -> LocalFlightGroup | None:
     if len(group) < 4:
         return None
     # Far-below-hand endpoints are held objects or descending drops. Estimate
@@ -72,13 +74,14 @@ def _verify(group: list[Arc], tol: float) -> LocalFlightGroup | None:
             continue
         if derive_events([a], hand)[1]:
             accepted.append(a)
-    # A projection beyond the last observed flight in a group has no following
-    # exchange to corroborate it. Count a terminal reception only if the
-    # descending ball actually reached the estimated hand height, within the
-    # same localization tolerance as the fit.
-    last_observation = max((a.t_end for a in accepted), default=0.)
-    accepted = [a for a in accepted if hand_line_crossings(a, hand)[1] <= last_observation
-                or a.y_at(a.t_end) >= hand - tol]
+    # When every catch needs a later rethrow, the last launch can
+    # corroborate a previous catch even if its own landing is cut off.
+    # _rethrown_prefix cannot credit that last ball. Otherwise require
+    # a terminal descent to reach the hand within the fit tolerance.
+    if not allow_terminal_launch:
+        last_observation = max((a.t_end for a in accepted), default=0.)
+        accepted = [a for a in accepted if hand_line_crossings(a, hand)[1] <= last_observation
+                    or a.y_at(a.t_end) >= hand - tol]
     # Both directions must have repeated independent observations. This is a
     # crossing pattern witness, not an inference from an expected catch clock.
     if (len(accepted) < 4 or sum(a.bx > .02 for a in accepted) < 2
@@ -101,13 +104,22 @@ def _different_sizes(first: list[Detection], second: list[Detection]) -> bool:
 
 
 def _rethrown_prefix(
-    group: LocalFlightGroup, tracks: dict[int, list[Detection]], tol: float,
+    group: LocalFlightGroup, tracks: dict[int, list[Detection]], tol: float, *, sparse: bool,
 ) -> LocalFlightGroup | None:
     """A cut at the hand looks just like a catch. Stop before unverified landings."""
     by_id = {a.id: a for a in group.arcs}
     throws, catches = derive_events(list(group.arcs), group.hand_line)
     beat = estimate_period(throws)
     lowest_launch = max(a.y_at(a.t_start) for a in group.arcs)
+    landing_limit = lowest_launch + (1e-9 if sparse else tol)
+    descent_limit = float("inf")
+    if sparse:
+        # A low launch elsewhere can hide a miss. Gravity makes the
+        # two legs symmetric. Require repeated support on each leg:
+        # this landing cannot be its own only example of a long descent.
+        ascent = sorted(a.apex_t() - a.t_start for a in group.arcs)
+        descent = sorted(a.t_end - a.apex_t() for a in group.arcs)
+        descent_limit = min(ascent[-2], descent[-2]) + 1e-9
     previous = -1
     confirmed = []
     for catch in catches:
@@ -119,7 +131,7 @@ def _rethrown_prefix(
         b = by_id[launch.arc_id]
         if (launch.t - catch.t > beat or abs(launch.x - catch.x) > tol
                 or a.bx * b.bx >= 0 or b.t_start <= a.t_end
-                or a.y_at(a.t_end) > lowest_launch + tol
+                or a.y_at(a.t_end) > landing_limit or a.t_end - a.apex_t() > descent_limit
                 or _different_sizes(tracks[a.id], tracks[b.id])):
             break
         confirmed.append(a)
@@ -172,9 +184,16 @@ def recover_parked_cascade(
     # link intervals only across the missing top of each flight.
     moving.sort(key=lambda d: (d.t, d.x, d.y, d.confidence))
     shape = picture_shape(moving)
-    for distance in (cfg.link_max_dist, 2 * cfg.link_max_dist):
+    # With sparse sampling only three points may precede a hidden
+    # apex. A linear prediction can send that ball into another track.
+    # Retry that gap only after the ordinary assignments fail. Every
+    # proposed link still needs three observations on the way down.
+    wide = 2 * cfg.link_max_dist
+    for distance, turn_gap in ((cfg.link_max_dist, None), (wide, None), (wide, cfg.link_max_dt)):
         try:
-            points = associate_detections(moving, max_gap_s=3 * cfg.link_max_dt, max_distance=distance)
+            points = associate_detections(
+                moving, max_gap_s=3 * cfg.link_max_dt, max_distance=distance, turn_gap_s=turn_gap,
+            )
         except ValueError:
             return None  # no consistent frame clock for motion association
         tracks: dict[int, list[Detection]] = defaultdict(list)
@@ -190,9 +209,14 @@ def recover_parked_cascade(
             flights.sort(key=lambda a: a.t_start)
             if any(a.bx * b.bx >= 0 for a, b in pairwise(flights)):
                 continue
-            group = _verify(flights, cfg.resid_tol)
+            # Do not revisit dense cascades just to relax the terminal check.
+            if turn_gap is not None and not any(
+                track[3].t - track[2].t > turn_gap for track in tracks.values()
+            ):
+                continue
+            group = _verify(flights, cfg.resid_tol, allow_terminal_launch=turn_gap is not None)
             if group is not None and len(group.arcs) == len(flights):
-                prefix = _rethrown_prefix(group, tracks, cfg.resid_tol)
+                prefix = _rethrown_prefix(group, tracks, cfg.resid_tol, sparse=turn_gap is not None)
                 if prefix is not None:
                     return prefix, moving
     return None
