@@ -557,6 +557,7 @@ def test_a_shadow_takes_no_flight_of_its_ball_along():
     (dict(widths=-1, distance=7), True),  # a second box, and its ball is too far from the third flight
     (dict(widths=-1, distance=3), False),  # its ball is close enough, so the third flight is a shadow
     (dict(widths=-5, distance=3), False),  # another ball, not the one that has this box
+    (dict(widths=-1, distance=7, sure=0.72), True),  # as sure as the box
     (dict(widths=-1, distance=7, sure=0.6), False),  # the box itself is the ball
 ])
 def test_a_second_box_does_not_reach_further_than_its_ball(surer, stays):
@@ -567,6 +568,17 @@ def test_a_second_box_does_not_reach_further_than_its_ball(surer, stays):
     dets = [d for flight, sure in zip(flights, (surer.get("sure", 0.9), 0.72, 0.4))
             for d in _boxes(flight, sure=(sure,))]
     assert [a.id for a in without_shadows(flights, dets)] == ([0, 1, 2] if stays else [0, 1])
+
+
+@pytest.mark.parametrize("ends", [0.35, 0.15])
+def test_a_short_second_box_does_not_keep_the_shadow_of_its_ball(ends):
+    """It shares too little time with the shadow to be compared with it, at any distance."""
+    late = 0.1
+    shadow = _flight(1, 0.4 + 3 * BALL_W).model_copy(update=dict(
+        t_start=late, by=G * (late - FLIGHT / 2), cy=HAND - G / 2 * late * (FLIGHT - late)))
+    flights = [_flight(0, 0.4), shadow, _flight(2, 0.4 + 0.3 * BALL_W, t_end=ends)]
+    dets = [d for flight, sure in zip(flights, (0.9, 0.3, 0.9)) for d in _boxes(flight, sure=(sure,))]
+    assert [a.id for a in without_shadows(flights, dets)] == [0, 2]
 
 
 def test_the_throw_before_is_not_the_ball_of_a_second_box():
@@ -612,6 +624,14 @@ def test_a_flight_that_ends_in_the_air_beside_a_whole_one_does_not_move_the_hand
     session = analyze_detections(dets, whole_recording=False)
     assert len(session.arcs) == 2 * PAIRS
     assert session.hand_line_y == pytest.approx(HAND, abs=0.02)
+
+
+@pytest.mark.parametrize("first, last, two", [(1, 4, True), (0.2, 2.2, False)])
+def test_the_gap_between_two_flights_is_the_mean_over_their_time(first, last, two):
+    """The flights drift apart from ``first`` to ``last`` ball widths."""
+    other = _flight(1, 0.4 + first * BALL_W)
+    other.bx = (last - first) * BALL_W / FLIGHT
+    assert side_by_side(_flight(0, 0.4), other, (BALL_W, BALL_H)) is two
 
 
 @pytest.mark.parametrize("start, end, back, overlap, together", [

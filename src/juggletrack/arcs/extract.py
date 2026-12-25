@@ -1862,9 +1862,10 @@ def without_shadows(
 
     Only pairs that ``dedup_parallel_arcs`` keeps because of their gap are
     compared. A second box on one ball can lie closer to the next ball than its
-    own ball does. It leaves out nothing that its ball is too far from to be
-    compared with. ``dets`` are the boxes without the ones that stand still,
-    because those show the size of something else.
+    own ball does. If that ball is in the air together with the next one, but too
+    far from it to be compared, the box leaves the next one alone. ``dets`` are
+    the boxes without the ones that stand still, because those show the size of
+    something else.
     """
     dets = sorted(dets, key=lambda d: d.t)
     ball = ball_box(dets)
@@ -1873,6 +1874,7 @@ def without_shadows(
         return any(
             _same_flight(own, box, overlap_frac, traj_tol, samples)
             and _apart(own, box, ball, samples) <= _BALLS_APART
+            and _same_flight(own, other, overlap_frac, math.inf, samples)  # at the same time
             and not _same_flight(own, other, overlap_frac, traj_tol, samples)
             and _confidence(own, dets, ball) >= _confidence(box, dets, ball)
             for own in arcs)
