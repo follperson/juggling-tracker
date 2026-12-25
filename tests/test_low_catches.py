@@ -93,6 +93,21 @@ def test_recover_low_catch_on_video_without_moving_other_reports(tmp_path, shift
             Arc.model_validate({**target.model_dump(), "returned_to_hand_t": invalid})
 
 
+def test_boxes_without_confidence_do_not_stop_the_recheck(tmp_path):
+    """The boxes show an earlier ball stop in the hand, which would move the time of its catch."""
+    video = tmp_path / "finish.mp4"
+    dets, _ = _finish(video)
+    arc = analyze_detections(dets).arcs[3]
+    end = round(arc.t_end * 30)
+    held = [Detection(frame_idx=end + j, t=(end + j) / 30, x=arc.x_at(arc.t_end),
+                      y=arc.y_at(arc.t_end) + .02 * j, w=14/640, h=14/480, confidence=0.)
+            for j in (1, 2, 3)]
+    expected = run_offline(video, dets, recover_low_catches=True).session
+    result = run_offline(video, dets + held, recover_low_catches=True).session
+    assert not result.drops and result.meta["low_catch_recovered"] == expected.meta["low_catch_recovered"]
+    assert reported_catches(result) == reported_catches(expected)
+
+
 @pytest.mark.parametrize("case", ["late-slip", "hidden", "clock", "default"])
 def test_keep_loss_without_a_visible_save_through_the_end(tmp_path, case):
     video = tmp_path/"test.mp4"

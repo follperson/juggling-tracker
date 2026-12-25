@@ -73,6 +73,17 @@ def test_live_counting_reports_the_same_drop(speed, sideways):
     assert analyzer.confirmed_drop_times == (pytest.approx(clip.missed_catch_t, abs=0.1),)
 
 
+def test_boxes_without_confidence_show_no_fall():
+    """Offline and live, the ball counts as caught, as it does when nothing shows the fall."""
+    clip, dets = _after_contact(speed=0.4, sideways=0.0)
+    seen = [d for d in dets if d.t <= clip.missed_catch_t]
+    mixed = seen + [d.model_copy(update={"confidence": 0.0}) for d in dets[len(seen):]]
+    for boxes in (seen, mixed):
+        result, (_, final) = analyze_detections(boxes), _live(boxes)
+        assert (sum(run.catches for run in result.runs), len(result.drops)) == (9, 0)
+        assert (final.catches_total, final.drops_total) == (9, 0)
+
+
 def test_persistent_catches_do_not_restore_a_slip_after_a_pause():
     clip, dets = _after_contact(speed=0.4, sideways=0.0)
     frames = defaultdict(list)
