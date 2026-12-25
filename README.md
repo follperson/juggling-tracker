@@ -56,9 +56,10 @@ the picture. To count throws of 1 m or more to the side, show about four times
 that distance from side to side.
 
 Leave at least a quarter of the picture free below your hands. A dropped ball
-counts only when the tracker sees it fall well below them. In ten recordings,
-`live` found 12 of 25 drops as filmed and 3 when the picture was cut off a tenth
-of its height below the hands. The number of catches in a streak hardly changed.
+counts only when the tracker sees it fall well below them. In a test of ten
+recordings with a newer detector, `live` found 12 of 25 drops as filmed. It found
+3 after the balls were moved down until the hands were a tenth of the picture
+above its lower edge. The number of catches in a streak hardly changed.
 
 When two throws leave the picture at the top, or two at the sides, within four
 seconds, the terminal says so, once for each. The live window shows the advice
@@ -77,9 +78,9 @@ stayed in the picture.
 Both commands also say when your hands were too close to the lower edge during a
 streak of at least three catches: `live` after the streak, `analyze` after the
 totals. Check the room below your hands yourself, because this hint often stays
-away. When the balls blur near your hands, the tracker loses them in the air and
-takes that height for your hands. That happened in all three videos of other
-people that were filmed with the hands this low.
+away. When the tracker loses the balls above your hands, for example because they
+blur, it takes that height for your hands. That happened in all three videos of
+other people with the hands this low and a counted streak.
 
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears
