@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from collections import deque
-from math import hypot
+from itertools import groupby
+from math import gcd, hypot
 
 from juggletrack.arcs.extract import _STATIC_RUN_GAP_S
 from juggletrack.types import Detection
@@ -150,6 +151,32 @@ class LeavingThrows:
             return None
         edges = [edge for _, edge in self._exits]
         return edges[-1] if edges.count(edges[-1]) >= 2 else None
+
+
+def first_leaving_throws(detections: list[Detection]) -> dict[str, float]:
+    """When `LeavingThrows` first answers with each edge over a recording.
+
+    `detections` are in frame order. A throw has left once a frame misses its ball, so
+    frames without any box take part too, with times between their neighbors' times.
+    Frames skipped by a stride do not: the frame numbers are all multiples of it.
+    """
+    leaving = LeavingThrows()
+    first: dict[str, float] = {}
+    frames = [list(boxes) for _, boxes in groupby(detections, key=lambda d: d.frame_idx)]
+    step = gcd(*(boxes[0].frame_idx for boxes in frames))
+    last = None
+    for boxes in frames:
+        now = boxes[0]
+        seen = [(now.t, boxes)]
+        if last is not None:
+            pace = (now.t - last.t) / (now.frame_idx - last.frame_idx)
+            seen[:0] = [(last.t + (i - last.frame_idx) * pace, [])
+                        for i in range(last.frame_idx + step, now.frame_idx, step)]
+        for t, visible in seen:
+            if edge := leaving.feed(t, visible):
+                first.setdefault(edge, t)
+        last = now
+    return first
 
 
 def _following(path: deque[Detection], t: float, boxes: list[Detection]) -> Detection | None:

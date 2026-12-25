@@ -64,6 +64,12 @@ sides can be wrong when you walk out of the picture with balls in your hands or
 a dropped ball rolls out. A camera needs at least 20 frames a second for the
 check.
 
+`analyze` makes the same check on a recording. When it notices such throws, one
+line after the totals names the edge, gives an example time and tells you how
+to place the camera next time. When throws left at the top and at the sides, it
+names the top. If the line is missing, that does not prove that every throw
+stayed in the picture.
+
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears
 near an edge, the preview may suggest tilting up or stepping back. When
