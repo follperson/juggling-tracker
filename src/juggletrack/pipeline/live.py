@@ -85,6 +85,9 @@ class PracticeScore:
     """Keep practice adjustments separate from automatic confirmations."""
 
     primary_runs: tuple[RunRecord, ...] = ()
+    # The hand line of each streak, by its place in primary_runs. A streak that
+    # only the last analysis finds has none.
+    hand_lines: dict[int, float] = field(default_factory=dict)
     # Integers address a specific primary run. Total-only edits and streak
     # edits share a single undo order, even across breaks.
     _edits: list[int | Literal["catch", "drop", "add_drop"]] = field(default_factory=list)
@@ -507,8 +510,12 @@ def run_live(
 
     def judge_hands() -> bool:
         """Whether the streak that just closed had its hands too low. The first says so."""
-        low = hands_too_low(median(hand_lines), analyzer.run_records[-1].catches)
+        records = analyzer.run_records
+        line = median(hand_lines)
         hand_lines.clear()
+        if practice is not None:
+            practice.hand_lines[len(records) - 1] = line
+        low = hands_too_low(line, records[-1].catches)
         if low and "bottom" not in printed_edges:
             printed_edges.add("bottom")
             _print_hint("your hands are close to the lower edge of the picture, so a dropped "
