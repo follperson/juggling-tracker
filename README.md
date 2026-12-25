@@ -308,11 +308,16 @@ Analyze a recorded video (writes `analysis.json` + debug overlay):
 uv run juggletrack analyze path/to/video.mp4 --model models/juggletrack-v3/best.pt
 ```
 
+Each run gets a line. It shows `end=drop` when the tracker saw a drop, and
+`end=video_end` when the recording ends before the last throw comes down. When
+it says `no drop seen`, you can still have dropped a ball: the tracker misses
+some drops, so look at the end of the run in the video.
+
 Below each run with enough throws, a line describes them, with what stands out
 first. This example is simulated:
 
 ```text
-run 1: 0.51s to 14.72s  catches 36  end=stop
+run 1: 0.51s to 14.72s  catches 36  no drop seen
   throws: 28 cm higher at the end than at the start, heights to each side vary by about 5 cm, 2.6 throws a second (from 36 throws)
 ```
 
@@ -707,8 +712,9 @@ schema of record.
 
 Each run in `analysis.json` has `start_t`, `end_t`, `catches`, `throws`,
 `end_reason` (`drop`, `stop`, or `video_end`), `period_s`, and the ids of its
-arcs. A run that was already under way when the video started has a negative
-`start_t`: the time of its first throw, extrapolated from the fitted arc.
+arcs. `stop` means that no drop was seen. A run that was already under way when
+the video started has a negative `start_t`: the time of its first throw,
+extrapolated from the fitted arc.
 `event_rules` names the counting rules the run was made with. Keep it when you
 copy or edit a file, because commands recount the run with those rules. Pass
 a saved `detections.jsonl` back with `--detections` to re-run the event core
