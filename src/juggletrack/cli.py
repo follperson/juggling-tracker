@@ -401,7 +401,8 @@ def analyze(
             "Check the overlay for slips or duplicate balls.",
             err=True,
         )
-    if session.drops and session.meta.get("hidden_drop_found"):
+    hidden = session.meta.get("hidden_drop_found")
+    if hidden is not None and any(d.arc_id == hidden for d in session.drops):
         typer.echo("Experimental recovery changed one catch to a drop. "
                    "Check the video for a save or another ball.", err=True)
     if stride > 1 and not any(run.catches for run in session.runs):

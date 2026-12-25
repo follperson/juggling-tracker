@@ -469,7 +469,7 @@ def test_hidden_drop_is_found_after_a_flat_flight_is_split(motion):
 
 def test_replay_announces_a_catch_changed_to_a_drop(tmp_path, monkeypatch):
     from juggletrack.cli import app
-    from juggletrack.pipeline import low_catches
+    from juggletrack.pipeline import floor, low_catches
 
     dets = _hidden_last_fall()
     video, source = tmp_path / "take.mp4", tmp_path / "dets.jsonl"
@@ -494,6 +494,12 @@ def test_replay_announces_a_catch_changed_to_a_drop(tmp_path, monkeypatch):
     monkeypatch.setattr(low_catches, "_verify", lambda *_, **__: dets[-1].t)
     saved = analyze("saved", "--recover-noisy-flights", "--recover-low-catches")
     assert "0 drop(s)" in saved.stdout and line not in saved.stderr
+
+    # Another drop, seen by the floor check, does not bring the line back.
+    other = analyze_detections(dets).runs[0].arc_ids[1]
+    monkeypatch.setattr(floor, "_trace", lambda *_, **__: {other: 5.})
+    floored = analyze("floored", "--recover-noisy-flights", "--recover-low-catches", "--check-floor-y", ".95")
+    assert "1 drop(s)" in floored.stdout and line not in floored.stderr
 
 
 @pytest.mark.parametrize("case", [

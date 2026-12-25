@@ -539,8 +539,8 @@ near the hand can be misleading. Removing the flat flight can shorten the
 reported run.
 [Results and limits](docs/practice-results.md#missed-catches-in-a-steady-run)
 
-The option can also take a catch away. If a ball held still later in the
-video hid an earlier fall at your hand, that catch becomes a drop and the
+The option can also take a catch away. If a ball held still at another time
+in the video hid a fall at your hand, that catch becomes a drop and the
 terminal says so. Check the video for a save or another ball.
 [How the check works](docs/practice-results.md#when-a-later-hold-hides-a-drop)
 
