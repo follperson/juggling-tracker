@@ -327,17 +327,50 @@ def test_sparse_parked_apex_needs_a_rethrow_for_each_recovered_catch(phase):
     assert not reported_catches(analyze_detections([*rows, extra], RECOVERY))
 
 
-def test_sparse_retry_stops_at_a_visible_miss_even_if_a_spare_is_thrown():
+@pytest.mark.parametrize("lower_launches", [(), (3,), (14,), (6, 14)])
+def test_sparse_retry_stops_at_a_visible_miss_even_if_a_spare_is_thrown(lower_launches):
     sim = simulate_cascade(n_throws=20)
     setup, moving = _after_setup(sim, stride=4)
+    # A separate, deeper throw must not legitimize a miss, even when
+    # that throw happens later or comes from the receiving hand.
+    ids = [ball for d, ball in zip(sim.detections, sim.ball_ids, strict=True)
+           if d.frame_idx % 4 == 0]
+    for j in lower_launches:
+        start = 4 + sim.throw_times[j]
+        for k, (d, ball) in enumerate(zip(moving, ids, strict=True)):
+            if ball == j % 3 + 1 and start <= d.t <= start + sim.params.flight_s:
+                dt = d.t - start - sim.params.flight_s / 2
+                moving[k] = d.model_copy(update={"y": d.y + .13 * dt ** 2})
+
     # A same-size replacement follows the schedule, but the sixth ball
-    # is still descending just below the lowest launch on the next frame.
+    # is still descending below its usual hand height on the next frame.
     flight = scheduled_flight(sim.params, 5, sim.throw_times[5], caught=False)
     frame = 116
     x, y = flight.pos(frame / 30, sim.params)
     assert sim.params.hand_y < y < sim.params.hand_y + RECOVERY.resid_tol
     extra = Detection(frame_idx=frame + 120, t=frame / 30 + 4, x=x, y=y)
     retry = analyze_detections(sorted([*setup, *moving, extra], key=lambda d: d.t), RECOVERY)
+    assert [c.t for c in reported_catches(retry)] == pytest.approx(
+        [4 + t for t in sim.catch_times[:5]], abs=.14,
+    )
+
+
+def test_two_lower_launches_do_not_hide_an_earlier_miss():
+    sim = simulate_cascade(n_throws=24)
+    setup, moving = _after_setup(sim, stride=4)
+
+    def sample(i, frame):
+        flight = scheduled_flight(sim.params, i, sim.throw_times[i], caught=i != 5)
+        x, y = flight.pos(frame / 30, sim.params)
+        return Detection(frame_idx=frame + 120, t=frame / 30 + 4, x=x, y=y)
+
+    # Two later balls start one sampled frame earlier, from lower down.
+    # Their longer ascents cannot validate the sixth ball's long descent.
+    rows = [*setup, *moving, sample(12, 176), sample(20, 284)]
+    clean = analyze_detections(sorted(rows, key=lambda d: d.t), RECOVERY)
+    assert len(reported_catches(clean)) == 21
+    rows.append(sample(5, 116))
+    retry = analyze_detections(sorted(rows, key=lambda d: d.t), RECOVERY)
     assert [c.t for c in reported_catches(retry)] == pytest.approx(
         [4 + t for t in sim.catch_times[:5]], abs=.14,
     )

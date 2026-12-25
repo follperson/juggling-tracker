@@ -346,8 +346,10 @@ Sampling every fourth frame left some throws with only three observations
 before the gap. The tracker projected the ball upward past the turn and
 lost the descent. When both earlier attempts fail, the retry now uses
 those three positions to predict the turn. It needs at least three more
-positions on the way down and stops before a ball falls below every
-observed launch, even if another ball leaves that hand.
+positions on the way down. The descent must end no lower than the
+lowest observed launch. Its duration needs support from two rises and at
+least one other descent. Later throws from lower down could otherwise
+hide an earlier miss.
 
 At all four starting offsets, the retry went from zero to **57 of 60**
 distinct scripted catches, 50–67 ms early. A narrower cascade went from

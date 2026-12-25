@@ -111,10 +111,15 @@ def _rethrown_prefix(
     throws, catches = derive_events(list(group.arcs), group.hand_line)
     beat = estimate_period(throws)
     lowest_launch = max(a.y_at(a.t_start) for a in group.arcs)
-    # With only three observations before a gap, one extra sample
-    # below every launch can be the only sign of a miss. Allow only
-    # rounding error there, even if another ball leaves the same hand.
     landing_limit = lowest_launch + (1e-9 if sparse else tol)
+    descent_limit = float("inf")
+    if sparse:
+        # A low launch elsewhere can hide a miss. Gravity makes the
+        # two legs symmetric. Require repeated support on each leg:
+        # this landing cannot be its own only example of a long descent.
+        ascent = sorted(a.apex_t() - a.t_start for a in group.arcs)
+        descent = sorted(a.t_end - a.apex_t() for a in group.arcs)
+        descent_limit = min(ascent[-2], descent[-2]) + 1e-9
     previous = -1
     confirmed = []
     for catch in catches:
@@ -126,7 +131,7 @@ def _rethrown_prefix(
         b = by_id[launch.arc_id]
         if (launch.t - catch.t > beat or abs(launch.x - catch.x) > tol
                 or a.bx * b.bx >= 0 or b.t_start <= a.t_end
-                or a.y_at(a.t_end) > landing_limit
+                or a.y_at(a.t_end) > landing_limit or a.t_end - a.apex_t() > descent_limit
                 or _different_sizes(tracks[a.id], tracks[b.id])):
             break
         confirmed.append(a)
