@@ -191,7 +191,7 @@ def test_overlay_and_timing_benchmark_use_the_saved_clock(tmp_path, monkeypatch)
     window = ReviewedCatchWindow(start_t=0, end_t=.6, catches=[{"earliest_t": .29, "latest_t": .31}])
     assert evaluate_catch_timing(session, [window])["tp"] == 1
     hud = []
-    monkeypatch.setattr(overlay, "draw_hud", lambda frame, line: hud.append(line))
+    monkeypatch.setattr(overlay, "draw_hud", lambda frame, line, **at: hud.append(line))
     video = tmp_path / "source.mp4"
     write_test_video(video, n_frames=18, fps=30.)
     render_overlay(video, session, tmp_path / "replay.mp4")
@@ -230,18 +230,172 @@ def test_window_overlay_sparse_gap_boundary_and_frame_clock(tmp_path, monkeypatc
     raw = tmp_path/'clock.mp4'
     write_test_video(raw, n_frames=len(times), fps=30)
     original = overlay.VideoReader.frames
-    active_time = []
+    clock = {}
 
     def source_frames(reader):
         for (idx, _, frame), t in zip(original(reader), times):
-            active_time[:] = [t]
+            clock[id(frame)] = t
             yield idx, t, frame
 
     labels = []
     monkeypatch.setattr(overlay.VideoReader, 'frames', source_frames)
     monkeypatch.setattr(overlay, 'draw_hud',
-                        lambda frame, text, **kw: labels.append((active_time[0], text))
+                        lambda frame, text, **kw: labels.append((clock[id(frame)], text))
                         if kw.get('y') == 48 else None)
     overlay.render_overlay(raw, session, tmp_path/'overlay.mp4', patterns=reports)
     assert [t for t, _ in labels] == [0, .49, .5, .6, .8, 1]
     assert all(text.startswith('window: undetermined') for _, text in labels)
+
+
+def _flights(*landings, start_id=0):
+    """One flight of half a second for each landing time, caught at the hand line."""
+    from juggletrack.types import Arc
+
+    return [Arc(id=i, t_start=t - .5, t_end=t, ay=1, by=-.5, cy=.65, bx=0, cx=.5, n_points=16, rmse=0)
+            for i, t in enumerate(landings, start_id)]
+
+
+def _shown(monkeypatch, tmp_path, session, *, seconds, **options):
+    """The main line of the replay, one text for each picture at 30 pictures a second."""
+    from juggletrack.pipeline import overlay
+
+    lines = []
+    monkeypatch.setattr(overlay, "draw_hud", lambda frame, text, y: lines.append(text) if y == 24 else None)
+    video = tmp_path / "source.mp4"
+    write_test_video(video, n_frames=round(seconds * 30), fps=30.)
+    render_overlay(video, session, tmp_path / "replay.mp4", **options)
+    return lines
+
+
+def test_final_number_and_ending_stay_until_the_next_run(tmp_path, monkeypatch):
+    from juggletrack.types import DropEvent, Run, SessionResult
+
+    # The drop ends the first run at .8 s. A ball in the air then is caught at 1.5 s and counts.
+    session = SessionResult(
+        arcs=_flights(.5, 1.5, 4), hand_line_y=.65, drops=[DropEvent(t=.8, x=.5, arc_id=0)],
+        runs=[Run(start_t=0, end_t=.8, arc_ids=[0, 1], catches=2, throws=2, end_reason="drop"),
+              Run(start_t=3.5, end_t=4, arc_ids=[2], catches=1, throws=1)],
+    )
+    lines = _shown(monkeypatch, tmp_path, session, seconds=6)
+
+    assert lines[36] == "run 1/2  catches 1  drops 1"
+    assert set(lines[46:105]) == {"run 1/2  catches 2  end=drop"}
+    assert lines[106] == "run 2/2  catches 0  drops 1"
+    assert set(lines[121:]) == {"run 2/2  catches 1  no drop seen"}
+
+
+def test_last_picture_of_a_run_shows_the_final_number(tmp_path, monkeypatch):
+    from juggletrack.types import Run, SessionResult
+
+    # The last catches lie after the last picture, and after the start of the next run.
+    session = SessionResult(
+        arcs=_flights(.5, 1.05, 2.1), hand_line_y=.65,
+        runs=[Run(start_t=0, end_t=1.05, arc_ids=[0, 1], catches=2, throws=2),
+              Run(start_t=1, end_t=2.1, arc_ids=[2], catches=1, throws=1, end_reason="video_end")],
+    )
+    lines = _shown(monkeypatch, tmp_path, session, seconds=2)
+
+    assert lines[28:31] == ["run 1/2  catches 1  drops 0", "run 1/2  catches 2  no drop seen",
+                            "run 2/2  catches 0  drops 0"]
+    assert lines[-2:] == ["run 2/2  catches 0  drops 0", "run 2/2  catches 1  end=video_end"]
+
+
+def test_analyzed_span_ends_with_the_final_number(tmp_path, monkeypatch):
+    from juggletrack.types import Run, SessionResult
+
+    session = SessionResult(
+        arcs=_flights(.5, 1.05), hand_line_y=.65, meta={"analysis_to_s": 1.},
+        runs=[Run(start_t=0, end_t=1.05, arc_ids=[0, 1], catches=2, throws=2)],
+    )
+    lines = _shown(monkeypatch, tmp_path, session, seconds=2)
+
+    assert len(lines) == 30, "pictures after the analyzed span stay unmarked"
+    assert lines[-1] == "run 1/1  catches 2  no drop seen"
+
+
+@pytest.mark.parametrize("shape", [(480, 640), (1080, 1920), (1280, 720)])
+def test_text_is_readable_on_a_bright_picture(tmp_path, monkeypatch, shape):
+    """WCAG asks for a contrast of 4.5 to 1 between text and what is behind it."""
+    from juggletrack.pipeline import overlay
+    from juggletrack.types import Run, SessionResult
+
+    def luminance(gray):
+        c = gray / 255
+        return np.where(c > .04045, ((c + .055) / 1.055) ** 2.4, c / 12.92)
+
+    before, draw = [], overlay.draw_hud
+
+    def draw_hud(frame, text, **at):
+        before.append(frame.copy())
+        draw(frame, text, **at)
+        letters = (frame != before[-1]).any(axis=2)
+        assert letters.any()
+        contrast = (luminance(240) + .05) / (luminance(before[-1][letters]) + .05)
+        assert contrast.min() >= 4.5
+
+    monkeypatch.setattr(overlay, "draw_hud", draw_hud)
+    monkeypatch.setattr(VideoReader, "frames", lambda reader: iter([(0, 0., np.full((*shape, 3), 255, np.uint8))]))
+    video = tmp_path / "source.mp4"
+    write_test_video(video, n_frames=1, fps=30.)
+    session = SessionResult(arcs=_flights(.5), hand_line_y=.65,
+                            runs=[Run(start_t=0, end_t=.5, arc_ids=[0], catches=1, throws=1)])
+    render_overlay(video, session, tmp_path / "replay.mp4", dots="tracked",
+                   detections=[Detection(frame_idx=0, t=0, x=.5, y=.65)])
+
+    assert len(before) == 2, "the main line and the one about orange rings"
+    strips = before[0][:shape[0] // 4]
+    assert len(np.unique(strips[(strips < 255).all(axis=2)])) == 1, "no spot is dimmed twice"
+    assert (strips < 255).any(axis=(1, 2)).sum() <= .12 * min(shape), "high throws are up there"
+
+
+def test_marks_keep_their_color_behind_the_text(tmp_path, monkeypatch):
+    from juggletrack.pipeline import overlay
+    from juggletrack.pipeline.bridge import paint
+    from juggletrack.pipeline.draw import WHITE
+    from juggletrack.types import SessionResult
+
+    # --dots tracked puts its rings on the frame before the text is placed.
+    source = np.full((240, 320, 3), 200, np.uint8)
+    paint(source, 0, 60, 17, 4)
+    ring = (source != 200).any(axis=2)
+    expected = source[ring].copy()
+    monkeypatch.setattr(VideoReader, "frames", lambda reader: iter([(0, 0., source)]))
+    marked = []
+    monkeypatch.setattr(overlay, "draw_hud", lambda frame, text, **at: marked.append(frame.copy()))
+    video = tmp_path / "source.mp4"
+    write_test_video(video, n_frames=1, fps=30.)
+    ball = Detection(frame_idx=0, t=0, x=.1, y=.07)
+    render_overlay(video, SessionResult(), tmp_path / "replay.mp4", detections=[ball], dots="all")
+
+    [frame] = marked
+    assert (frame[12:22, 26:38] == WHITE).all(axis=2).any(), "the dot"
+    assert np.array_equal(frame[ring], expected), "the ring"
+    assert (frame[17, 45] < 200).all(), "the picture between them is dimmed"
+
+
+@pytest.mark.parametrize("drop_at_throw", [8, None])
+def test_replay_ends_with_the_number_and_the_words_of_the_summary(tmp_path, monkeypatch, drop_at_throw):
+    import re
+
+    from typer.testing import CliRunner
+
+    from juggletrack.cli import app
+    from juggletrack.pipeline import overlay
+    from juggletrack.pipeline.offline import save_detections_jsonl
+
+    sim = simulate_cascade(n_throws=20, fps=30.0, drop_at_throw=drop_at_throw, seed=1)
+    video, dets = tmp_path / "in.mp4", tmp_path / "in.jsonl"
+    write_test_video(video, n_frames=max(d.frame_idx for d in sim.detections) + 1, fps=30.0)
+    save_detections_jsonl(sim.detections, dets)
+    shown = []
+    monkeypatch.setattr(overlay, "draw_hud", lambda frame, text, **at: shown.append(text))
+    result = CliRunner().invoke(app, [
+        "analyze", str(video), "--detections", str(dets), "--out", str(tmp_path / "out"),
+    ])
+
+    assert result.exit_code == 0, result.output
+    printed = re.findall(r"^run (\d+): .*?  catches (\d+)  (.+)$", result.output, re.M)
+    assert printed
+    for number, catches, ending in printed:
+        last = [text for text in shown if text.startswith(f"run {number}/")][-1]
+        assert last == f"run {number}/{len(printed)}  catches {catches}  {ending}"
