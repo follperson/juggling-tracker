@@ -1,0 +1,166 @@
+"""Check for a ball that keeps falling out of the side of the picture."""
+from __future__ import annotations
+
+from collections import deque
+from statistics import median
+
+import cv2
+import numpy as np
+
+from juggletrack.events import FLOOR_MARGIN
+from juggletrack.pipeline.realtime import RealtimeConfig
+from juggletrack.types import Arc
+
+_CONTRAST = 35  # byte levels below both neighboring pictures
+_MIN_AREA = 12  # ignore specks in the 480-pixel preview
+_Frame = tuple[float, np.ndarray]
+
+
+def _passing_patch(samples: list[_Frame], i: int, arc: Arc, x: float, tol: float,
+                   radius: int, max_dt: float) -> tuple[float, float, bool] | None:
+    """One compact moving patch near (x, fitted height), or no evidence."""
+    t, image = samples[i]
+    height, width = image.shape
+    y = arc.y_at(t)
+    cx, cy = round(x * width), round(y * height)
+    if not (0 <= cx < width and 0 <= cy < height and radius > 0):
+        return None
+    left, top = max(0, cx - radius), max(0, cy - radius)
+    region = np.s_[top:cy + radius, left:cx + radius]
+
+    # At high frame rates the preceding ball can cover most of this one.
+    # Compare against pictures far enough apart for the ball to move clear.
+    # Still require a sighting in every intervening frame.
+    def reference(step: int) -> np.ndarray:
+        j = i + step
+        while (0 <= j + step < len(samples) and abs(samples[j + step][0] - t) <= max_dt
+               and abs(arc.y_at(samples[j][0]) - y) < 1.5 * tol):
+            j += step
+        return samples[j][1][region]
+
+    dark = cv2.subtract(cv2.min(reference(-1), reference(1)), image[region])
+    _, _, boxes, centers = cv2.connectedComponentsWithStats((dark >= _CONTRAST).astype(np.uint8))
+    found = None
+    for (start, _, w, h, area), (u, v) in zip(boxes[1:], centers[1:]):
+        if area < _MIN_AREA:
+            continue
+        u, v = (left + u + .5) / width, (top + v + .5) / height
+        if abs(u - x) > tol or abs(v - y) > tol:
+            continue
+        if found is not None or max(w, h) > radius:
+            return None
+        touches_side = left + start == 0 if arc.bx < 0 else left + start + w == width
+        found = (u, v, touches_side)
+    return found
+
+
+def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: float,
+                      exit_t: float, exit_y: float, wait: float, max_gap: float) -> bool:
+    """Veto a spare at the hand, a low save at the edge, or a camera pan."""
+    _, before = samples[0]
+    height, width = before.shape
+    x, y = round(arc.x_at(crossing) * width), round(arc.y_at(crossing) * height)
+    r = round(tol * max(width, height) / 2)
+    if not (r > 0 and r < x < width - r and r < y < height - r):
+        return False
+    # Require the crossing to clear as soon as the falling patch is below it.
+    clear = next((im for t, im in samples if t > crossing
+                  and arc.y_at(t) - arc.y_at(crossing) >= 2 * tol), None)
+    if clear is None:
+        return False
+    hand = np.s_[y - r:y + r + 1, x - r:x + r + 1]
+    if cv2.absdiff(before[hand], clear[hand]).mean() >= _CONTRAST / 2:
+        return False
+
+    # A fixed border or scoreboard can survive a pan. Look for stable
+    # detail in separate parts of the scene throughout the descent.
+    def edges(im: np.ndarray) -> np.ndarray:
+        patch = im[height // 10:9 * height // 10, width // 10:9 * width // 10]
+        return cv2.morphologyEx(patch, cv2.MORPH_GRADIENT, None) >= _CONTRAST
+
+    original = edges(before)
+    blocks = np.array_split(original, 4, axis=1)
+    side = slice(0, 4 * r) if arc.bx < 0 else slice(-4 * r, None)
+    row = int(exit_y * height)
+    edge = np.s_[row:row + 8 * r, side]
+    previous = samples[0][0]
+    for t, image in samples:
+        if t - previous > max_gap:
+            return False
+        previous = t
+        stable = np.array_split(original & edges(image), 4, axis=1)
+        anchors = 0
+        for early, both in zip(blocks, stable):
+            n = np.count_nonzero(early)
+            if n >= _MIN_AREA and np.count_nonzero(both) > n / 2:
+                anchors += 1
+        if anchors < 2:
+            return False
+        if t <= exit_t:
+            continue
+        # A save can retreat by the last frame. Require each strip above
+        # the descending ball to clear as it goes. Leave one strip width
+        # for motion blur until the final check of the entire edge.
+        if t >= exit_t + wait:
+            return cv2.absdiff(before[edge], image[edge]).mean() < _CONTRAST / 2
+        bottom = min(int((arc.y_at(t) - arc.y_at(exit_t)) * height) - 4 * r, 8 * r)
+        if bottom > 0 and cv2.absdiff(before[edge][:bottom], image[edge][:bottom]).mean() >= _CONTRAST / 2:
+            return False
+    return False
+
+
+class FallThrough:
+    """Short, bounded contrast history for the experimental paired matcher."""
+
+    def __init__(self, config: RealtimeConfig):
+        self.config = config
+        self.frames: deque[_Frame] = deque()
+
+    def observe(self, frame: np.ndarray, t: float) -> None:
+        # The darkest channel also picks up saturated props against light walls.
+        b, g, r = cv2.split(frame)
+        image = cv2.min(cv2.min(b, g), r)
+        if self.frames and (t <= self.frames[-1][0] or image.shape != self.frames[-1][1].shape):
+            self.frames.clear()
+        self.frames.append((t, image))
+        while self.frames and (self.frames[0][0] < t - self.config.window_s
+                               or len(self.frames) * image.nbytes > 32 * 1024**2):
+            self.frames.popleft()
+
+    def continues(self, arc: Arc, crossing: float) -> bool:
+        cfg = self.config.analyze
+        if not (arc.ay > 0 and arc.t_start < arc.apex_t() < arc.t_end and arc.bx != 0
+                and abs(arc.t_end - crossing) < cfg.min_duration):
+            return False
+        samples = [(t, im) for t, im in self.frames if arc.t_end - cfg.min_duration < t]
+        end = next((i for i, (t, _) in enumerate(samples) if abs(t - arc.t_end) <= .001), -1)
+        if end < 2 or samples[0][0] >= crossing:
+            return False
+        radius = round(cfg.link_max_dist * max(samples[0][1].shape))
+        wait = cfg.min_duration / 2
+        step = median(samples[j][0] - samples[j - 1][0] for j in range(1, end + 1))
+        max_gap = min(wait, 1.5 * step)
+        points: list[tuple[float, float, float]] = []
+        for i in range(end - 1, len(samples) - 1):
+            t = samples[i][0]
+            if max(t - samples[i - 1][0], samples[i + 1][0] - t) > max_gap:
+                return False
+            # Anchor two observations on the fit. A graze may change lateral
+            # speed, but the ball must keep descending under the fitted gravity.
+            x = arc.x_at(t)
+            if len(points) >= 2:
+                t0, x0, _ = points[-2]
+                t1, x1, _ = points[-1]
+                x = x1 + (x1 - x0) * (t - t1) / (t1 - t0)
+            patch = _passing_patch(samples, i, arc, x, cfg.resid_tol, radius, wait)
+            if patch is None:
+                return False
+            u, v, touches_side = patch
+            if points and (v <= points[-1][2] or (u - points[-1][1]) * arc.bx <= 0):
+                return False
+            points.append((t, u, v))
+            if touches_side:
+                return (len(points) >= cfg.min_points and t - crossing >= cfg.min_duration
+                        and v - arc.y_at(crossing) > 2 * FLOOR_MARGIN
+                        and _clear_background(samples, arc, crossing, cfg.resid_tol, t, v, wait, max_gap))
+        return False

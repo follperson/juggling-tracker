@@ -11,6 +11,7 @@ from juggletrack.analyze import _events_from_arcs
 from juggletrack.arcs.extract import dedup_parallel_arcs
 from juggletrack.arcs.fit import SupportedArc, fit_arc, record_members
 from juggletrack.events.catches import hand_line_crossings
+from juggletrack.pipeline.fall_through import FallThrough
 from juggletrack.pipeline.realtime import RealtimeConfig
 from juggletrack.types import Arc, SessionResult
 
@@ -35,6 +36,7 @@ class PairedLanding:
 
     def __init__(self, config: RealtimeConfig):
         self.config = config
+        self.fall = FallThrough(config)
         self.recovered: Arc | None = None
         self.history: deque[tuple[float, np.ndarray]] = deque()
 
@@ -43,6 +45,7 @@ class PairedLanding:
         scale = min(1., 480 / max(w, h))
         if scale < 1:
             frame = cv2.resize(frame, (max(1, round(w * scale)), max(1, round(h * scale))))
+        self.fall.observe(frame, t)
         hue, sat, value = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
         hue[(sat < 60) | (value < 40)] = _UNKNOWN
         if self.history and (t <= self.history[-1][0] or hue.shape != self.history[-1][1].shape):
