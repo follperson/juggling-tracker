@@ -113,6 +113,44 @@ def test_warmup_follows_a_visible_ball_through_the_apex(step, case):
             assert hints.index(True) <= (6 if case == "flash" and step else 5)
 
 
+@pytest.mark.parametrize("shape", [(360, 640), (640, 360)])
+@pytest.mark.parametrize("case", ["turn", "clip", "gone", "moving", "stationary"])
+def test_warmup_turn_next_to_a_matching_light(shape, case):
+    import cv2
+
+    check = FramingCheck()
+    h, w = shape
+    frame = np.empty((h, w, 3), np.uint8)
+    for throw in range(2):
+        hints = []
+        ys = [94, 64, 40, 22, 11, 6, 8, 16]
+        if case == "clip":
+            # On the first missing box the ball is still fully visible,
+            # but the last two steps already predict a clipped peak.
+            ys = [104, 68, 40, 20, 7, 1, 3, 13]
+        if case == "gone":
+            ys[4:] = [-6] * 4
+        for i, y in enumerate(ys):
+            frame.fill(76)
+            x, t = w // 2, throw + i * .04
+            color = (93,) * 3
+            # An unrelated mark even touches the top of the picture.
+            cv2.rectangle(frame, (x - 24, 0), (x - 20, 15), color, -1)
+            offset = i if case == "moving" else 0
+            cv2.circle(frame, (x + 18 + offset, 14), 4, color, -1)
+            if case == "stationary" and i >= 3:
+                # A second moving object cannot take over a stationary box.
+                cv2.circle(frame, (x, 22), 4, color, -1)
+                x += 10
+            cv2.circle(frame, (x, y), 4, color, -1)
+            points = [Detection(frame_idx=i, t=t, x=.5, y=y/h)] if i < 4 else []
+            hints.append(check.preview(frame, t, points).startswith("Step back"))
+        if not throw or case == "turn":
+            assert not any(hints)
+        else:
+            assert hints.index(True) == 4
+
+
 def test_another_path_cannot_push_a_pending_exit_out_of_time_order():
     import cv2
 
