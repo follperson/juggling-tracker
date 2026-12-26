@@ -42,7 +42,11 @@ The cue needs three high throws and two visible returns. It can appear
 while the last high ball is still in the air. For that early preview,
 the tracker looks for a ball about halfway between the hands, traveling
 the same way as the previous high throw. Losing sight of the ball clears
-the early cue. After a break the tracker needs fresh evidence.
+the early cue. Once the exchange is complete, the preview allows one
+missed frame. If nothing is clearly above the estimated hand line for
+two frames, the directions disappear until the tracker sees a high
+ball on a fitted path again. A raised hand holding a ball throughout a pause can keep
+the cue on screen briefly.
 This experimental option requires the live display. It leaves the catch
 count, drop history and saved results unchanged.
 

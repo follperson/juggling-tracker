@@ -22,6 +22,8 @@ class MotionCue:
     high_right: bool
     last_high_id: int | None = None  # local to this analysis window
     pending: Arc | None = None
+    hand_y: float | None = None
+    last_fitted_high_t: float | None = None
 
     def visible(self, t: float, points: list[Detection], tol: float) -> bool:
         if not self.start_t <= t < self.end_t:
@@ -36,6 +38,33 @@ class MotionCue:
     @property
     def label(self) -> str:
         return "High right, low left" if self.high_right else "High left, low right"
+
+
+@dataclass
+class MotionPreview:
+    """Keep the display responsive between fits without changing the run."""
+
+    previous_top: float = 1.0
+    paused_at: float | None = None
+
+    def label(
+        self, cue: MotionCue | None, t: float, points: list[Detection], tol: float,
+    ) -> str | None:
+        previous = self.previous_top
+        self.previous_top = min((p.y for p in points), default=1.0) if cue else 1.0
+        if cue is None or not cue.visible(t, points, tol):
+            return None
+        if cue.pending is None and cue.hand_y is not None:
+            # Allow one missed frame during a completed exchange.
+            if min(previous, self.previous_top) >= cue.hand_y - tol:
+                self.paused_at = t
+            # After a pause a spare held high can be in the right area.
+            # Wait for a fresh sighting on a fitted path.
+            if self.paused_at is not None:
+                if cue.last_fitted_high_t is None or cue.last_fitted_high_t <= self.paused_at:
+                    return None
+        self.paused_at = None
+        return cue.label
 
 
 def _distance(a: Detection, b: Detection) -> float:
@@ -310,9 +339,21 @@ def recent_motion(
     # Require a recent sighting in the upper half of the throw.
     left, right = sorted((flight.launch_x, flight.landing_x))
     high = (pattern.hand_line_y + arc.apex_y()) / 2
-    seen = max((d.t for d in points if left <= d.x <= right and d.y <= high), default=None)
-    if seen is None:
+    upper = [d for d in points if d.t >= now - cfg.link_max_dt
+             and left <= d.x <= right and d.y <= high]
+    if not upper:
         return None
+    seen = max(d.t for d in upper)
     # Give the next exchange at most one beat after this landing.
     end = min(flight.landing_t + run.period_s, run.end_t + cfg.link_max_dt, seen + cfg.link_max_dt)
-    return MotionCue(now, end, cue.high_right, cue.last_high_id, pending) if now < end else None
+    if now >= end:
+        return None
+    paths = [a for a in session.arcs if a.id in run.arc_ids]
+    fitted = max(
+        (d.t for d in upper if any(_on_arc(d, a, cfg.resid_tol) for a in paths)),
+        default=None,
+    )
+    return MotionCue(
+        now, end, cue.high_right, cue.last_high_id, pending,
+        hand_y=pattern.hand_line_y, last_fitted_high_t=fitted,
+    )

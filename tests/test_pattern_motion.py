@@ -169,13 +169,26 @@ def test_motion_on_replay_only_between_returns_does_not_reclassify_or_recount(tm
         assert (plain / file).read_bytes() == (trial / file).read_bytes()
 
 
-def test_live_motion_waits_for_returns_and_clears_before_the_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("spare", [None, (.95, .59), (.5, .49)])
+def test_live_motion_waits_for_returns_and_clears_before_the_restart(
+    tmp_path, monkeypatch, spare,
+):
     from juggletrack.pipeline import live
 
     video, det = tmp_path / "practice.mp4", tmp_path / "detections.jsonl"
     write_test_video(video, n_frames=490)
     restart = 255
-    points = sequence() + [
+    first = sequence()
+    if spare is not None:
+        # Stop mid-exchange. A spare rises after two frames at hand height,
+        # either outside the throws or in the middle of the old flight.
+        x, y = spare
+        first = [p for p in first if p.frame_idx <= 119]
+        first.extend(
+            Detection(frame_idx=i, t=i / 30, x=x, y=.72 if i < 122 else y)
+            for i in range(120, restart)
+        )
+    points = first + [
         d.model_copy(update={"frame_idx": d.frame_idx + restart, "t": d.t + restart / 30})
         for d in sequence(mirror=True)
     ]
@@ -208,6 +221,10 @@ def test_live_motion_waits_for_returns_and_clears_before_the_restart(tmp_path, m
         # No backdating to the first return, and no carryover into the pause.
         assert min(shown) >= 77 and max(shown) < 200
         assert all(frames[offset + i] == [f"Recent: {label}"] for i in shown)
+    if spare is not None:
+        # Tolerate one missing frame, then clear without waiting for a refit.
+        assert frames[119] and frames[120]
+        assert not any(frames[121:restart])
     before, after = [json.loads((p / "live_session.json").read_text()) for p in (plain, trial)]
     assert before["catch_events"]["confirmations"]
     assert dict(before, last_analysis_ms=0) == dict(after, last_analysis_ms=0)
