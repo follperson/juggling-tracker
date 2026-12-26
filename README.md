@@ -542,11 +542,12 @@ count falls short. In a steady run with at least 12 counted catches and
 no reported drop, it follows each ball through crossings using a longer
 stretch of motion.
 
-You can leave the camera running between attempts. If the recording has
-multiple runs and no reported drops, this check looks for missed catches
-inside each steady run. It needs counted catches on both sides and a
-distinct rethrow from the same spot. It leaves the pause between runs
-alone.
+You can leave the camera running between attempts. The tracker looks for
+missed catches inside steady runs. It needs counted catches on both sides
+and a distinct rethrow from the same spot. If you drop a ball, the check
+can still help on a separate attempt before or after the drop. It needs
+a clear gap in ball detections between that attempt and the drop. It
+leaves the pause and the run with the drop alone.
 
 The option also checks for separate throws that the tracker joined into
 one implausibly flat flight. That check can help in shorter runs. It needs

@@ -49,6 +49,46 @@ def test_noisy_recovery_keeps_both_attempts_when_recording_continues_through_a_p
         assert analyze_detections(dets, RECOVERY, **options) == analyze_detections(dets, **options)
 
 
+@pytest.mark.parametrize("drop_first", [True, False])
+def test_recover_a_separate_attempt_without_changing_the_drop(drop_first):
+    steady = simulate_cascade(n_throws=60, noise=.008, seed=2)
+    slip = simulate_cascade(n_throws=60, noise=0, drop_at_throw=59, seed=90)
+    first, second = (slip, steady) if drop_first else (steady, slip)
+    dets = first.detections + [
+        d.model_copy(update={"t": d.t + 30, "frame_idx": d.frame_idx + 900})
+        for d in second.detections
+    ]
+    ordinary = analyze_detections(dets)
+    recovered = analyze_detections(dets, RECOVERY)
+    lost = 0 if drop_first else 1
+    assert ordinary.runs[1 - lost].catches == 55
+    assert recovered.runs[1 - lost].catches == 59
+    assert recovered.runs[lost] == ordinary.runs[lost]
+    assert len(recovered.drops) == 1 and recovered.drops == ordinary.drops
+    assert recovered.arcs[:len(ordinary.arcs)] == ordinary.arcs
+    events = reported_catches(recovered)
+    assert all(c in events for c in reported_catches(ordinary))
+    expected = first.catch_times + [t + 30 for t in second.catch_times]
+    # One landing in the steady run still lacks sufficient evidence.
+    expected.pop(9 + (len(first.catch_times) if drop_first else 0))
+    assert sorted(c.t for c in events) == pytest.approx(expected, abs=.14)
+
+
+def test_continuous_detections_across_a_run_break_do_not_isolate_a_drop():
+    slip = simulate_cascade(n_throws=60, noise=0, drop_at_throw=59, seed=90)
+    steady = simulate_cascade(n_throws=60, noise=.008, seed=2)
+    dets = slip.detections + [
+        Detection(t=i / 30, frame_idx=i, x=.15, y=.7)
+        for i in range(slip.detections[-1].frame_idx + 1, 900 + steady.detections[0].frame_idx)
+    ] + [
+        d.model_copy(update={"t": d.t + 30, "frame_idx": d.frame_idx + 900})
+        for d in steady.detections
+    ]
+    ordinary = analyze_detections(dets)
+    assert len(ordinary.drops) == 1 and len(ordinary.runs) == 2
+    assert analyze_detections(dets, RECOVERY) == ordinary
+
+
 @pytest.mark.parametrize("substitute", ["hold", "offset_throw", "visible_drop"])
 def test_recovery_in_a_split_run_rejects_nearby_motion_at_a_missed_catch(substitute):
     sim = simulate_cascade(n_throws=60, noise=.008, seed=0)
