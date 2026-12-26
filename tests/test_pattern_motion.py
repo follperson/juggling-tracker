@@ -169,9 +169,9 @@ def test_motion_on_replay_only_between_returns_does_not_reclassify_or_recount(tm
         assert (plain / file).read_bytes() == (trial / file).read_bytes()
 
 
-@pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.parametrize("spare", [None, (.95, .59), (.5, .49)])
 def test_live_motion_waits_for_returns_and_clears_before_the_restart(
-    tmp_path, monkeypatch, interrupted,
+    tmp_path, monkeypatch, spare,
 ):
     from juggletrack.pipeline import live
 
@@ -179,12 +179,13 @@ def test_live_motion_waits_for_returns_and_clears_before_the_restart(
     write_test_video(video, n_frames=490)
     restart = 255
     first = sequence()
-    if interrupted:
-        # Stop mid-exchange. A spare rises outside the old throws after
-        # two frames at hand height. It must not bring the cue back.
+    if spare is not None:
+        # Stop mid-exchange. A spare rises after two frames at hand height,
+        # either outside the throws or in the middle of the old flight.
+        x, y = spare
         first = [p for p in first if p.frame_idx <= 119]
         first.extend(
-            Detection(frame_idx=i, t=i / 30, x=.95, y=.72 if i < 122 else .59)
+            Detection(frame_idx=i, t=i / 30, x=x, y=.72 if i < 122 else y)
             for i in range(120, restart)
         )
     points = first + [
@@ -220,7 +221,7 @@ def test_live_motion_waits_for_returns_and_clears_before_the_restart(
         # No backdating to the first return, and no carryover into the pause.
         assert min(shown) >= 77 and max(shown) < 200
         assert all(frames[offset + i] == [f"Recent: {label}"] for i in shown)
-    if interrupted:
+    if spare is not None:
         # Tolerate one missing frame, then clear without waiting for a refit.
         assert frames[119] and frames[120]
         assert not any(frames[121:restart])

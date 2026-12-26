@@ -45,7 +45,7 @@ the same way as the previous high throw. Losing sight of the ball clears
 the early cue. Once the exchange is complete, the preview allows one
 missed frame. If nothing is clearly above the estimated hand line for
 two frames, the directions disappear until the tracker sees a high
-ball again. A raised hand holding a ball throughout a pause can keep
+ball on a fitted path again. A raised hand holding a ball throughout a pause can keep
 the cue on screen briefly.
 This experimental option requires the live display. It leaves the catch
 count, drop history and saved results unchanged.
