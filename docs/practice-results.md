@@ -357,6 +357,29 @@ three hidden drops as catches. The added checks for hand motion and a
 continuing fall prevented those errors. A hidden miss can still look like
 a successful catch. Default and live counting remain unchanged.
 
+### When a flight ends short of the hand
+
+A camera can pick up the top of a throw and still lose the ball on its
+way down. In one [simulated cascade](../tests/test_noisy_recovery.py),
+the tracker found 60 throws but credited 59 catches. The experimental
+`analyze --recover-noisy-flights` option now follows the missing descent
+to the hand and reports all 60. It needs extra observations on the way
+down and a distinct rethrow. Two landings that rely on the same rethrow
+both stay uncounted.
+
+Across eight simulated 60-throw cascades at each of two noise levels,
+correct reports rose from **470 to 475 of 480** at 0.006 and **465 to
+475 of 480** at 0.008. A match required a unique incoming flight and a
+report within 140 ms of the catch. All previous catch times stayed the
+same. The 15 new reports came 10 to 19 ms early.
+
+With the code fixed, 12 more seeds at both noise levels gave **1,405
+of 1,440** correct reports, up from **1,385**. One run still included
+a duplicate. Recovering two missed landings raised its displayed
+count from 59 to 61 for 60 throws. Check the video before relying on a
+personal best. These simulations do not show how well the option works
+for a new performer. Default and live counting stay unchanged.
+
 ### Leaving the camera on between attempts
 
 In a simulated 60-throw cascade, the offline option recovered five missed
