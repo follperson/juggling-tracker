@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from collections.abc import Callable
 from functools import partial
+from itertools import pairwise
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -372,7 +374,20 @@ def _recover_restarts(
     proposals: list[Arc] | None = None
     arcs = result.arcs
     additions: list[set[int]] = []
+    # A run can split in the middle of a fumble. Only a gap that no
+    # detection link can cross separates another attempt from the drop.
+    breaks: list[float] = []
+    if result.drops:
+        observed = sorted(d.t for d in dets)
+        breaks = [b for a, b in pairwise(observed) if b - a > cfg.link_max_dt]
+    drop_sections = {bisect_right(breaks, drop.t) for drop in result.drops}
     for run in result.runs:
+        if drop_sections:
+            first = bisect_right(breaks, run.start_t)
+            last = bisect_right(breaks, run.end_t)
+            if run.end_reason != "stop" or any(first <= i <= last for i in drop_sections):
+                additions.append(set())
+                continue
         ids = set(run.arc_ids)
         cohort = stable_cohort([a for a in result.arcs if a.id in ids], hand, cfg.resid_tol)
         times = [c.t for c in catches if c.arc_id in ids]
@@ -395,7 +410,7 @@ def _recover_restarts(
     if len(arcs) == len(result.arcs):
         return result
     candidate = _events_from_arcs(arcs, t_last, cfg, hand_line_override=hand)
-    if candidate.drops or len(candidate.runs) != len(result.runs):
+    if candidate.drops != result.drops or len(candidate.runs) != len(result.runs):
         return result
     for old, new, added in zip(result.runs, candidate.runs, additions, strict=True):
         if not added and old != new:
@@ -514,7 +529,7 @@ def analyze_detections(
                 result = candidate
                 event_dets = moving
                 result.meta["parked_flights_recovered"] = len(group.arcs)
-    # Last, on the final flights. The passes above skip a recording that has a drop.
+    # Check the final flights before retrying attempts separated from a drop.
     marked = mark_missed_flights(
         event_dets, result.arcs, result.hand_line_y, cfg.resid_tol, join_short_falls=join_short_falls,
     )
@@ -530,6 +545,14 @@ def analyze_detections(
         meta = result.meta
         result = _events_from_arcs(marked, t_last, cfg, hand_line_override=result.hand_line_y)
         result.meta.update(meta)
+    if revisit and result.drops and len(result.runs) > 1:
+        # Finish identifying losses first. An added flight must neither
+        # hide an existing fall nor turn another landing into a miss.
+        retry = _recover_restarts(result, dets, t_last, cfg, partial(extract, smooth_velocity=True))
+        if retry is not result and mark_missed_flights(
+            event_dets, retry.arcs, retry.hand_line_y, cfg.resid_tol, join_short_falls=join_short_falls,
+        ) == retry.arcs:
+            result = retry
     if whole_recording and cfg.estimate_contact_times and result.runs and result.catches is None:
         from juggletrack.events.contact_motion import timed_catches
 

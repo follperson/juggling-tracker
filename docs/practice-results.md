@@ -372,10 +372,22 @@ a unique flight and a report within 140 ms of its landing. The recordings
 reuse eight noisy sequences, each paired with a clean run in both orders
 and with itself.
 
-The check skips recordings with a reported drop and requires a distinct
-rethrow for each added catch. A hidden slip followed by a throw from the
-same spot can still fool it. These simulations do not establish a gain on
-new performers. Default and live counting stay unchanged.
+A reported drop used to disable this check for the entire recording.
+With a clear pause in ball detections, it can now recover catches in
+a separate run. In one simulation the tracker counted **59 of 60**
+catches instead of **55**, whether the drop came before or after the
+steady run. It counted all 60 when that run was recorded alone.
+
+Across eight simulated steady runs paired with the same dropped attempt,
+the tracker matched **461 of 480** catches in the steady runs, up from
+**437**. Six improved and two tied. Reversing the order gave the same
+results. All existing catch times and drop reports stayed the same.
+No new extra catches appeared.
+
+Each added catch needs a distinct rethrow. A hidden slip followed by a
+throw from the same spot can still fool the tracker. These simulations
+do not establish a gain on new performers. Default and live counting
+stay unchanged.
 
 ### Two throws mistaken for one
 
