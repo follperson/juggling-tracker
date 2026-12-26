@@ -179,3 +179,60 @@ def test_hand_motion_after_a_catch(monkeypatch, matching, case, expected):
     final = analyzer.finalize()
     assert (final.catches_total, final.throws_total) == (expected, expected)
     assert reports == ([0, 1] if expected == 2 else [0, 2, 1])
+
+
+@pytest.mark.parametrize("case, expected", [
+    ("split", [0]),
+    ("crossing", [0]),
+    ("two-positions", [0, 1]),
+    ("parallel", [0, 1]),
+    ("two-apexes", [0, 1]),
+    ("converging", [0, 1]),
+    ("different-path", [0, 1]),
+    ("little-overlap", [0, 1]),
+    ("other-mode", [0, 1]),
+])
+def test_split_descent(monkeypatch, case, expected):
+    # One throw rises through the apex at 1.5 s. A second fit takes
+    # most of its descent and predicts a slightly later hand crossing.
+    def sample(frame, dx=0., dy=0.):
+        t = frame / 25
+        return Detection(frame_idx=frame, t=t, x=.45 + dx, y=.4 + (t - 1.5)**2 + dy)
+
+    def analyze(dets, config, *, whole_recording, join_short_falls=False):
+        early = list(range(25, 41)) + [44, 47]
+        late = [41, 42, 43, 45, 46, 48, 49, 50]
+        if case == "two-positions":
+            late.append(44)
+        if case == "two-apexes":
+            early.remove(36)
+            late.append(36)
+        if case == "little-overlap":
+            early.remove(44)
+        first = fit_arc(points_array([sample(i) for i in early]), arc_id=0)
+        tail = [sample(i, dx=.05 if i == 43 and case == "different-path" else .003, dy=-.004)
+                for i in late]
+        if case == "converging":
+            tail = [sample(i, dx=.012 + .001 * (50 - i), dy=-.004) for i in late]
+        second = fit_arc(points_array(tail), arc_id=1)
+        return SessionResult(arcs=[first, second], hand_line_y=.65, meta={"t_last": now})
+
+    monkeypatch.setattr(realtime, "analyze_detections", analyze)
+    analyzer = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(
+        cadence_frames=1, catch_matching="carry" if case == "other-mode" else "paired",
+        analyze=AnalyzeConfig(min_arcs=1)))
+    analyzer.preview_catches = True
+    reports = []
+    analyzer.on_catch_confirmed = lambda event, arc, hand: reports.append((arc.id, event.t))
+    extra = {"crossing": [45], "parallel": [45, 46]}.get(case, [])
+    now = 2.1
+    analyzer.feed([sample(i, dx=.017) for i in extra], now)
+    for now in (2.2, 2.3):
+        analyzer.feed([], now)
+    assert len(analyzer.pending_catch_times) == len(expected)
+    for now in (3.6, 3.7):
+        analyzer.feed([], now)
+    final = analyzer.finalize()
+    assert [i for i, _ in reports] == expected
+    assert reports[0][1] == pytest.approx(2.)
+    assert (final.catches_total, final.throws_total) == (len(expected), 2)
