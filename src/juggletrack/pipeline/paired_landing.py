@@ -1,7 +1,7 @@
-"""Source evidence for two distinct balls in a rejected parallel fit (live paired mode)."""
+"""Live color evidence for paired landings and low saves."""
 from __future__ import annotations
 
-from collections import deque
+from collections import defaultdict, deque
 from itertools import pairwise
 
 import cv2
@@ -13,7 +13,7 @@ from juggletrack.arcs.fit import SupportedArc, fit_arc, record_members
 from juggletrack.events.catches import hand_line_crossings
 from juggletrack.pipeline.fall_through import FallThrough
 from juggletrack.pipeline.realtime import RealtimeConfig
-from juggletrack.types import Arc, SessionResult
+from juggletrack.types import Arc, Detection, SessionResult
 
 # OpenCV half-degree hue units, as in single-ball registration. Reserve a
 # sentinel for pixels that are too dark or achromatic to supply evidence.
@@ -31,6 +31,69 @@ def _sample(image: np.ndarray, arc: Arc, t: float) -> int:
     return int(image[y, x]) if 0 <= x < w and 0 <= y < h else _UNKNOWN
 
 
+def _overlaps(a: Detection, b: Detection) -> bool:
+    return abs(a.x - b.x) < (a.w + b.w) / 2 and abs(a.y - b.y) < (a.h + b.h) / 2
+
+
+def _turn(path: list[Detection], hand: float, end: float, min_points: int) -> bool:
+    """Require a smooth dip below the hand, braking before the bottom and lifting out."""
+    bottom = max(path, key=lambda p: p.y)
+    down = [p for p in path if p.t <= bottom.t]
+    up = [p for p in path if p.t >= bottom.t]
+    if (min(len(up), len(down)) < max(4, min_points)
+            or bottom.t < end or bottom.y < hand + bottom.h
+            or any(a.y >= b.y for a, b in pairwise(down))
+            or any(a.y <= b.y for a, b in pairwise(up))):
+        return False
+    # A bounce changes direction sharply and slows on the way up.
+    turn = down[-4:] + up[1:4]
+    speeds = [(b.y - a.y) / (b.t - a.t) for a, b in pairwise(turn)]
+    return all(a > b for a, b in pairwise(speeds))
+
+
+def _supported(
+    image: np.ndarray, p: Detection, colors: np.ndarray, floor: float, *, held: bool, last: bool,
+) -> bool:
+    height, width = image.shape
+    x, y = round(p.x * width), round(p.y * height)
+    w, h = round(p.w * width), round(p.h * height)
+    if min(w, h) < 2 or not (0 <= x < width and 0 <= y < height):
+        return False
+    if round(floor * height) <= y:
+        return False
+    mask = cv2.LUT(image[:round(floor * height)], colors)
+    patch = mask[max(0, y - h):y + h + 1, max(0, x - w):x + w + 1]
+    # Fingers can hide the color after the hold. Require it back at
+    # confirmation and veto a second patch falling away below the hand.
+    if (not held or last) and cv2.countNonZero(patch) < w * h / 8:
+        return False
+    patch[:] = 0
+    return cv2.countNonZero(mask[y + h:] if held else mask) < w * h / 4
+
+
+def _still_present(
+    frames: dict[int, list[Detection]], samples: list[tuple[float, np.ndarray]],
+    held: Detection, colors: np.ndarray, hand: float, floor: float,
+) -> bool:
+    """A slip can follow a short hold. Require support up to the decision."""
+    prev = [held]
+    for i, (t, image) in enumerate(samples, 1):
+        # After the hold require the center to stay inside the previous
+        # box. If duplicate proposals diverge, keep the drop.
+        now = [p for p in frames[held.frame_idx + i] if any(
+            abs(p.x - q.x) < q.w / 2 and abs(p.y - q.y) < q.h / 2 for q in prev
+        )]
+        last = i == len(samples)
+        # At the last frame a new descent below the hand is unresolved.
+        if (not now or not all(_overlaps(p, q) for p in prev + now for q in now)
+                or any(p.y + p.h >= floor or abs(t - p.t) > .001 for p in now)
+                or last and max(p.y for p in now) > max(hand, min(p.y for p in prev))
+                or not all(_supported(image, p, colors, floor, held=True, last=last) for p in now)):
+            return False
+        prev = now
+    return True
+
+
 class PairedLanding:
     """Retain a bounded history of small hue maps, never full camera frames."""
 
@@ -39,13 +102,19 @@ class PairedLanding:
         self.fall = FallThrough(config)
         self.recovered: Arc | None = None
         self.history: deque[tuple[float, np.ndarray]] = deque()
+        self.frame_idx = -1
 
-    def observe(self, frame: np.ndarray, t: float) -> None:
+    def observe(self, frame: np.ndarray, t: float, frame_idx: int | None = None) -> None:
+        idx = self.frame_idx + 1 if frame_idx is None else frame_idx
+        if idx != self.frame_idx + 1:
+            self.history.clear()
+        self.frame_idx = idx
         h, w = frame.shape[:2]
         scale = min(1., 480 / max(w, h))
         if scale < 1:
             frame = cv2.resize(frame, (max(1, round(w * scale)), max(1, round(h * scale))))
-        self.fall.observe(frame, t)
+        if self.config.catch_matching == "paired":
+            self.fall.observe(frame, t)
         hue, sat, value = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
         hue[(sat < 60) | (value < 40)] = _UNKNOWN
         if self.history and (t <= self.history[-1][0] or hue.shape != self.history[-1][1].shape):
@@ -54,6 +123,78 @@ class PairedLanding:
         while (self.history[0][0] < t - self.config.window_s
                or len(self.history) * hue.nbytes > 32 * 1024**2):
             self.history.popleft()
+
+    def lifted(self, arc: SupportedArc, miss: float, raw: list[Detection], floor: float) -> bool:
+        """Check one suspected miss from the descent through the confirmation frame."""
+        if not arc.t_start < arc.apex_t() < miss < arc.t_end:
+            return False
+        cfg = self.config.analyze
+        hand = arc.y_at(miss)
+        # Start on the incoming fit a diameter above the crossing. A
+        # different ball can start rising underneath the falling one.
+        start = max((p for p in raw if arc.apex_t() < p.t < miss and p.y + p.h < hand
+                     and (p.t, p.x, p.y) in arc._members), key=lambda p: p.t, default=None)
+        if start is None:
+            return False
+        # Join by frame index. A clock offset of one whole frame could
+        # otherwise pair every detection with the wrong image.
+        count = self.frame_idx - start.frame_idx + 1
+        if not max(2, cfg.min_points) <= count <= len(self.history):
+            return False
+        samples = list(self.history)[-count:]
+        max_gap = min(cfg.link_max_dt, 1.5 * float(np.median(np.diff([t for t, _ in samples]))))
+        frames: dict[int, list[Detection]] = defaultdict(list)
+        for p in raw:
+            if p.frame_idx >= start.frame_idx:
+                frames[p.frame_idx].append(p)
+        spares = [p for p in frames[start.frame_idx] if p.y + p.h >= floor]
+        if any(p.y + p.h >= floor and not any(_overlaps(p, spare) for spare in spares)
+               for p in raw if p.t >= start.t):
+            return False
+
+        if any(not 0 < v - u <= max_gap for (u, _), (v, _) in pairwise(samples)):
+            return False
+        path: list[Detection] = []
+        prev = start
+        returned = None
+        for i, (t, image) in enumerate(samples):
+            # Through the turn even two overlapping proposals are
+            # ambiguous. Never merge them or jump to a different color.
+            boxes = frames[start.frame_idx + i]
+            matches = [p for p in boxes if _overlaps(prev, p)]
+            if len(matches) != 1:
+                return False
+            p = matches[0]
+            # Fail closed if replay boxes and the camera use different clocks.
+            if (abs(p.t - t) > .001 or p.y + p.h >= floor
+                    or any(q is not p and _overlaps(p, q) for q in boxes)
+                    or not (0 <= p.x < 1 and 0 <= p.y < 1)
+                    or i and p.t <= prev.t
+                    or p.t <= arc.t_end and (p.t, p.x, p.y) not in arc._members):
+                return False
+            h, w = image.shape
+            color = int(image[int(p.y * h), int(p.x * w)])
+            if color == _UNKNOWN:
+                return False
+            if i == 0:
+                colors = np.zeros(256, dtype=np.uint8)
+                colors[np.arange(color - _BAND, color + _BAND + 1) % 180] = 1
+            if not colors[color] or not _supported(image, p, colors, floor, held=False, last=False):
+                return False
+            if returned is None:
+                path.append(p)
+                if p.t > arc.t_end and p.y + p.h < hand:
+                    if not _turn(path, hand, arc.t_end, cfg.min_points):
+                        return False
+                    returned = p
+            elif not _overlaps(p, returned) or p.y >= hand:
+                return False
+            elif p.t - returned.t >= cfg.min_duration:
+                if abs(p.y - returned.y) > returned.h / 2 or abs(p.x - returned.x) > returned.w / 2:
+                    return False
+                return _still_present(frames, samples[i + 1:], p, colors, hand, floor)
+            prev = p
+        return False
 
     def recover(self, result: SessionResult, rejected: Arc) -> Arc | None:
         """Retry only a fit with a single detached point on another ball's rise."""

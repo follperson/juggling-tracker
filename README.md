@@ -474,9 +474,27 @@ The check can follow a falling ball briefly hidden by a different-colored
 ball you throw back up. Check the replay carefully if two balls of the
 same color crossed at your hand. The tracker can follow the wrong one.
 If a correction is wrong, keep your first analysis. Use this version or
-newer to read a corrected run. Live counting and the default analysis
-are unchanged.
+newer to read a corrected run. The default analysis is unchanged.
 [Results and limits](docs/practice-results.md#checking-a-fall-to-the-floor)
+
+### When a low save shows up as a drop in live practice
+
+With a fixed camera and balls of different colors, try the live floor
+check. Put a ball on the floor where you practice. If its center is 90%
+of the way down the picture, use 0.90.
+
+```bash
+uv run juggletrack live 0 --check-floor-y 0.90 --out low-save
+```
+
+This experimental check can keep a low dip and lift out of the drop
+total. It follows the same color through the turn and checks for a hold
+before the drop would be confirmed. It adds no catch. A provisional
+warning can still appear. Missing boxes, similar colors, or a blocked
+view can leave the original drop in place. An incorrect floor level or
+an unseen swap can hide a real loss. Leave the option off if you cannot
+see where the ball would land.
+[Results and limits](docs/practice-results.md#live-low-saves)
 
 ### Check a low catch at the end of a take
 

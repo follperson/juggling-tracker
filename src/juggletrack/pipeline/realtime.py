@@ -277,6 +277,8 @@ class RealtimeAnalyzer:
         self._preview_previous: tuple[float, ...] = ()
         self.capture_drop_candidates = False
         self._paired_decisions: list[Arc] = []
+        self._saved_lifts: dict[frozenset[tuple[float, float, float]], float] = {}
+        self.check_lift: Callable[[SupportedArc, float, list[Detection]], bool] | None = None
         self.check_fall: Callable[[Arc, float], bool] | None = None
         self.check_parallel: Callable[[SessionResult, Arc], Arc | None] | None = None
         self.on_catch_confirmed: Callable[[CatchEvent, Arc, float], None] | None = None
@@ -430,7 +432,7 @@ class RealtimeAnalyzer:
     def _analyze(self, *, freeze: float, drop_freeze: float) -> None:
         t0 = time.perf_counter()
         use_members = self.cfg.catch_matching in ("shared", "carry", "paired")
-        token = record_members.set(use_members)
+        token = record_members.set(use_members or self.check_lift is not None)
         self._memory.next_window()
         remembered = step_memory.set(self._memory)
         try:
@@ -839,6 +841,9 @@ class RealtimeAnalyzer:
         """Confirm each loss once, however its fit and hand crossing move."""
         # Keep simultaneous losses distinct. Only confirmations from
         # earlier cycles participate in duplicate detection.
+        if self._saved_lifts:
+            self._saved_lifts = {key: t for key, t in self._saved_lifts.items()
+                                 if t >= self._now - self.cfg.window_s}
         prior = [(d, k) for d, k in self._issued_drops if d.t >= self._now - 2 * self.cfg.window_s]
 
         def reported(drop: DropEvent, fall: _CatchObservation | None) -> bool:
@@ -856,6 +861,15 @@ class RealtimeAnalyzer:
             fall = None if arc is None else _CatchObservation(
                 drop, arc, arc.y_at(drop.t), self._source_frame, self._now)
             if drop.t <= horizon + _CLOCK_EPS_S and not reported(drop, fall):
+                if (self.check_lift is not None and isinstance(arc, SupportedArc)
+                        and drop.signals == ["floor_descent", "periodicity_collapse"]):
+                    # Once settled, a later throw or occlusion must not
+                    # resurrect the same loss. Only reuse exact fit support.
+                    if arc._members in self._saved_lifts:
+                        continue
+                    if self.check_lift(arc, drop.t, self._buffer):
+                        self._saved_lifts[arc._members] = arc.t_end
+                        continue
                 if (self.cfg.catch_matching == "paired" and isinstance(arc, SupportedArc)
                         and drop.signals == ["floor_descent", "periodicity_collapse"]):
                     losses = [k.arc for d, k in prior if k is not None

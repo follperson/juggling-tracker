@@ -1688,6 +1688,11 @@ def live(
         False, "--review-score",
         help="Adjust practice totals after capture stops. Press a to add a missed drop, Enter to finish.",
     ),
+    check_floor_y: float | None = typer.Option(
+        None, min=0, max=1,
+        help="Experimental low save check for colored balls. Enter the height of a resting ball's "
+             "center on the floor as a fraction from the top.",
+    ),
     check_framing: bool = typer.Option(
         False, "--check-framing", help="Experimental webcam warm-up. Z toggles detail, P replays up to two seconds. "
              "Space starts practice.",
@@ -1800,6 +1805,8 @@ def live(
         _check_out_dir(out)
     if catch_events and out is None:
         raise typer.BadParameter("requires --out", param_hint="--catch-events")
+    if check_floor_y is not None and not 0 < check_floor_y < 1:
+        raise typer.BadParameter("use a fraction strictly between 0 and 1", param_hint="--check-floor-y")
     if provisional_drops and drop_timeline is None:
         raise typer.BadParameter("requires --drop-timeline", param_hint="--provisional-drops")
     timeline = None
@@ -1898,6 +1905,7 @@ def live(
             src, detector, config=config,
             display=display, max_frames=max_frames, practice=practice,
             **({"review_score": True} if review_score else {}),
+            **({"check_floor_y": check_floor_y} if check_floor_y is not None else {}),
             **({"check_framing": True} if check_framing else {}),
             **({"preview_catches": True} if preview_catches else {}),
             **({"pattern_motion": True} if pattern_motion else {}),
@@ -1941,8 +1949,11 @@ def live(
         if out is not None:
             with _atomic_report(out / "live_session.json") as temporary:
                 if (practice.primary_runs or practice.removed or practice.has_drop_edits
+                        or check_floor_y is not None
                         or catch_events or catch_matching != CatchMatching.time or profiles or learn_colors_for is not None):
                     report = final.model_dump()
+                    if check_floor_y is not None:
+                        report["check_floor_y"] = check_floor_y
                     if practice.primary_runs:
                         report["primary_runs"] = dict(
                             schema_version=1, records=[r.model_dump() for r in practice.primary_runs],
