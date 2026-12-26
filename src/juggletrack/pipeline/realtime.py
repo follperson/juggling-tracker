@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from itertools import pairwise
 from math import hypot
 from statistics import median
 from typing import Literal, NamedTuple
@@ -28,7 +29,7 @@ import numpy as np
 from pydantic import BaseModel, Field, model_validator
 
 from juggletrack.analyze import AnalyzeConfig, _events_from_arcs, analyze_detections
-from juggletrack.arcs.fit import SupportedArc, record_members
+from juggletrack.arcs.fit import SupportedArc, fit_arc, record_members
 from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import EVENT_RULES, FLOOR_MARGIN
 from juggletrack.events.carry import held_after_loss
@@ -599,11 +600,13 @@ class RealtimeAnalyzer:
             self._confirm_flights("throw", thrown, self._now - freeze)
             accepted = self._confirm_flights("catch", caught, self._now - freeze)
             if self.preview_catches:
-                self._update_preview([
-                    (o.event.t, o.arc.t_end) for o in caught
-                    if o.event.t > self._now - freeze + _CLOCK_EPS_S
+                pending = [
+                    o for o in caught if o.event.t > self._now - freeze + _CLOCK_EPS_S
                     and not any(self._same_event(o, k) for k in self._issued_flights["catch"])
-                ])
+                ]
+                if self.cfg.catch_matching == "paired":
+                    pending = [o for o in pending if not self._split_descent(o, pending)]
+                self._update_preview([(o.event.t, o.arc.t_end) for o in pending])
             if self.on_catch_confirmed is not None:
                 for index in accepted:
                     self.on_catch_confirmed(caught[index].event, caught[index].arc, hand_line)
@@ -967,12 +970,57 @@ class RealtimeAnalyzer:
         return all(max(abs(x - other.x_at(t)), abs(y - other.y_at(t))) <= self.cfg.analyze.resid_tol
                    for _, x, y in rise)
 
+    def _split_descent(self, obs: _CatchObservation, caught: list[_CatchObservation]) -> bool:
+        """An apex-spanning fit and a falling fragment can share one landing."""
+        tail = obs.arc
+        if not isinstance(tail, SupportedArc) or tail.apex_t() >= tail.t_start:
+            return False
+        cfg = self.cfg.analyze
+        for other in caught:
+            whole = other.arc
+            if not (isinstance(whole, SupportedArc)
+                    and whole.t_start < whole.apex_t() < tail.t_start < whole.t_end < tail.t_end
+                    and 0 <= obs.event.t - other.event.t <= self.cfg.event_match_tol
+                    and abs(obs.event.x - other.event.x) <= cfg.resid_tol
+                    and self._same_apex(obs, other, _SAME_APEX_TIME)):
+                continue
+            # Require interleaved samples on a continuous path. Two positions
+            # at one instant can be two genuine catches in the same hand.
+            if sum(t > tail.t_start for t, _, _ in whole._members) < 2:
+                continue
+            points = sorted(whole._members | tail._members)
+            if len(points) < 3 or any(not 0 < b[0] - a[0] <= cfg.link_max_dt
+                                      for a, b in pairwise(points)):
+                continue
+            if any(max(abs(whole.x_at(t) - tail.x_at(t)), abs(whole.y_at(t) - tail.y_at(t)))
+                   > cfg.resid_tol for t, _, _ in points if tail.t_start <= t <= whole.t_end):
+                continue
+            # Only test the joint fit. The earlier report keeps its own
+            # trajectory, contact time and confirmation clock.
+            joint = fit_arc(np.array([(*p, 1.) for p in points]))
+
+            def on_path(t: float, x: float, y: float) -> bool:
+                return max(abs(joint.x_at(t) - x), abs(joint.y_at(t) - y)) <= cfg.resid_tol
+
+            if not all(on_path(*p) for p in points):
+                continue
+            # One crossing frame is possible. Repeated nearby detections
+            # outside the two fits are evidence of a second ball.
+            extra = {d.t for d in self._buffer if tail.t_start <= d.t <= tail.t_end
+                     and d.confidence > 0 and on_path(d.t, d.x, d.y)
+                     and (d.t, d.x, d.y) not in whole._members
+                     and (d.t, d.x, d.y) not in tail._members}
+            if len(extra) < 2:
+                return True
+        return False
+
     def _confirm_flights(self, kind: str, observations: list[_CatchObservation],
                          horizon: float) -> list[int]:
         """Confirm each flight once, however its fit and hand crossing move.
 
-        Only flights confirmed in earlier cycles suppress one, so two balls
-        first seen in the same cycle both count. A ball that leaves the top of
+        Compare times and places only with earlier cycles. In paired mode,
+        also check whether two new fits split a single descent.
+        A ball that leaves the top of
         the frame is fitted once rising and once falling, and the fall stays in
         the window after the rise has left it, so flights are kept for two windows.
         A flight whose fall past the hand was confirmed as a drop is never a catch.
@@ -993,6 +1041,10 @@ class RealtimeAnalyzer:
                 else:
                     retained.append(i)
             accepted = retained
+        if kind == "catch" and self.cfg.catch_matching == "paired":
+            # A rejected landing must never suppress a surviving one.
+            caught = [observations[i] for i in accepted]
+            accepted = [i for i in accepted if not self._split_descent(observations[i], caught)]
         accepted.sort(key=lambda i: observations[i].event.t)
         self._confirmed[kind].extend(observations[i].event.t for i in accepted)
         # Callbacks and returned state may expose mutable events and fits.

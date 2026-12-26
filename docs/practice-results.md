@@ -1,4 +1,4 @@
-# Practice counter results through December 25, 2026
+# Practice counter results through December 26, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -779,6 +779,27 @@ exchange. This smaller replay set differs from the 36 clips above.
 A real low throw with an obscured rise and a noisy descent can resemble
 hand motion. Keeping the source points for each fit also costs processing
 time. The default remains `flight` pending checks on other jugglers.
+
+### When the live count jumps by two for one catch
+
+With `--catch-matching paired`, the live counter now checks whether a
+second landing comes from a fragment of the first ball's descent. The
+samples must interleave and fit one continuous path. Two positions at
+the same instant in the fits, or two flights with observed apexes, keep
+both catches. Two balls that overlap closely while the camera sees only
+one at a time can still be hard to distinguish.
+
+In a simulated 60-throw cascade, the old counter missed one catch and
+counted another twice. Frame 674 confirmed both 20.9174 and 20.9428
+seconds for the same flight. The new count is 59. All 59 distinct
+matches kept their trajectories and confirmation times. The missed
+catch remains. The default `flight` mode still counts the duplicate.
+
+To reproduce, replay detections from
+`simulate_cascade(n_throws=60, noise=.008, seed=31092)` with
+`live --detections` and `--catch-events` against a 1,800-frame,
+640×480 video at 30 fps. This result covers one synthetic sequence.
+It does not establish an improvement on new jugglers.
 
 ### When two different colors land close together
 
