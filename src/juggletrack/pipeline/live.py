@@ -484,11 +484,12 @@ def run_live(
     analyzer.preview_catches = preview_catches
     analyzer.preview_motion = pattern_motion
     paired = None
-    if check_floor_y is not None or analyzer.cfg.catch_matching == "paired":
+    use_paired = config is not None and config.catch_matching == "paired"
+    if use_paired or check_floor_y is not None:
         from juggletrack.pipeline.paired_landing import PairedLanding
 
         paired = PairedLanding(analyzer.cfg)
-        if analyzer.cfg.catch_matching == "paired":
+        if use_paired:
             analyzer.check_parallel = paired.recover
             analyzer.check_fall = paired.fall.continues
         if check_floor_y is not None:
