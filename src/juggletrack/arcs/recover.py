@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Callable
 from itertools import groupby, pairwise
 from math import hypot
 from typing import TYPE_CHECKING
@@ -14,7 +15,7 @@ from juggletrack.arcs.extract import (
     _shared_gravity, assign_detections, crosses_too_fast, dedup_parallel_arcs, filter_static_detections, picture_shape,
 )
 from juggletrack.arcs.fit import fit_arc, points_array
-from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN
+from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, catch_witness_margin
 from juggletrack.events.catches import derive_events, hand_line_crossings, landing_catches
 from juggletrack.types import Arc, Detection, Run, SessionResult
 
@@ -238,8 +239,18 @@ def recover_relinked_flights(
     *, require_rethrow: bool = False,
 ) -> list[Arc]:
     """Keep relinked flights supported by unused points and a break in the fall."""
+    accepted, _ = _relink(arcs, proposals, dets, hand, run, cfg, cohort, require_rethrow=require_rethrow)
+    return accepted
+
+
+def _relink(
+    arcs: list[Arc], proposals: list[Arc], dets: list[Detection], hand: float,
+    run: Run, cfg: AnalyzeConfig, cohort: tuple[float, float, float, float],
+    *, require_rethrow: bool, extend_after: float | None = None,
+) -> tuple[list[Arc], set[int]]:
+    """Return the revised flights and the launches that witnessed their landings."""
     if not run.period_s or not proposals:
-        return arcs
+        return arcs, set()
     observed = [d for d in dets if d.confidence > 0]
     dets = filter_static_detections(observed, cell=cfg.static_cell, max_span_s=cfg.static_max_span_s)
     shape = picture_shape(dets)
@@ -277,6 +288,16 @@ def recover_relinked_flights(
                 or any(b - a > cfg.link_max_dt for a, b in pairwise(times))):
             continue
 
+        if extend_after is not None:
+            # The longer fit must add observations on the way down, not just
+            # extrapolate a different landing from the same noisy apex.
+            start = max(extend_after, trial.apex_t())
+            tail = {
+                d.t for i in support if (d := free[i]).t > start
+                and max(abs(d.x - trial.x_at(d.t)), abs(d.y - trial.y_at(d.t))) <= cfg.resid_tol
+            }
+            if len(tail) < 2:
+                continue
         witnesses = _hand_witnesses(
             trial, hand, roots[1], run.period_s, dets, owners, by_id, cfg,
             restart=run if require_rethrow else None, observations=observed if require_rethrow else None,
@@ -287,7 +308,7 @@ def recover_relinked_flights(
             # Don't choose between competing landings on the strength of
             # one launch. Leave this attempt alone if attribution is unclear.
             if len(witnesses) != 1 or witnesses & used_rethrows:
-                return arcs
+                return arcs, set()
             witness = by_id[next(iter(witnesses))]
             launch, _ = hand_line_crossings(witness, hand)
             if any(0 < launch - c.t < run.period_s
@@ -297,7 +318,68 @@ def recover_relinked_flights(
         accepted = augmented
         for i in support:
             del free[i]
-    return accepted
+    return accepted, used_rethrows
+
+
+def complete_descents(
+    result: SessionResult, dets: list[Detection], run: Run, cfg: AnalyzeConfig,
+    relink: Callable[[], list[Arc]],
+) -> dict[int, Arc]:
+    """Finish uncounted flights inside a steady run, preserving their original IDs."""
+    hand = result.hand_line_y
+    if run.catches < 2 or run.catches == len(run.arc_ids):
+        return {}
+    ids = set(run.arc_ids)
+    own = [a for a in result.arcs if a.id in ids]
+    _, counted = derive_events(own, hand)
+    if len(counted) != run.catches:
+        return {}
+    reported = {c.arc_id for c in counted}
+    cohort = stable_cohort(own, hand, cfg.resid_tol)
+    if cohort is None:
+        return {}
+    first, last = counted[0].t, counted[-1].t
+    tolerance = min(cfg.arc_dedup_traj_tol, 2 * cfg.resid_tol)
+
+    def witness(arcs: list[Arc], old: Arc, longer: Arc) -> int | None:
+        remaining = [a for a in arcs if a.id != old.id]
+        _, launches = _relink(
+            remaining, [longer], dets, hand, run, cfg, cohort,
+            require_rethrow=True, extend_after=old.t_end,
+        )
+        return next(iter(launches), None)
+
+    candidates = []
+    for old in own:
+        if old.id in reported:
+            continue
+        roots = hand_line_crossings(old, hand)
+        if (not roots or not old.t_start < old.apex_t() < old.t_end
+                or roots[1] <= old.t_end + catch_witness_margin(roots[1] - roots[0])
+                or not first < roots[1] < last):
+            continue
+        matches = [
+            a for a in relink() if a.t_end > old.t_end
+            and _same_flight(a, old, cfg.arc_dedup_overlap_frac, tolerance, 5)
+            and (crossing := hand_line_crossings(a, hand)) and first < crossing[1] < last
+        ]
+        if len(matches) == 1:
+            launch = witness(result.arcs, old, matches[0])
+            if launch is not None:
+                candidates.append((old, matches[0].model_copy(update={"id": old.id}), launch))
+
+    # Don't let two landings claim one rethrow, or let two repairs prove each other.
+    uses = Counter(launch for _, _, launch in candidates)
+    changing = {old.id for old, _, _ in candidates}
+    changes = {old.id: new for old, new, launch in candidates
+               if uses[launch] == 1 and launch not in changing}
+    if len(changes) > 1:
+        # Recheck ownership of the observations with all replacements in place.
+        combined = [changes.get(a.id, a) for a in result.arcs]
+        for old, new, launch in candidates:
+            if old.id in changes and witness(combined, old, new) != launch:
+                return {}
+    return changes
 
 
 def recover_flat_stitch(

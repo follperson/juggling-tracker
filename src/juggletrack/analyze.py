@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from bisect import bisect_right
 from collections.abc import Callable
-from functools import partial
+from functools import cache, partial
 from itertools import pairwise
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -421,6 +421,40 @@ def _recover_restarts(
     return _preserve_reports(result, candidate, set().union(*additions), dets, cfg)
 
 
+def _restore_truncated_flights(
+    result: SessionResult, dets: list[Detection], t_last: float, cfg: AnalyzeConfig,
+    relink: Callable[[], list[Arc]], *, join_short_falls: bool,
+) -> SessionResult:
+    """Accept longer descents only if the existing runs, reports and fall checks agree."""
+    from juggletrack.arcs.parked_fall import mark_parked_fall
+    from juggletrack.arcs.recover import complete_descents
+
+    changes: dict[int, Arc] = {}
+    for run in result.runs:
+        changes.update(complete_descents(result, dets, run, cfg, relink))
+    if not changes:
+        return result
+
+    hand = result.hand_line_y
+    arcs = [changes.get(a.id, a) for a in result.arcs]
+    candidate = _events_from_arcs(arcs, t_last, cfg, hand_line_override=hand)
+    if candidate.drops or len(candidate.runs) != len(result.runs):
+        return result
+    for old, new in zip(result.runs, candidate.runs, strict=True):
+        added = len(changes.keys() & set(old.arc_ids))
+        if not added and old != new:
+            return result
+        if (new.arc_ids != old.arc_ids or new.throws != old.throws or new.catches != old.catches + added
+                or (new.start_t, new.end_t, new.end_reason) != (old.start_t, old.end_t, old.end_reason)):
+            return result
+
+    # New descents change which observations are still free to reveal a fall.
+    marked = mark_missed_flights(dets, arcs, hand, cfg.resid_tol, join_short_falls=join_short_falls)
+    if marked != arcs or (len(candidate.runs) == 1 and mark_parked_fall(candidate, dets, cfg) != arcs):
+        return result
+    return _preserve_reports(result, candidate, set(changes), dets, cfg)
+
+
 def analyze_detections(
     dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True,
     recover_merged_flights: bool = True, rejected_parallel: list[Arc] | None = None,
@@ -453,6 +487,8 @@ def analyze_detections(
     if whole_recording:
         # Counted first without second balls, so that these can only add to the count.
         whole = partial(extract, joined_pairs=joined_pairs)
+        if revisit:
+            relink = cache(partial(whole, smooth_velocity=True))
         initial = (whole(before_stitch=before_stitch, before_gravity=before_gravity, used=used)
                    if revisit else whole(used=used))
     else:
@@ -495,14 +531,12 @@ def analyze_detections(
         if cfg.recover_stable_apexes:
             result = _supplement_stable_run(result, dets, t_last, cfg)
         # Complete ordinary recovery first so the second pass cannot replace it.
-        if cfg.recover_noisy_flights and recover_merged_flights:
-            result = _supplement_stable_run(
-                result, dets, t_last, cfg, relink=partial(whole, smooth_velocity=True),
-            )
+        if revisit:
+            result = _supplement_stable_run(result, dets, t_last, cfg, relink=relink)
     if revisit and result.runs:
         repaired = _undo_flat_stitch(result, before_stitch, dets, t_last, cfg)
         if repaired is result and len(result.runs) > 1 and not result.drops:
-            repaired = _recover_restarts(result, dets, t_last, cfg, partial(whole, smooth_velocity=True))
+            repaired = _recover_restarts(result, dets, t_last, cfg, relink)
         result = repaired
     if before_gravity:
         from juggletrack.arcs.recover import crossing_flights, witnessed_cascade
@@ -553,6 +587,10 @@ def analyze_detections(
             event_dets, retry.arcs, retry.hand_line_y, cfg.resid_tol, join_short_falls=join_short_falls,
         ) == retry.arcs:
             result = retry
+    if revisit and result.runs and not result.drops and not missed:
+        result = _restore_truncated_flights(
+            result, event_dets, t_last, cfg, relink, join_short_falls=join_short_falls,
+        )
     if whole_recording and cfg.estimate_contact_times and result.runs and result.catches is None:
         from juggletrack.events.contact_motion import timed_catches
 

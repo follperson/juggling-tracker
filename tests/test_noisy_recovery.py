@@ -582,3 +582,74 @@ def test_parked_fall_needs_one_unambiguous_path_from_hand_to_bounce(case):
         assert [d.t for d in result.drops] == pytest.approx([sim.missed_catch_t], abs=.14)
     else:
         assert result == ordinary
+
+
+def test_noisy_recovery_completes_an_unreported_truncated_descent():
+    sim = simulate_cascade(n_throws=60, noise=.006, seed=3)
+    before = analyze_detections(sim.detections)
+    after = analyze_detections(sim.detections, RECOVERY)
+
+    original = reported_catches(before)
+    recovered = reported_catches(after)
+    assert len(original) == 59
+    assert len(recovered) == 60
+    assert after.meta["noisy_flights_recovered"] == 1
+    assert all(c in recovered for c in original)
+    added, = [c for c in recovered if c not in original]
+    assert added.t == pytest.approx(sim.catch_times[32], abs=.05)
+    assert before.drops == after.drops == []
+    old_run, = before.runs
+    new_run, = after.runs
+    assert (old_run.start_t, old_run.end_t, old_run.end_reason, old_run.throws, old_run.arc_ids) == (
+        new_run.start_t, new_run.end_t, new_run.end_reason, new_run.throws, new_run.arc_ids,
+    )
+    for old, new in zip(before.arcs, after.arcs, strict=True):
+        assert old.id == new.id
+        if old.id == added.arc_id:
+            assert old.t_end < new.t_end
+        else:
+            assert old == new
+
+
+@pytest.mark.parametrize("substitute", ["hidden", "shifted", "visible"])
+def test_noisy_recovery_requires_the_rethrow_after_a_truncated_descent(substitute):
+    sim = simulate_cascade(n_throws=60, noise=.006, seed=3)
+    target = 32
+    t = sim.catch_times[target]
+    flight = scheduled_flight(sim.params, target, sim.throw_times[target], caught=False)
+    rethrow = sim.throw_times[target + sim.params.n_balls]
+    detections = []
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if ball == flight.ball_id and rethrow <= d.t <= rethrow + flight.dur:
+            if substitute != "shifted":
+                continue
+            d = d.model_copy(update={"x": d.x + .06})
+        detections.append(d)
+    if substitute == "visible":
+        for i in range(1, 7):
+            time = t + i / 30
+            x, y = flight.pos(time, sim.params)
+            detections.append(Detection(t=time, frame_idx=round(time * 30), x=x, y=y))
+    detections.sort(key=lambda d: d.t)
+
+    result = analyze_detections(detections, RECOVERY)
+    assert all(abs(c.t - t) > .14 for c in reported_catches(result))
+    if substitute == "visible":
+        assert result.drops
+
+
+def test_noisy_recovery_abstains_when_truncated_flights_share_a_rethrow(monkeypatch):
+    from juggletrack.arcs import recover
+
+    original = recover._relink
+
+    def shared_witness(*args, **kwargs):
+        accepted, launches = original(*args, **kwargs)
+        return accepted, {0} if launches else launches
+
+    sim = simulate_cascade(n_throws=60, noise=.006, seed=1)
+    assert len(reported_catches(analyze_detections(sim.detections, RECOVERY))) == 60
+    monkeypatch.setattr(recover, "_relink", shared_witness)
+    result = analyze_detections(sim.detections, RECOVERY)
+    assert len(reported_catches(result)) == 58
+    assert all(abs(c.t - sim.catch_times[i]) > .14 for i in (8, 46) for c in reported_catches(result))

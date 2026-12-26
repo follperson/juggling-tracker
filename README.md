@@ -542,6 +542,13 @@ count falls short. In a steady run with at least 12 counted catches and
 no reported drop, it follows each ball through crossings using a longer
 stretch of motion.
 
+Sometimes the tracker follows a ball past the top of its throw but loses
+it before it reaches your hand. In a recording with no reported drops,
+this option can finish the flight using extra points on the way down
+and a clear rethrow from the same spot. It keeps the original throw
+count and all previously reported catch times.
+[Simulated examples](docs/practice-results.md#when-a-flight-ends-short-of-the-hand)
+
 You can leave the camera running between attempts. The tracker looks for
 missed catches inside steady runs. It needs counted catches on both sides
 and a distinct rethrow from the same spot. If you drop a ball, the check
