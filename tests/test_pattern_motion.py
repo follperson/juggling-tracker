@@ -180,10 +180,11 @@ def test_live_motion_waits_for_returns_and_clears_before_the_restart(
     restart = 255
     first = sequence()
     if interrupted:
-        # Stop mid-exchange. A ball carried at hand height remains in view.
+        # Stop mid-exchange. A spare rises outside the old throws after
+        # two frames at hand height. It must not bring the cue back.
         first = [p for p in first if p.frame_idx <= 119]
         first.extend(
-            Detection(frame_idx=i, t=i / 30, x=.5 + .01 * (i % 10), y=.72)
+            Detection(frame_idx=i, t=i / 30, x=.95, y=.72 if i < 122 else .59)
             for i in range(120, restart)
         )
     points = first + [

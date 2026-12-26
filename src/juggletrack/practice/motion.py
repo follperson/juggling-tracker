@@ -23,29 +23,45 @@ class MotionCue:
     last_high_id: int | None = None  # local to this analysis window
     pending: Arc | None = None
     hand_y: float | None = None
+    last_high_t: float | None = None
 
-    def visible(
-        self, t: float, points: list[Detection], tol: float, *, previous_top: float = 1.0,
-    ) -> bool:
+    def visible(self, t: float, points: list[Detection], tol: float) -> bool:
         if not self.start_t <= t < self.end_t:
             return False
         # The fit is refreshed less often than the display. A pickup can
         # interrupt a pending throw between two analyses.
         arc = self.pending
-        if arc is None:
-            # Keep a completed exchange through a single missed frame.
-            # Two views with nothing clear of the hands indicate a pause.
-            return (
-                self.hand_y is None or previous_top < self.hand_y - tol
-                or any(p.y < self.hand_y - tol for p in points)
-            )
-        return any(
+        return arc is None or any(
             abs(p.x - arc.x_at(t)) <= tol and abs(p.y - arc.y_at(t)) <= tol for p in points
         )
 
     @property
     def label(self) -> str:
         return "High right, low left" if self.high_right else "High left, low right"
+
+
+@dataclass
+class MotionPreview:
+    """Keep the display responsive between fits without changing the run."""
+
+    previous_top: float = 1.0
+    paused_at: float = -1.0
+
+    def label(
+        self, cue: MotionCue | None, t: float, points: list[Detection], tol: float,
+    ) -> str | None:
+        previous = self.previous_top
+        self.previous_top = min((p.y for p in points), default=1.0) if cue else 1.0
+        if cue is None or not cue.visible(t, points, tol):
+            return None
+        if cue.pending is None and cue.hand_y is not None:
+            # Allow one missed frame during a completed exchange.
+            if min(previous, self.previous_top) >= cue.hand_y - tol:
+                self.paused_at = t
+            # A raised hand alone must not bring the old label back.
+            if cue.last_high_t is None or cue.last_high_t <= self.paused_at:
+                return None
+        return cue.label
 
 
 def _distance(a: Detection, b: Detection) -> float:
@@ -327,4 +343,7 @@ def recent_motion(
     end = min(flight.landing_t + run.period_s, run.end_t + cfg.link_max_dt, seen + cfg.link_max_dt)
     if now >= end:
         return None
-    return MotionCue(now, end, cue.high_right, cue.last_high_id, pending, pattern.hand_line_y)
+    return MotionCue(
+        now, end, cue.high_right, cue.last_high_id, pending,
+        hand_y=pattern.hand_line_y, last_high_t=seen,
+    )

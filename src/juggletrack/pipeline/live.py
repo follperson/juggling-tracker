@@ -30,6 +30,7 @@ from juggletrack.pipeline.draw import (
 from juggletrack.pipeline.drop_timeline import DropTimeline
 from juggletrack.pipeline.framing import LeavingThrows, hands_too_low
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState, RunRecord
+from juggletrack.practice.motion import MotionPreview
 from juggletrack.types import Arc, CatchEvent, Detection
 
 
@@ -509,7 +510,7 @@ def run_live(
     fps_ema = 0.0
     run_history: list[int] = []
     leaving = LeavingThrows()
-    previous_top = 1.0
+    motion = MotionPreview() if pattern_motion else None
     framing_hint = ""
     framing_hint_t = 0.0
     printed_edges: set[str] = set()
@@ -744,13 +745,10 @@ def run_live(
                     hud.append(f"Practice runs: {recent}  best {max(counts)}")
             if color_preview is not None:
                 hud.append(f"Tentative color catches: {color_preview.pending}")
-            if pattern_motion:
+            if motion is not None:
                 cue = analyzer.motion_cue if state.run_active else None
-                if cue is not None and cue.visible(
-                    t, dets, analyzer.cfg.analyze.resid_tol, previous_top=previous_top,
-                ):
-                    hud.append(f"Recent: {cue.label}")
-                previous_top = min((d.y for d in dets), default=1.0) if cue else 1.0
+                if label := motion.label(cue, t, dets, analyzer.cfg.analyze.resid_tol):
+                    hud.append(f"Recent: {label}")
             if edge := leaving.feed(t, dets):
                 if edge not in printed_edges:
                     printed_edges.add(edge)
