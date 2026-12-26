@@ -16,6 +16,33 @@ After source review, the totals rose from 18 to 19 on even frames and from
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
 
+## Live low saves
+
+In one familiar recording a player carried a ball below the estimated
+hand height, lifted it and passed it across. The live paired replay
+reported a drop during the dip. With `--check-floor-y` it reported zero
+drops and kept all 36 catch reports at their original times. A separate
+review of the video showed the ball already in the hand. The floor
+under the hands was obscured, so 0.90 was a test setting. This checks
+one path on one recording.
+
+In 18 simulated low saves at 24, 30 and 60 fps, the optional check
+removed 18 false drops. The other 216 variations kept the original
+confirmations, including slips, bounces, missing evidence and contact
+with the floor before pickup. In two harder tests a ball slipped after
+a brief hold or a similar-colored cuff took its place. An earlier
+version hid those losses. Following the boxes through the decision
+kept both reports. Their estimated times still precede the slips.
+These are controlled replays with supplied boxes, not an accuracy
+estimate on new people.
+
+The check needs continuous support through a turn and a short hold.
+It leaves the original decision alone if the hue history is too short
+(32 MiB limit), frames are missing, or saved detections and camera
+times disagree by more than a millisecond. This can limit coverage at
+high frame rates. It does not restore missed catches or change the
+default counter.
+
 ## Checking a fall to the floor
 
 An incoming ball can cross the estimated hand height and keep falling
