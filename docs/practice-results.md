@@ -221,6 +221,28 @@ share trajectories across orientations, frame rates and colors. They
 don't measure setup time or retries on physical devices. Two similar
 balls crossing the same spot can still hide an exit.
 
+### A light or sign behind the throw
+
+The optional `live --check-framing` warm-up can ask you to step back
+even when the whole throw fits. A light or a mark on the wall can match
+the color of the ball. The preview now ignores a separate patch of that
+color if its outline stays fixed. When the ball is rising near such a
+patch, the preview checks whether the next frame could cut off the ball
+before waiting for it to turn.
+
+In 72 simulated warm-ups with two fully visible throws, unnecessary
+prompts fell from 48 to 16. All 16 remaining prompts were beside
+moving clutter. In 64 further simulations with small marks, sensor
+noise or compression, unnecessary prompts fell from 40 to six.
+Both versions warned on the same 96 of 136 partially clipped pairs
+and all 136 pairs that went fully out of view. The first warning
+stayed on the same frame in every case.
+
+The earlier six turns against a busy background still prompted.
+In three of those, the edge of the drawn ball touched the top row.
+These checks used scripted detections and repeated trajectories.
+Setup time and retries on physical cameras remain unmeasured.
+
 ## Low saves at the end of a take
 
 On eight new **simulated** endings, the tracker reported a drop every time

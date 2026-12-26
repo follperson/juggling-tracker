@@ -264,7 +264,8 @@ def _apex_patch(frame, path: deque[Detection]):
         return None
     vx = w * (point.x - path[0].x) / elapsed
     vy = h * (point.y - path[0].y) / elapsed
-    return frame.shape, region, y, frame[region].copy(), point.t, elapsed / (len(path) - 1), vx, vy
+    return (frame.shape, region, y, frame[region].copy(), point.t, elapsed / (len(path) - 1),
+            vx, vy, h * (path[-2].y - point.y), point.t - path[-2].t)
 
 
 class _ApexStep(NamedTuple):
@@ -285,7 +286,7 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
 
     if patch is None or frame is None:
         return None
-    shape, region, y, before, seen, interval, vx, vy = patch
+    shape, region, y, before, seen, interval, vx, vy, last_rise, last_gap = patch
     if frame.shape != shape:
         return None
     after = frame[region]
@@ -300,11 +301,24 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
 
     # Compare to the ball's own contrast. A fixed brightness cutoff would
     # discard the same faint ball the detector just lost.
+    old, new = (2 * np.max(np.abs(image - color), axis=2) < contrast
+                for image in (before, after))
+    if not old[y, x]:
+        return None
+
+    # A fixed light or mark on the wall can match the ball's color.
+    # Ignore only whole, disconnected shapes with an unchanged outline.
+    # Subtracting the frames directly would cut holes in the moving ball.
+    count, labels = cv2.connectedComponents((old | new).astype(np.uint8))
+    changed = np.zeros(count, dtype=bool)
+    changed[labels[old != new]] = True
+    has_fixed_shapes = not changed[1:].all()
+    moving = changed[labels]
+    if not moving[y, x]:
+        return None
+
     boxes = []
-    for image in (before, after):
-        mask = 2 * np.max(np.abs(image - color), axis=2) < contrast
-        if image is before and not mask[y, x]:
-            return None
+    for mask in (old & moving, new & moving):
         n, _, stats, centers = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
         if n != 2:
             return None
@@ -319,6 +333,16 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
     (a, w, h, size, upper, lower, edge), (b, _, _, other, top, bottom, leading) = boxes
     if not size / 2 < other < 2 * size:
         return None
+    if previous is None and has_fixed_shapes and top < upper:
+        # Before delaying an exit near clutter, check for a clipped peak
+        # one frame ahead. Use the two latest rises to estimate acceleration.
+        gap = t - seen
+        if gap <= 0 or last_gap <= 0:
+            return None
+        rise = upper - top
+        acceleration = 2 * (last_rise / last_gap - rise / gap) / (last_gap + gap)
+        if top - rise + acceleration * gap**2 <= 0:
+            return None
     dx, dy = b - a
     # A static spot uncovered by a disappearing ball can shift its
     # centroid, but cannot extend the outline into new pixels.
