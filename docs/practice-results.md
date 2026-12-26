@@ -1102,6 +1102,19 @@ The display can also come on earlier for a carried return. These
 simulations measure when the directions appear on screen. They cannot
 establish accuracy on a new performer.
 
+### Pausing after a completed exchange
+
+In 24 simulated interruptions at 30 fps, the live directions used to
+stay on screen for five frames after the last throw disappeared.
+Checking the current and preceding frames reduced that to one frame
+in 18 playbacks. Four with raised hands and two fresh starts with
+carried returns still showed five. These playbacks repeat the same six
+interruptions in both directions, with and without a preceding cascade.
+
+All 260 catch confirmations kept their original times. The six switch
+times above were unchanged. This tests the optional preview on scripted
+detections. A held ball can still look like a low return.
+
 ## Comparing marked pattern changes with the tracker
 
 On a familiar mixed-pattern recording, the reviewer had marked 19 frames as

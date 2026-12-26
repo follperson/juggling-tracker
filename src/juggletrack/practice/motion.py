@@ -22,14 +22,24 @@ class MotionCue:
     high_right: bool
     last_high_id: int | None = None  # local to this analysis window
     pending: Arc | None = None
+    hand_y: float | None = None
 
-    def visible(self, t: float, points: list[Detection], tol: float) -> bool:
+    def visible(
+        self, t: float, points: list[Detection], tol: float, *, previous_top: float = 1.0,
+    ) -> bool:
         if not self.start_t <= t < self.end_t:
             return False
         # The fit is refreshed less often than the display. A pickup can
         # interrupt a pending throw between two analyses.
         arc = self.pending
-        return arc is None or any(
+        if arc is None:
+            # Keep a completed exchange through a single missed frame.
+            # Two views with nothing clear of the hands indicate a pause.
+            return (
+                self.hand_y is None or previous_top < self.hand_y - tol
+                or any(p.y < self.hand_y - tol for p in points)
+            )
+        return any(
             abs(p.x - arc.x_at(t)) <= tol and abs(p.y - arc.y_at(t)) <= tol for p in points
         )
 
@@ -315,4 +325,6 @@ def recent_motion(
         return None
     # Give the next exchange at most one beat after this landing.
     end = min(flight.landing_t + run.period_s, run.end_t + cfg.link_max_dt, seen + cfg.link_max_dt)
-    return MotionCue(now, end, cue.high_right, cue.last_high_id, pending) if now < end else None
+    if now >= end:
+        return None
+    return MotionCue(now, end, cue.high_right, cue.last_high_id, pending, pattern.hand_line_y)
