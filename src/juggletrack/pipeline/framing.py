@@ -269,7 +269,7 @@ def _apex_patch(frame, path: deque[Detection]):
     vx = w * (point.x - path[0].x) / elapsed
     vy = h * (point.y - path[0].y) / elapsed
     return (frame.shape, region, y, frame[region].copy(), point.t, elapsed / (len(path) - 1),
-            vx, vy, h * (path[-2].y - point.y), point.t - path[-2].t)
+            vx, vy, h * (path[-2].y - point.y), point.t - path[-2].t, point.w * w)
 
 
 class _ApexStep(NamedTuple):
@@ -364,15 +364,30 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
         return None
     old, new = masks
     x = old.shape[1] // 2
-    _, _, y, _, seen, interval, vx, vy, last_rise, last_gap = patch
+    _, _, y, _, seen, interval, vx, vy, last_rise, last_gap, diameter = patch
 
     # A fixed light or mark on the wall can match the ball's color.
-    # Ignore only whole, disconnected shapes with an unchanged outline.
-    # Subtracting the frames directly would cut holes in the moving ball.
+    # Subtracting frames directly would cut holes in the moving ball.
     count, labels = cv2.connectedComponents((old | new).astype(np.uint8))
     changed = np.zeros(count, dtype=bool)
     changed[labels[old != new]] = True
-    has_fixed_shapes = not changed[1:].all()
+    gap = t - (previous.t if previous else seen)
+    # A missing camera frame could hide clipping at the apex.
+    continuous = 0 < gap < 1.5 * interval
+    # A second object can move without crossing the throw. Ignore its
+    # entire outline only if it overlaps itself in both views and stays
+    # clear of the ball's path and the top edge.
+    if continuous and diameter > 0 and np.count_nonzero(changed) > 1:
+        predicted = x + vx * (t - seen)
+        columns = np.arange(old.shape[1])
+        path = ((columns >= min(x, predicted) - diameter)
+                & (columns <= max(x, predicted) + diameter))
+        aside = np.zeros(count, dtype=bool)
+        aside[labels[old & new]] = True
+        aside[labels[0]] = False
+        aside[labels[:, path]] = False
+        changed[aside] = False
+    has_clutter = not changed[1:].all()
     moving = changed[labels]
     if not moving[y, x]:
         return None
@@ -393,10 +408,9 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
     (a, w, h, size, upper, lower, edge), (b, _, _, other, top, bottom, leading) = boxes
     if not size / 2 < other < 2 * size:
         return None
-    if previous is None and has_fixed_shapes and top < upper:
+    if previous is None and has_clutter and top < upper:
         # Before delaying an exit near clutter, check for a clipped peak
         # one frame ahead. Use the two latest rises to estimate acceleration.
-        gap = t - seen
         if gap <= 0 or last_gap <= 0:
             return None
         rise = upper - top
@@ -414,11 +428,6 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
             and dy >= previous.dy + 1 and abs(dx) <= w):
         return _ApexStep(t, dx, dy, bottom, leading, 0, samples, True)
 
-    # When the detector loses a rising ball, a missing image could
-    # conceal the clipped apex. Follow only consecutive camera frames.
-    gap = t - (previous.t if previous else seen)
-    # At one and a half frame intervals the nearest sample is two frames away.
-    continuous = 0 < gap < 1.5 * interval
     along = abs(dx - vx * (t - seen)) <= w / 2
     if previous is None:
         descending = below and dy <= h and abs(dx) <= w

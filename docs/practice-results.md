@@ -267,6 +267,31 @@ These tests replayed repeated paths with scripted detections. They
 measure the advice shown on screen. We haven’t measured retries or time
 to a fully visible run on physical cameras.
 
+### When another object moves beside the ball
+
+A juggler could see the whole throw and still get a “Step back” prompt
+because something the same color moved beside the ball. The optional
+`live --check-framing` warm-up now follows the ball through a missed
+detection if the other shape stays clear of the throw and the top edge.
+The other shape must overlap its own earlier position. The preview still
+needs to see the ball turn back inside the picture.
+
+In the 136 simulated pairs of fully visible throws above, unnecessary
+prompts fell from 22 to six. The remaining six showed about one pixel
+of upward motion when the detector lost the ball. All 136 partial clips
+and all 136 full exits prompted on the same frames as before.
+
+In a further simulation with a moving object beside the throw, false
+prompts fell from 12 to one in 12 clear pairs and from 12 to one in
+12 pairs with just one bad toss. When the objects passed close together,
+nine of 12 clear pairs still prompted. All 24 repeated partial and full
+exits kept their warnings. With camera frames missing, both versions
+warned on eight of 12 clipped pairs.
+
+These comparisons used scripted detections and repeated paths. The
+familiar webcam replay showed no change. We haven't measured setup
+time or retries on physical cameras.
+
 ## Low saves at the end of a take
 
 On eight new **simulated** endings, the tracker reported a drop every time
