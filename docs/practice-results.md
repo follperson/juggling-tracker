@@ -804,24 +804,35 @@ time. The default remains `flight` pending checks on other jugglers.
 
 ### When the live count jumps by two for one catch
 
-With `--catch-matching paired`, the live counter now checks whether a
-second landing comes from a fragment of the first ball's descent. The
-samples must interleave and fit one continuous path. Two positions at
-the same instant in the fits, or two flights with observed apexes, keep
-both catches. Two balls that overlap closely while the camera sees only
-one at a time can still be hard to distinguish.
+With `--catch-matching paired`, the live counter checks whether two
+landings in one update come from a single throw. A short fit to the
+descent can predict a landing either before or after the fit that
+includes the apex. The samples must interleave and fit one continuous
+path. When the descent predicts an earlier landing, the counter also
+checks that the longer fit continues a regular sequence of six
+alternating catches. A separate position in each fit at the same
+instant keeps both catches. Two balls seen only in alternation on
+nearly identical paths can still be hard to distinguish.
 
-In a simulated 60-throw cascade, the old counter missed one catch and
+In one simulated 60-throw cascade, the counter missed one catch and
 counted another twice. Frame 674 confirmed both 20.9174 and 20.9428
-seconds for the same flight. The new count is 59. All 59 distinct
-matches kept their trajectories and confirmation times. The missed
-catch remains. The default `flight` mode still counts the duplicate.
+seconds for the same flight. Paired mode now reports 59. The missed
+catch remains.
+
+In another cascade the short fit predicted the earlier landing.
+Frame 350 confirmed both 10.1413 and 10.1620 seconds for one catch.
+Paired mode now reports 53 catches instead of 54. It kept the fit
+that includes the apex, which followed the ball more closely across
+29 frames. The short fit was slightly closer to the scripted catch
+time of 10.1500 seconds. All 53 distinct matches kept their trajectories
+and confirmation times. Seven catches are still missing.
 
 To reproduce, replay detections from
-`simulate_cascade(n_throws=60, noise=.008, seed=31092)` with
-`live --detections` and `--catch-events` against a 1,800-frame,
-640×480 video at 30 fps. This result covers one synthetic sequence.
-It does not establish an improvement on new jugglers.
+`simulate_cascade(n_throws=60, noise=.008, seed=31092)` and repeat with
+seed `31138`. Use `live --detections` and `--catch-events` against a
+1,800-frame, 640×480 video at 30 fps. The default `flight` mode still
+counts both duplicates. These simulations do not establish an
+improvement on new jugglers.
 
 ### When two different colors land close together
 
