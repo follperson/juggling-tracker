@@ -970,32 +970,62 @@ class RealtimeAnalyzer:
         return all(max(abs(x - other.x_at(t)), abs(y - other.y_at(t))) <= self.cfg.analyze.resid_tol
                    for _, x, y in rise)
 
+    def _interleaved_descent(self, whole: SupportedArc, tail: SupportedArc) -> bool:
+        """Can the two sets of observations describe a single noisy ball?"""
+        whole_times = {t for t, _, _ in whole._members}
+        tail_times = {t for t, _, _ in tail._members}
+        if whole_times & tail_times:
+            return False
+        # Allow one close pair of boxes within each fit at a crossing.
+        # Repeated pairs or well-separated centers suggest two balls.
+        spread = 0.
+        for arc, times in ((whole, whole_times), (tail, tail_times)):
+            points = sorted(arc._members)
+            if len(points) - len(times) > 1:
+                return False
+            if any(hypot(x - u, y - v) > self.cfg.analyze.cluster_merge_dist
+                   for (t, x, y), (s, u, v) in pairwise(points) if t == s):
+                return False
+            spread += max(hypot(x - arc.x_at(t), y - arc.y_at(t)) for t, x, y in points)
+        # Even nearby paths can be distinct if both fits are precise.
+        return all(hypot(whole.x_at(t) - tail.x_at(t), whole.y_at(t) - tail.y_at(t)) <= spread
+                   for t in whole_times | tail_times if tail.t_start <= t <= whole.t_end)
+
     def _split_descent(self, obs: _CatchObservation, caught: list[_CatchObservation]) -> bool:
         """An apex-spanning fit and a falling fragment can share one landing."""
         tail = obs.arc
-        if not isinstance(tail, SupportedArc) or tail.apex_t() >= tail.t_start:
+        if not isinstance(tail, SupportedArc) or not tail._members or tail.apex_t() >= tail.t_start:
             return False
         cfg = self.cfg.analyze
         for other in caught:
             whole = other.arc
             if not (isinstance(whole, SupportedArc)
                     and whole.t_start < whole.apex_t() < tail.t_start < whole.t_end < tail.t_end
-                    and 0 <= obs.event.t - other.event.t <= self.cfg.event_match_tol
-                    and abs(obs.event.x - other.event.x) <= cfg.resid_tol
-                    and self._same_apex(obs, other, _SAME_APEX_TIME)):
+                    and abs(obs.event.t - other.event.t) <= self.cfg.event_match_tol
+                    and abs(obs.event.x - other.event.x) <= cfg.resid_tol):
                 continue
-            # Require interleaved samples on a continuous path. Two positions
-            # at one instant can be two genuine catches in the same hand.
-            if sum(t > tail.t_start for t, _, _ in whole._members) < 2:
+            if len({t for t, _, _ in whole._members if t > tail.t_start}) < 2:
                 continue
             points = sorted(whole._members | tail._members)
-            if len(points) < 3 or any(not 0 < b[0] - a[0] <= cfg.link_max_dt
-                                      for a, b in pairwise(points)):
+            if len(points) < 3 or any(b[0] - a[0] > cfg.link_max_dt for a, b in pairwise(points)):
                 continue
-            if any(max(abs(whole.x_at(t) - tail.x_at(t)), abs(whole.y_at(t) - tail.y_at(t)))
-                   > cfg.resid_tol for t, _, _ in points if tail.t_start <= t <= whole.t_end):
-                continue
-            # Only test the joint fit. The earlier report keeps its own
+            early = obs.event.t < other.event.t
+            if early:
+                # A short fit can predict an earlier landing. Discard it
+                # only on the next beat of an established cascade.
+                if not self._regular_cascade_support(other, self._issued_flights["catch"]):
+                    continue
+                if not self._interleaved_descent(whole, tail):
+                    continue
+            else:
+                if not self._same_apex(obs, other, _SAME_APEX_TIME):
+                    continue
+                if any(a[0] == b[0] for a, b in pairwise(points)):
+                    continue
+                if any(max(abs(whole.x_at(t) - tail.x_at(t)), abs(whole.y_at(t) - tail.y_at(t)))
+                       > cfg.resid_tol for t, _, _ in points if tail.t_start <= t <= whole.t_end):
+                    continue
+            # Only test the joint fit. The apex-spanning report keeps its
             # trajectory, contact time and confirmation clock.
             joint = fit_arc(np.array([(*p, 1.) for p in points]))
 
@@ -1004,13 +1034,24 @@ class RealtimeAnalyzer:
 
             if not all(on_path(*p) for p in points):
                 continue
-            # One crossing frame is possible. Repeated nearby detections
-            # outside the two fits are evidence of a second ball.
+            if early:
+                # Compare the extrapolated apex with the observed joint path.
+                # Both original fits must follow it throughout their support.
+                if joint.ay <= 0 or not whole.t_start < joint.apex_t() < tail.t_start:
+                    continue
+                combined = other._replace(arc=joint)
+                if not all(self._same_apex(o, combined, _SAME_APEX_TIME) for o in (obs, other)):
+                    continue
+                if not all(on_path(t, a.x_at(t), a.y_at(t))
+                           for a in (whole, tail) for t, _, _ in a._members):
+                    continue
+            # For an early landing, any additional detection on the path
+            # is a reason to keep both. Otherwise allow one crossing frame.
             extra = {d.t for d in self._buffer if tail.t_start <= d.t <= tail.t_end
                      and d.confidence > 0 and on_path(d.t, d.x, d.y)
                      and (d.t, d.x, d.y) not in whole._members
                      and (d.t, d.x, d.y) not in tail._members}
-            if len(extra) < 2:
+            if not extra or (not early and len(extra) == 1):
                 return True
         return False
 
@@ -1086,16 +1127,18 @@ class RealtimeAnalyzer:
             and abs(a.arc.x_at(aa) - b.arc.x_at(ba)) <= .03
         )
 
-    def _regular_cascade_support(self, candidate: _CatchObservation) -> bool:
-        """Authorize vanished candidates only within an established regular cascade.
+    def _regular_cascade_support(
+        self, candidate: _CatchObservation, history: list[_CatchObservation],
+    ) -> bool:
+        """Check for the next beat of an established regular cascade.
 
         Six already-issued catches must alternate landing sides, with regular
         cadence. Gravity and rise must agree with their median flight geometry.
         These fixed experimental gates deliberately exclude mixed patterns.
         """
-        if len(self._persistent_recent) < 6:
+        if len(history) < 6:
             return False
-        recent = sorted(self._persistent_recent, key=lambda o: o.event.t)[-6:]
+        recent = sorted(history, key=lambda o: o.event.t)[-6:]
         intervals = [b.event.t - a.event.t for a, b in zip(recent, recent[1:])]
         period = median(intervals)
         if period <= 0 or any(abs(dt - period) > .3 * period for dt in intervals):
@@ -1240,7 +1283,7 @@ class RealtimeAnalyzer:
         ready = current + [o for o in vanished
                            if o.witnesses >= 2 and not o.contradicted
                            and o.event.t <= ordinary_horizon + _CLOCK_EPS_S
-                           and self._regular_cascade_support(o)]
+                           and self._regular_cascade_support(o, self._persistent_recent)]
         # A bounded lookup suffices: a flight cannot reappear outside its
         # observation window. Full public confirmation times remain available.
         self._persistent_known = [o for o in self._persistent_known

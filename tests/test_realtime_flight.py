@@ -236,3 +236,76 @@ def test_split_descent(monkeypatch, case, expected):
     assert [i for i, _ in reports] == expected
     assert reports[0][1] == pytest.approx(2.)
     assert (final.catches_total, final.throws_total) == (len(expected), 2)
+
+
+def test_paired_keeps_the_full_flight_when_a_noisy_descent_predicts_an_earlier_catch():
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=31138)
+    frames = defaultdict(list)
+    for d in sim.detections:
+        frames[d.frame_idx].append(d)
+    analyzer = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    analyzer.preview_catches = True
+    target = sim.catch_times[19]
+    reports = []
+
+    def confirmed(event, arc, hand):
+        if abs(event.t - target) < .14:
+            reports.append((frame, arc))
+
+    analyzer.on_catch_confirmed = confirmed
+    for frame in range(360):
+        analyzer.feed(frames[frame], frame / 30)
+    # The descent alone predicts 10.141 s. The fit with the observed
+    # apex predicts 10.162 s. Both reach the confirmation horizon together.
+    assert len(reports) == 1
+    issued, arc = reports[0]
+    assert issued == 350
+    assert arc.t_start < arc.apex_t() < arc.t_end
+
+
+@pytest.mark.parametrize("case", [
+    "regular", "cold", "second-ball", "same-frame", "parallel", "two-centers",
+])
+def test_early_fragment_needs_an_alternating_beat_and_one_path(case):
+    from juggletrack.arcs.fit import record_members
+    from juggletrack.types import CatchEvent
+
+    def sample(i, dx=0., dy=0.):
+        t = i / 25
+        # The two parallel throws are individually precise. Elsewhere
+        # the detector jitters enough to explain the gap between fits.
+        noise = 0. if case == "parallel" else .005 * (-1)**i
+        return Detection(frame_idx=i, t=t, x=.4 + dx + noise, y=.4 + (t - 6.5)**2 + dy)
+
+    first = [sample(i) for i in [*range(150, 166), 169, 172]]
+    last = [sample(i, .003, .004) for i in (166, 167, 168, 170, 171, 173, 174, 175)]
+    if case == "same-frame":
+        last.append(sample(169, .003, .004))
+    if case == "two-centers":
+        last.append(sample(171, .018, .004))
+    token = record_members.set(True)
+    try:
+        whole = fit_arc(points_array(first), arc_id=7)
+        tail = fit_arc(points_array(last), arc_id=8)
+    finally:
+        record_members.reset(token)
+
+    def observation(arc, t, x):
+        event = CatchEvent(t=t, x=x, arc_id=arc.id)
+        return realtime._CatchObservation(event, arc, .65, 1, t)
+
+    analyzer = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    if case != "cold":
+        for t in range(1, 7):
+            x = .4 if t % 2 else .6
+            arc = whole.model_copy(update={"id": t, "t_start": t - 1., "t_end": float(t), "cx": x})
+            analyzer._issued_flights["catch"].append(observation(arc, t, x))
+    if case == "second-ball":
+        analyzer._buffer.append(sample(171, .015))
+    earlier = observation(tail, 6.996, .403)
+    full = observation(whole, 7., .4)
+    assert analyzer._split_descent(earlier, [earlier, full]) == (case == "regular")
