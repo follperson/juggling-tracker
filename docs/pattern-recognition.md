@@ -46,9 +46,11 @@ the early cue. Once the exchange is complete, the preview allows one
 missed frame. The directions disappear if nothing is clearly above the
 estimated hand line for two frames. They can also clear when the high
 ball suddenly disappears and the remaining balls barely move above the
-hands. The cue waits for another high ball on a fitted path before it
-returns. Moving your hands apart during a pause can keep the old
-direction on screen briefly.
+hands. To bring the cue back, the tracker checks how far the high ball
+traveled sideways in the time between sightings. A spare held right
+where the ball should reappear can still bring the directions back
+briefly. The tracker checks again as more frames arrive. Moving your
+hands apart during a pause can also keep the old direction on screen.
 
 This experimental option requires the live display. It leaves the catch
 count, drop history and saved results unchanged.

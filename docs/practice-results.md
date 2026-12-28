@@ -1284,6 +1284,23 @@ directions through 18 simulated two-frame gaps in the high throws
 during ongoing motion. A slow return can still resemble a hold. These
 tests do not establish how well the cue works on a new performer.
 
+### A spare held near the last throw
+
+In a separate simulation at 30 fps, the directions cleared after two
+empty frames. When a spare appeared near the expected high throw, the
+old directions came back for 16 frames. Checking horizontal travel
+along the fitted path cut that to zero. When the throw actually
+continued, the directions returned on the first frame back.
+
+We then replayed eight more stops at 24 and 48 fps, with both directions,
+two gap lengths and small position errors. Across the 232 frames from
+the spare's appearance to the end of the clips, the old directions
+appeared on 24 frames, down from 105. Seven stops improved. In the
+eighth, the spare still looked like a moving ball and the directions
+stayed on for 18 frames. Eight continuing throws kept all 218 displayed
+frames. Catch reports and times were identical throughout. These are
+simulations of the optional live preview.
+
 ## Comparing marked pattern changes with the tracker
 
 On a familiar mixed-pattern recording, the reviewer had marked 19 frames as

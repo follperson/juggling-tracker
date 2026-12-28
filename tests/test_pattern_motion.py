@@ -170,7 +170,8 @@ def test_motion_on_replay_only_between_returns_does_not_reclassify_or_recount(tm
 
 
 @pytest.mark.parametrize("spare, delay", [
-    (None, 0), ((.95, .59), 2), ((.5, .49), 2), ((.5, .59), 0),
+    (None, 0), (None, 2), ((.95, .59), 2), ((.5, .49), 2), ((.5, .59), 0),
+    ((.5, .39), 2),  # Parked inside the fit tolerance of the interrupted high throw.
 ])
 def test_live_motion_waits_for_returns_and_clears_before_the_restart(
     tmp_path, monkeypatch, spare, delay,
@@ -190,6 +191,9 @@ def test_live_motion_waits_for_returns_and_clears_before_the_restart(
             Detection(frame_idx=i, t=i / 30, x=x, y=.72 if i < 120 + delay else y)
             for i in range(120, restart)
         )
+    elif delay:
+        # The moving high ball returns on schedule after the same gap.
+        first = [p for p in first if not 120 <= p.frame_idx < 120 + delay]
     points = first + [
         d.model_copy(update={"frame_idx": d.frame_idx + restart, "t": d.t + restart / 30})
         for d in sequence(mirror=True)
@@ -227,9 +231,39 @@ def test_live_motion_waits_for_returns_and_clears_before_the_restart(
         # Tolerate one missing frame, then clear without waiting for a refit.
         assert frames[119] and frames[120]
         assert not any(frames[121:restart])
+    elif delay:
+        assert frames[119] and frames[120] and not frames[121]
+        assert all(frames[122:126])
     before, after = [json.loads((p / "live_session.json").read_text()) for p in (plain, trial)]
     assert before["catch_events"]["confirmations"]
     assert dict(before, last_analysis_ms=0) == dict(after, last_analysis_ms=0)
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+def test_live_motion_rechecks_a_spare_exactly_on_schedule(mirror):
+    from juggletrack.practice.motion import MotionPreview, recent_motion
+
+    preview = MotionPreview()
+    cfg = AnalyzeConfig()
+    points = sequence(mirror=mirror)
+    spare = min((p for p in points if p.frame_idx == 122), key=lambda p: p.y)
+    prefix = [p for p in points if p.frame_idx < 120]
+    cue = recent_motion(analyze_detections(prefix), prefix, cfg, 119 / 30)
+    assert cue is not None
+    assert preview.label(cue, 119 / 30, [p for p in prefix if p.frame_idx == 119], cfg)
+    assert preview.label(cue, 120 / 30, [], cfg)
+    assert not preview.label(cue, 121 / 30, [], cfg)
+
+    # The first sighting looks exactly like a genuine continuation.
+    # By the next fit, the spare has stayed still for three frames.
+    for i in range(122, 126):
+        p = spare.model_copy(update={"frame_idx": i, "t": i / 30})
+        prefix.append(p)
+        if i in (122, 125):
+            cue = recent_motion(analyze_detections(prefix), prefix, cfg, p.t)
+            assert cue is not None
+        label = preview.label(cue, p.t, [p], cfg)
+        assert label == (cue.label if i < 125 else None)
 
 
 @pytest.mark.parametrize("fps", [30, 60])

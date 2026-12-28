@@ -23,7 +23,7 @@ class MotionCue:
     last_high_id: int | None = None  # local to this analysis window
     pending: Arc | None = None
     hand_y: float | None = None
-    last_fitted_high_t: float | None = None
+    high_step: tuple[float, float] | None = None  # observed start and end times
     high_y: float | None = None
     high_speed_x: float = 0.0
 
@@ -78,10 +78,13 @@ class MotionPreview:
             if min(previous, top) >= cue.hand_y - tol or stopped:
                 self.paused_at = t
             # After a pause a spare held high can be in the right area.
-            # Wait for a fresh sighting on a fitted path.
+            # A step across the gap can bring the cue back immediately.
+            # Keep checking until we see motion entirely after the gap.
             if self.paused_at is not None:
-                if cue.last_fitted_high_t is None or cue.last_fitted_high_t <= self.paused_at:
+                if cue.high_step is None or cue.high_step[1] <= self.paused_at:
                     return None
+                if cue.high_step[0] <= self.paused_at:
+                    return cue.label
         self.paused_at = None
         return cue.label
 
@@ -96,6 +99,34 @@ def _on_arc(p: Detection, arc: Arc, tol: float) -> bool:
         and abs(p.x - arc.x_at(p.t)) <= tol
         and abs(p.y - arc.y_at(p.t)) <= tol
     )
+
+
+def _high_step(
+    upper: list[Detection], arc: Arc, tol: float,
+) -> tuple[float, float] | None:
+    """Check travel on the latest uninterrupted stretch of a high throw."""
+    hits = (p for p in upper if _on_arc(p, arc, tol))  # newest first
+    last = next(hits, None)
+    if last is None or last.t != upper[0].t:
+        return None
+    first = last
+    for p in hits:
+        gap = first.frame_idx - p.frame_idx
+        if gap == 1:
+            first = p
+        elif gap > 1:
+            if first is last:  # Only one sighting so far after a gap.
+                first = p
+            break
+    if first is last:
+        return None
+    # Horizontal speed is constant through the apex. Allow less than
+    # a frame of error so a stationary ball cannot supply the step.
+    expected = arc.bx * (last.t - first.t)
+    step = expected / (last.frame_idx - first.frame_idx)
+    if abs(last.x - first.x - expected) < abs(step):
+        return first.t, last.t
+    return None
 
 
 def _separate(
@@ -368,12 +399,11 @@ def recent_motion(
     if now >= end:
         return None
     paths = [a for a in session.arcs if a.id in run.arc_ids]
-    fitted = max(
-        (d.t for d in upper if any(_on_arc(d, a, cfg.resid_tol) for a in paths)),
-        default=None,
-    )
+    upper.sort(key=lambda d: d.t, reverse=True)
+    steps = (_high_step(upper, a, cfg.resid_tol) for a in paths)
+    latest = max((s for s in steps if s is not None), default=None)
     return MotionCue(
         now, end, cue.high_right, cue.last_high_id, pending,
-        hand_y=pattern.hand_line_y, last_fitted_high_t=fitted,
+        hand_y=pattern.hand_line_y, high_step=latest,
         high_y=high, high_speed_x=abs(arc.bx),
     )
