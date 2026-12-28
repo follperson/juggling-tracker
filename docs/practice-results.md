@@ -851,11 +851,26 @@ that includes the apex, which followed the ball more closely across
 time of 10.1500 seconds. All 53 distinct matches kept their trajectories
 and confirmation times. Seven catches are still missing.
 
+In a third simulation, the fit that saw the apex ended five frames
+before the hand. A shorter fit included the two positions on either
+side of the hand line. Both fits put the catch between those same
+frames. Paired mode now keeps the observed crossing when the throws
+follow a regular beat and every frame of the shared descent shows
+one position consistent with both fits.
+
+At frame 338 the count went up by one instead of two. That left 55
+matches in 60 throws. All five misses remained. The retained estimate
+of 9.6876 seconds was about 12 ms early and kept its confirmation
+time. Before confirmation the preview could still show two pending
+catches. In another simulation, two balls crossed during the descent.
+Paired mode still counted the landing at frame 554 twice.
+
 To reproduce, replay detections from
 `simulate_cascade(n_throws=60, noise=.008, seed=31092)` and repeat with
-seed `31138`. Use `live --detections` and `--catch-events` against a
+seeds `31138`, `41208` and `41216`. Use `live --detections` with
+`--catch-matching paired --catch-events` against a
 1,800-frame, 640×480 video at 30 fps. The default `flight` mode still
-counts both duplicates. These simulations do not establish an
+reports duplicates. These simulations do not establish an
 improvement on new jugglers.
 
 ### When two different colors land close together

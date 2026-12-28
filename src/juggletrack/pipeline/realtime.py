@@ -605,7 +605,7 @@ class RealtimeAnalyzer:
                     and not any(self._same_event(o, k) for k in self._issued_flights["catch"])
                 ]
                 if self.cfg.catch_matching == "paired":
-                    pending = [o for o in pending if not self._split_descent(o, pending)]
+                    pending = [pending[i] for i in self._paired_indices(pending, range(len(pending)))]
                 self._update_preview([(o.event.t, o.arc.t_end) for o in pending])
             if self.on_catch_confirmed is not None:
                 for index in accepted:
@@ -1055,6 +1055,64 @@ class RealtimeAnalyzer:
                 return True
         return False
 
+    def _observed_crossing(self, obs: _CatchObservation, other: _CatchObservation) -> bool:
+        """A second fit may see a crossing the first can only extrapolate."""
+        whole, tail = obs.arc, other.arc
+        if not (isinstance(whole, SupportedArc) and isinstance(tail, SupportedArc)
+                and whole.t_start < whole.apex_t() < tail.t_start < whole.t_end
+                and tail.apex_t() < tail.t_start and whole.t_end < obs.event.t
+                and abs(obs.event.x - other.event.x) <= self.cfg.analyze.resid_tol
+                and self._regular_cascade_support(obs, self._issued_flights["catch"])):
+            return False
+        overlap = {t for t, _, _ in whole._members if t > tail.t_start}
+        if len(tail._members) < 2 or len(overlap) < 2:
+            return False
+        # A short descent has an unreliable extrapolated apex. Instead
+        # require both crossings between the same two observed positions.
+        (before, _, y0), (after, _, y1) = sorted(tail._members)[-2:]
+        if not (y0 < obs.hand_line <= y1 and whole.t_end < before
+                and before < obs.event.t <= after and before < other.event.t <= after):
+            return False
+        if not self._interleaved_descent(whole, tail):
+            return False
+
+        # Account for the entire approach. Every sample must agree with
+        # both fits, with no second position or missing frame at the hand.
+        support = {p for p in whole._members if p[0] >= tail.t_start} | tail._members
+        approach = []
+        for d in self._buffer:
+            if not (tail.t_start <= d.t <= after and d.confidence > 0):
+                continue
+            close = [max(abs(d.x - a.x_at(d.t)), abs(d.y - a.y_at(d.t)))
+                     <= self.cfg.analyze.resid_tol for a in (whole, tail)]
+            if any(close):
+                if not all(close) or (d.t, d.x, d.y) not in support:
+                    return False
+                approach.append(d)
+        return len(approach) == len(support) and all(
+            b.frame_idx == a.frame_idx + 1 and 0 < b.t - a.t <= self.cfg.analyze.link_max_dt
+            and b.y > a.y for a, b in pairwise(approach)
+        )
+
+    def _paired_indices(self, observations: list[_CatchObservation],
+                        candidates: list[int] | range) -> list[int]:
+        caught = [observations[i] for i in candidates]
+        keep = [i for i in candidates if not self._split_descent(observations[i], caught)]
+        # The preview may include several more beats. Pair only isolated
+        # neighbors, without letting a rejected fit suppress a survivor.
+        times = {i: observations[i].event.t for i in keep}
+        nearby = {
+            i: [j for j in keep if j != i and abs(times[j] - times[i]) <= self.cfg.event_match_tol]
+            for i in keep
+        }
+        for i, others in nearby.items():
+            if len(others) != 1:
+                continue
+            j = others[0]
+            if nearby[j] == [i] and self._observed_crossing(observations[i], observations[j]):
+                keep.remove(i)
+        return keep
+
     def _confirm_flights(self, kind: str, observations: list[_CatchObservation],
                          horizon: float) -> list[int]:
         """Confirm each flight once, however its fit and hand crossing move.
@@ -1084,8 +1142,7 @@ class RealtimeAnalyzer:
             accepted = retained
         if kind == "catch" and self.cfg.catch_matching == "paired":
             # A rejected landing must never suppress a surviving one.
-            caught = [observations[i] for i in accepted]
-            accepted = [i for i in accepted if not self._split_descent(observations[i], caught)]
+            accepted = self._paired_indices(observations, accepted)
         accepted.sort(key=lambda i: observations[i].event.t)
         self._confirmed[kind].extend(observations[i].event.t for i in accepted)
         # Callbacks and returned state may expose mutable events and fits.
