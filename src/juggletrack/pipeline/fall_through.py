@@ -23,7 +23,9 @@ def _passing_patch(samples: list[_Frame], i: int, arc: Arc, x: float, tol: float
     height, width = image.shape
     y = arc.y_at(t)
     cx, cy = round(x * width), round(y * height)
-    if not (0 <= cx < width and 0 <= cy < height and radius > 0):
+    # The predicted center may be just outside while the last sliver of
+    # the ball is still visible. Require actual border contact in that case.
+    if not (-radius < cx < width + radius and 0 <= cy < height and radius > 0):
         return None
     left, top = max(0, cx - radius), max(0, cy - radius)
     region = np.s_[top:cy + radius, left:cx + radius]
@@ -50,8 +52,40 @@ def _passing_patch(samples: list[_Frame], i: int, arc: Arc, x: float, tol: float
         if found is not None or max(w, h) > radius:
             return None
         touches_side = left + start == 0 if arc.bx < 0 else left + start + w == width
+        if not 0 <= cx < width and not touches_side:
+            return None
         found = (u, v, touches_side)
     return found
+
+
+def _fixed_texture(samples: list[_Frame]) -> bool:
+    """Look for faint stationary detail when moving objects dominate the strong edges."""
+    before = samples[0][1]
+    h, w = before.shape
+    dh, dw = h // 10, w // 10
+    if not dh or not dw:
+        return False
+
+    # A border or scoreboard can stay still during a pan. Check all four
+    # corners inside the border and track the same pixels through every frame.
+    def corners(im: np.ndarray) -> np.ndarray:
+        return np.stack([im[y:y + 2 * dh, x:x + 2 * dw]
+                         for y in (dh, h - 3 * dh) for x in (dw, w - 3 * dw)])
+
+    def detail(im: np.ndarray) -> np.ndarray:
+        return corners(cv2.morphologyEx(im, cv2.MORPH_GRADIENT, None)) >= _CONTRAST / 4
+
+    original = detail(before)
+    fixed = original.copy()
+    for _, image in samples[1:]:
+        fixed &= detail(image) & (corners(cv2.absdiff(before, image)) < _CONTRAST / 4)
+    for early, kept in zip(original, fixed):
+        rows, cols = np.nonzero(kept)
+        # A small fixed icon in each corner is insufficient.
+        if (len(rows) < _MIN_AREA or len(rows) <= np.count_nonzero(early) / 2
+                or np.ptp(rows) < dh or np.ptp(cols) < dw):
+            return False
+    return True
 
 
 def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: float,
@@ -82,9 +116,10 @@ def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: flo
     blocks = np.array_split(original, 4, axis=1)
     side = slice(0, 4 * r) if arc.bx < 0 else slice(-4 * r, None)
     row = int(exit_y * height)
-    edge = np.s_[row:row + 8 * r, side]
+    top = max(0, row - 4 * r)
     previous = samples[0][0]
-    for t, image in samples:
+    steady = True
+    for i, (t, image) in enumerate(samples):
         if t - previous > max_gap:
             return False
         previous = t
@@ -94,18 +129,26 @@ def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: flo
             n = np.count_nonzero(early)
             if n >= _MIN_AREA and np.count_nonzero(both) > n / 2:
                 anchors += 1
-        if anchors < 2:
-            return False
+        steady = steady and anchors >= 2
         if t <= exit_t:
             continue
-        # A save can retreat by the last frame. Require each strip above
-        # the descending ball to clear as it goes. Leave one strip width
-        # for motion blur until the final check of the entire edge.
-        if t >= exit_t + wait:
-            return cv2.absdiff(before[edge], image[edge]).mean() < _CONTRAST / 2
-        bottom = min(int((arc.y_at(t) - arc.y_at(exit_t)) * height) - 4 * r, 8 * r)
-        if bottom > 0 and cv2.absdiff(before[edge][:bottom], image[edge][:bottom]).mean() >= _CONTRAST / 2:
-            return False
+        # A save can retreat by the last frame. Check each strip as the
+        # ball descends, allowing a strip width for blur. Also look above
+        # the exit point for a dark ball being pulled back into the picture.
+        final = t >= exit_t + wait
+        descent = int((arc.y_at(t) - arc.y_at(exit_t)) * height)
+        bottom = 8 * r if final else min(descent - 4 * r, 8 * r)
+        if row + bottom > top:
+            cleared = np.s_[top:row + bottom, side]
+            dark = cv2.subtract(before[cleared], image[cleared])
+            if np.count_nonzero(dark >= _CONTRAST) >= _MIN_AREA:
+                return False
+        if bottom > 0:
+            edge = np.s_[row:row + bottom, side]
+            if cv2.absdiff(before[edge], image[edge]).mean() >= _CONTRAST / 2:
+                return False
+        if final:
+            return steady or _fixed_texture(samples[:i + 1])
     return False
 
 

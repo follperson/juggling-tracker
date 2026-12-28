@@ -889,10 +889,30 @@ estimates and confirmation times. These were mirrored views and frame
 rates of one throw. All 30 secured controls kept their catches, including
 low saves, immediate rethrows and a spare ball below the hand.
 
-The same misses still counted in the wider view. So did the six steeper
-falls in the narrow view and all 18 simulated deflections. A ball that
-slows down, a camera gap or a blank wall can leave too little evidence.
-Two identical balls overlapping at the hand can still fool the check.
+The same misses still counted in the wider view. So did six steeper
+falls in the narrow view. A hidden exchange of two identical balls
+can still fool this check.
+
+### When a ball glances off the hand
+
+A deflected ball can leave the camera's view between frames. Even when
+its predicted center is outside, the last visible part can reach the
+edge. Paired mode now checks for that contact. If the strongest edges
+move with the juggler, the tracker can use faint detail spread across
+all four corners to verify that the camera stayed still. It also checks
+for the ball coming back up from the edge in a last-second save.
+
+On a simulated throw with three deflections, two directions and three
+frame rates, false catch credits fell from 18 to 12. Only the deflection
+that kept most of its downward speed improved. In those six replays the
+count went from 14 to 13. The other 78 reports kept their trajectories
+and times. All 36 immediate rethrows and low saves kept their catches.
+These are variations of one throw with scripted detections.
+
+Keep recording after a miss. In the six corrected replays, the tracker
+would have credited the miss 1.52 to 1.61 seconds after contact. A shorter
+clip, a slower descent or a wall without visible detail can leave the
+outcome uncertain. The check withholds a catch without declaring a drop.
 Paired mode uses up to 32 MiB for contrast alongside its 32 MiB of hue
 maps. At high frame rates the contact can age out before confirmation.
 There is no accuracy estimate for new jugglers. The default stays `flight`.
