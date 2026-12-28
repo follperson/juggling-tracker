@@ -273,8 +273,11 @@ A juggler could see the whole throw and still get a “Step back” prompt
 because something the same color moved beside the ball. The optional
 `live --check-framing` warm-up now follows the ball through a missed
 detection if the other shape stays clear of the throw and the top edge.
-The other shape must overlap its own earlier position. The preview still
-needs to see the ball turn back inside the picture.
+The other shape must overlap its earlier position. The preview needs
+to see the ball still rising after the last detection and then turning
+inside the picture. A first sighting on the way down can hide a clip
+between frames. The check also uses the recent rise to estimate whether
+the peak could cross the top between camera frames.
 
 In the 136 simulated pairs of fully visible throws above, unnecessary
 prompts fell from 22 to six. The remaining six showed about one pixel

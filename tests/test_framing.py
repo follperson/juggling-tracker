@@ -181,6 +181,34 @@ def test_warmup_tracks_the_throw_beside_an_independently_moving_shape(case):
             assert hints.index(True) == 4
 
 
+@pytest.mark.parametrize("fps,radius,frames,heights", [
+    (12, 10, [0, 1, 2, 3, 4, 5], [140, 75, 32, 11, 12, 35]),
+    (15, 8, [0, 1, 2, 3, 5, 6], [96, 55, 26, 9, 11, 30]),
+    (15, 16, [0, 1, 2, 3, 4, 5, 6], [253, 158, 87, 40, 17, 18, 43]),
+    (30, 22, [0, 2, 4, 5, 6, 7, 9, 10], [269, 159, 81, 54, 35, 24, 26, 39]),
+])
+def test_moving_neighbor_cannot_hide_a_clip_between_sightings(fps, radius, frames, heights):
+    import cv2
+
+    # Each parabola cuts the ball off between two visible samples.
+    # The camera can skip the highest point even at a steady cadence.
+    h, w = (800, 900) if radius == 22 else (480, 640)
+    check = FramingCheck()
+    for throw in range(2):
+        for i, (idx, y) in enumerate(zip(frames, heights)):
+            t = throw + idx / fps
+            frame = np.full((h, w, 3), 114, np.uint8)
+            # In one case the light only moves after the ball reappears.
+            shift = int(i >= 5) if radius == 8 else i - 3
+            x = w // 2 + max(24, 2 * radius + 12) + shift
+            cv2.circle(frame, (x, 14), 5, (134,) * 3, -1)
+            cv2.circle(frame, (w // 2, y), radius, (134,) * 3, -1, cv2.LINE_AA)
+            points = [Detection(frame_idx=idx, t=t, x=.5, y=y/h,
+                                w=2*radius/w, h=2*radius/h)] if i < 4 else []
+            hint = check.preview(frame, t, points)
+        assert hint.startswith("Step back" if throw else "Inconclusive")
+
+
 @pytest.mark.parametrize("shape", [(360, 640), (640, 360)])
 @pytest.mark.parametrize("case", ["clip", "clear", "static", "gap", "hidden"])
 def test_slow_rise_reaches_the_top_during_warmup(shape, case):

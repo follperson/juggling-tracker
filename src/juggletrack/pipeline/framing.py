@@ -268,8 +268,12 @@ def _apex_patch(frame, path: deque[Detection]):
         return None
     vx = w * (point.x - path[0].x) / elapsed
     vy = h * (point.y - path[0].y) / elapsed
+    # Earlier dropped frames can inflate the average camera interval.
+    # Only use the box to separate moving shapes at a steady cadence.
+    gaps = [b.t - a.t for a, b in pairwise(path)]
+    diameter = point.w * w if max(gaps) < 1.5 * min(gaps) else 0.
     return (frame.shape, region, y, frame[region].copy(), point.t, elapsed / (len(path) - 1),
-            vx, vy, h * (path[-2].y - point.y), point.t - path[-2].t, point.w * w)
+            vx, vy, h * (path[-2].y - point.y), point.t - path[-2].t, diameter)
 
 
 class _ApexStep(NamedTuple):
@@ -377,7 +381,12 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
     # A second object can move without crossing the throw. Ignore its
     # entire outline only if it overlaps itself in both views and stays
     # clear of the ball's path and the top edge.
-    if continuous and diameter > 0 and np.count_nonzero(changed) > 1:
+    # Only follow a rise past moving clutter. If the first sighting
+    # was already descending, the ball may have clipped between frames.
+    # A descending step stays below the last box until the check ends.
+    separated = False
+    if (continuous and diameter > 0 and np.count_nonzero(changed) > 1
+            and (previous is None or previous.dy < 1)):
         predicted = x + vx * (t - seen)
         columns = np.arange(old.shape[1])
         path = ((columns >= min(x, predicted) - diameter)
@@ -386,6 +395,7 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
         aside[labels[old & new]] = True
         aside[labels[0]] = False
         aside[labels[:, path]] = False
+        separated = np.any(changed & aside)
         changed[aside] = False
     has_clutter = not changed[1:].all()
     moving = changed[labels]
@@ -408,14 +418,19 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
     (a, w, h, size, upper, lower, edge), (b, _, _, other, top, bottom, leading) = boxes
     if not size / 2 < other < 2 * size:
         return None
-    if previous is None and has_clutter and top < upper:
-        # Before delaying an exit near clutter, check for a clipped peak
-        # one frame ahead. Use the two latest rises to estimate acceleration.
-        if gap <= 0 or last_gap <= 0:
+    if separated or (previous is None and has_clutter and top < upper):
+        # Estimate vertical acceleration from the last two detections
+        # and this sighting. A peak can clip between visible frames.
+        elapsed = t - seen
+        if elapsed <= 0 or last_gap <= 0:
             return None
         rise = upper - top
-        acceleration = 2 * (last_rise / last_gap - rise / gap) / (last_gap + gap)
-        if top - rise + acceleration * gap**2 <= 0:
+        acceleration = 2 * (last_rise / last_gap - rise / elapsed) / (last_gap + elapsed)
+        if separated:
+            speed = rise / elapsed + acceleration * elapsed / 2
+            if acceleration <= 0 or speed**2 >= 2 * acceleration * upper:
+                return None
+        elif top - rise + acceleration * gap**2 <= 0:
             return None
     dx, dy = b - a
     # A static spot uncovered by a disappearing ball can shift its
@@ -430,7 +445,7 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
 
     along = abs(dx - vx * (t - seen)) <= w / 2
     if previous is None:
-        descending = below and dy <= h and abs(dx) <= w
+        descending = not separated and below and dy <= h and abs(dx) <= w
         slowing = top < upper and bottom < lower and vy * gap < dy < -1
         if not descending and not (continuous and along and slowing):
             return None
