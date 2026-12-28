@@ -46,6 +46,18 @@ def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False, *, faint=
             if dt <= 0:
                 boxes.append(Detection(frame_idx=len(times), t=t, x=(479-x if mirror else x) / 480,
                                        y=y / 360, w=16 / 480, h=16 / 360))
+            elif scene in ("braked", "uniform", "retrieved", "two"):
+                # The hand redirects the prop toward the side. Only the
+                # freely falling prop accelerates down under gravity.
+                y = 184 + 250 * dt + 490 * dt**2
+                if scene == "uniform":
+                    y = 184 + 350 * dt
+                if scene == "retrieved" and dt > .21:
+                    x = contact_x + outward_speed * (.42 - dt)
+                    y = 184 + 250 * .21 + 490 * .21**2 - 270 * (dt - .21)
+                if scene == "two" and dt >= .15:
+                    cv2.circle(image, (round(x), round(184 + 490 * dt * (dt + .75))),
+                               8, (30, 30, 30), -1)
             elif scene == "pull_back" and dt > .21:
                 x = contact_x + outward_speed * (.42 - dt)
                 y = 184 + 490 * .21 * .96 - 270 * (dt - .21)
@@ -158,3 +170,22 @@ def test_save_that_reverses_above_the_point_of_exit(monkeypatch):
     events, _ = _practice(monkeypatch, "pull_back", 24, faint=True)
     assert len(prior) == 6
     assert events == prior
+
+
+@pytest.mark.parametrize("fps,mirror", [(24, False), (30, True), (60, False)])
+def test_glancing_miss_can_slow_the_descent(monkeypatch, fps, mirror):
+    original, prior = _practice(monkeypatch, "braked", fps, "flight", mirror, faint=True)
+    events, state = _practice(monkeypatch, "braked", fps, mirror=mirror, faint=True)
+    assert len(original) == 6
+    assert events == original[:3] + original[4:]
+    assert state.catches_total == 5
+    assert state.throws_total == prior.throws_total
+    assert state.drops_total == prior.drops_total == 0
+
+
+@pytest.mark.parametrize("scene", ["uniform", "retrieved", "two"])
+def test_deflection_needs_one_accelerating_ball_leaving_the_view(monkeypatch, scene):
+    original, _ = _practice(monkeypatch, scene, mode="flight", faint=True)
+    events, _ = _practice(monkeypatch, scene, faint=True)
+    assert len(original) == 6
+    assert events == original
