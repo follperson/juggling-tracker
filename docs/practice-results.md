@@ -243,6 +243,30 @@ In three of those, the edge of the drawn ball touched the top row.
 These checks used scripted detections and repeated trajectories.
 Setup time and retries on physical cameras remain unmeasured.
 
+### When only the top of the ball leaves the picture
+
+On a slow rise, the camera can cut off part of the ball while its
+center stays in view. With `live --check-framing`, the warm-up now
+looks for the ball’s color moving along the top edge when a detection
+goes missing. It still takes two exits to suggest stepping back.
+
+In the same simulated warm-ups, warnings for partial clipping rose
+from 96 to 136 of 136 pairs. The 40 new warnings split evenly between
+portrait and landscape at 50 or 60 fps. They appeared one or two frames
+after the second throw began to clip. All 136 full exits prompted on
+the same frames. Unnecessary prompts stayed at 22 of 136 clear pairs.
+
+In a further test using boxes cropped to the visible part of the ball,
+warnings rose from zero to 22 of 24 partial clips. The two misses were
+faint balls moving straight up. A separate 720p simulation still missed
+a shallow clip at 60 fps. The familiar webcam replay showed no change.
+Across eight starts into practice, the same eight catches and one drop
+kept their timing each time.
+
+These tests replayed repeated paths with scripted detections. They
+measure the advice shown on screen. We haven’t measured retries or time
+to a fully visible run on physical cameras.
+
 ## Low saves at the end of a take
 
 On eight new **simulated** endings, the tracker reported a drop every time

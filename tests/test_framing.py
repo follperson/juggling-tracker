@@ -151,6 +151,38 @@ def test_warmup_turn_next_to_a_matching_light(shape, case):
             assert hints.index(True) == 4
 
 
+@pytest.mark.parametrize("shape", [(360, 640), (640, 360)])
+@pytest.mark.parametrize("case", ["clip", "clear", "static", "gap", "hidden"])
+def test_slow_rise_reaches_the_top_during_warmup(shape, case):
+    import cv2
+
+    h, w = shape
+    frame = np.empty((h, w, 3), np.uint8)
+    check = FramingCheck()
+    # At 60 fps the center travels too slowly to infer an exit. The
+    # silhouette reaches the top before the last detection disappears.
+    for throw in range(2):
+        for i, y in enumerate((9, 6, 4, 2, 1)):
+            frame.fill(70)
+            t = throw + i / 60
+            x = w // 2 + (i - 3) * 2
+            if case == "clear":
+                y += 4
+            if case == "static":
+                # A false track on a stationary spot, with a separate flash.
+                cv2.circle(frame, (w // 2, 2), 4, (90,) * 3, -1)
+                if i == 4:
+                    cv2.circle(frame, (x + 18, 1), 4, (90,) * 3, -1)
+            elif i < 4 or case != "hidden":
+                cv2.circle(frame, (x, y), 4, (90,) * 3, -1)
+            if i == 4 and case == "gap":
+                t += .08
+            points = [Detection(frame_idx=i, t=t, x=x/w, y=y/h, w=8/w, h=8/h)] if i < 4 else []
+            hint = check.preview(frame, t, points)
+            warn = throw == 1 and i == 4 and case == "clip"
+            assert hint.startswith("Step back" if warn else "Inconclusive")
+
+
 def test_another_path_cannot_push_a_pending_exit_out_of_time_order():
     import cv2
 

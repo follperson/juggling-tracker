@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
-from itertools import groupby
+from itertools import groupby, pairwise
 from math import gcd, hypot
 from typing import NamedTuple
 
@@ -105,14 +105,18 @@ class FramingCheck:
                 self._turn = when, patch, step
         # The pending exit is inside the .35 s gap between exits. A new
         # one cannot replace it or get ahead of it in the deque.
-        if self._turn is None and not detections and len(self._path) == 4:
-            edge = None if _on_the_way(self._path, t, resting) else _exit(self._path, t)
-            if edge and (not self._exits or t - self._exits[-1][0] > .35):
+        if (self._turn is None and not detections and len(self._path) == 4
+                and (not self._exits or t - self._exits[-1][0] > .35)
+                and not _on_the_way(self._path, t, resting)):
+            edge = _exit(self._path, t)
+            if edge:
                 step = _apex_step(self._apex, frame, t) if edge == "top" else None
                 if step is None:
                     self._exits.append((t, edge))
                 else:
                     self._turn = t, self._apex, step
+            elif _clipped_rise(self._path, self._apex, frame, t):
+                self._exits.append((t, "top"))
         self._apex = None
         if len(detections) == 1:
             self._path.append(detections[0])
@@ -279,14 +283,12 @@ class _ApexStep(NamedTuple):
     returned: bool
 
 
-def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _ApexStep | None:
-    """Follow a single, fully visible ball through a missed detection."""
-    import cv2
+def _apex_masks(patch, frame):
     import numpy as np
 
     if patch is None or frame is None:
         return None
-    shape, region, y, before, seen, interval, vx, vy, last_rise, last_gap = patch
+    shape, region, y, before, *_ = patch
     if frame.shape != shape:
         return None
     after = frame[region]
@@ -305,6 +307,64 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
                 for image in (before, after))
     if not old[y, x]:
         return None
+    return old, new
+
+
+def _clipped_rise(path: deque[Detection], patch, frame, t: float) -> bool:
+    """A slow rise can cut the ball off before its center leaves the view."""
+    import cv2
+    import numpy as np
+
+    if patch is None or frame is None:
+        return False
+    shape, _, y, _, seen, interval, vx, *_ = patch
+    last = path[-1]
+    # The visible height shrinks at the edge. Use the box width instead.
+    diameter = last.w * shape[1]
+    if not (0 < t - seen < 1.5 * interval and 0 < y < diameter / 2
+            and (path[0].y - last.y) * shape[0] >= diameter / 2
+            and all(a.t < b.t and a.y > b.y for a, b in pairwise(path))):
+        return False
+    masks = _apex_masks(patch, frame)
+    if masks is None:
+        return False
+    old, new = masks
+    x = old.shape[1] // 2
+    # A lamp may touch the edge too. Only count new border pixels on
+    # the ball itself, close to its expected horizontal position.
+    predicted = x + vx * (t - seen)
+    if not 0 <= predicted <= old.shape[1] - 1:
+        return False
+    edges = []
+    for mask, center in ((old, x), (new, round(predicted))):
+        if not mask[0, center]:
+            return False
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+        label = labels[0, center]
+        if mask is old and labels[y, x] != label:
+            return False
+        left, _, w, h, area = stats[label]
+        edge = labels[0] == label
+        if not (left > 0 and left + w < mask.shape[1] and 3 <= h <= w
+                and diameter / 2 < w < 2 * diameter and 2 * area >= w * h
+                and 2 * np.count_nonzero(edge) > w):
+            return False
+        edges.append(edge)
+    before, after = edges
+    return bool(np.any(before & after) and np.any(after & ~before))
+
+
+def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _ApexStep | None:
+    """Follow a single, fully visible ball through a missed detection."""
+    import cv2
+    import numpy as np
+
+    masks = _apex_masks(patch, frame)
+    if masks is None:
+        return None
+    old, new = masks
+    x = old.shape[1] // 2
+    _, _, y, _, seen, interval, vx, vy, last_rise, last_gap = patch
 
     # A fixed light or mark on the wall can match the ball's color.
     # Ignore only whole, disconnected shapes with an unchanged outline.
