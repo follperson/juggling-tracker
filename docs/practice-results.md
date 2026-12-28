@@ -1202,16 +1202,24 @@ establish accuracy on a new performer.
 
 ### Pausing after a completed exchange
 
-In 24 simulated interruptions at 30 fps, the live directions used to
-stay on screen for five frames after the last throw disappeared.
-Checking the current and preceding frames reduced that to one frame
-in 18 playbacks. Four with raised hands and two fresh starts with
-carried returns still showed five. These playbacks repeat the same six
-interruptions in both directions, with and without a preceding cascade.
+We replayed six scripted interruptions at 30 fps in both directions,
+with and without a preceding cascade. The live directions used to stay
+on screen for five frames after the last throw disappeared. Checking
+for two frames with no ball clearly above the hands cut that to one
+frame in 18 of the 24 replays.
+
+Checking for a raised hold after the high ball vanishes helped in four
+more replays. The old direction cleared after one frame instead of five
+on fresh starts with either raised hands or a carried return. Across
+the 24 stops, stale frames fell from 48 to 32. In two replays with a
+preceding cascade the hands moved far apart and the cue still lasted
+five frames.
 
 All 260 catch confirmations kept their original times. The six switch
-times above were unchanged. This tests the optional preview on scripted
-detections. A held ball can still look like a low return.
+times above were unchanged. The optional preview also kept the same
+directions through 18 simulated two-frame gaps in the high throws
+during ongoing motion. A slow return can still resemble a hold. These
+tests do not establish how well the cue works on a new performer.
 
 ## Comparing marked pattern changes with the tracker
 

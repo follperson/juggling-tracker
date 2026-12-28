@@ -169,9 +169,11 @@ def test_motion_on_replay_only_between_returns_does_not_reclassify_or_recount(tm
         assert (plain / file).read_bytes() == (trial / file).read_bytes()
 
 
-@pytest.mark.parametrize("spare", [None, (.95, .59), (.5, .49)])
+@pytest.mark.parametrize("spare, delay", [
+    (None, 0), ((.95, .59), 2), ((.5, .49), 2), ((.5, .59), 0),
+])
 def test_live_motion_waits_for_returns_and_clears_before_the_restart(
-    tmp_path, monkeypatch, spare,
+    tmp_path, monkeypatch, spare, delay,
 ):
     from juggletrack.pipeline import live
 
@@ -180,12 +182,12 @@ def test_live_motion_waits_for_returns_and_clears_before_the_restart(
     restart = 255
     first = sequence()
     if spare is not None:
-        # Stop mid-exchange. A spare rises after two frames at hand height,
-        # either outside the throws or in the middle of the old flight.
+        # Stop mid-exchange. A spare is already raised or rises after
+        # two frames at hand height.
         x, y = spare
         first = [p for p in first if p.frame_idx <= 119]
         first.extend(
-            Detection(frame_idx=i, t=i / 30, x=x, y=.72 if i < 122 else y)
+            Detection(frame_idx=i, t=i / 30, x=x, y=.72 if i < 120 + delay else y)
             for i in range(120, restart)
         )
     points = first + [
@@ -228,6 +230,24 @@ def test_live_motion_waits_for_returns_and_clears_before_the_restart(
     before, after = [json.loads((p / "live_session.json").read_text()) for p in (plain, trial)]
     assert before["catch_events"]["confirmations"]
     assert dict(before, last_analysis_ms=0) == dict(after, last_analysis_ms=0)
+
+
+@pytest.mark.parametrize("fps", [30, 60])
+def test_live_motion_keeps_a_moving_low_return_when_the_high_ball_disappears(fps):
+    from juggletrack.practice.motion import MotionCue, MotionPreview
+
+    preview = MotionPreview()
+    cue = MotionCue(0, 1, True, hand_y=.69, high_y=.53, high_speed_x=.37)
+    cfg = AnalyzeConfig()
+    for i in range(3):
+        t = i / fps
+        spare = Detection(frame_idx=i, t=t, x=.85, y=.59)
+        # The low ball can travel less than the fit tolerance at 60 fps.
+        low = Detection(frame_idx=i, t=t, x=.6 - .8 * t, y=.63)
+        points = [spare, low]
+        if not i:
+            points.append(Detection(frame_idx=i, t=t, x=.5, y=.39))
+        assert preview.label(cue, t, points, cfg) == cue.label
 
 
 @pytest.mark.parametrize("mirror", [False, True])
