@@ -959,7 +959,20 @@ count went from 14 to 13. The other 78 reports kept their trajectories
 and times. All 36 immediate rethrows and low saves kept their catches.
 These are variations of one throw with scripted detections.
 
-Keep recording after a miss. In the six corrected replays, the tracker
+A brush against the hand can slow the ball's descent and send it
+sideways faster. Paired mode now checks whether the ball still falls
+under the same gravity after contact. The path must fit a fall better
+than a steady carry. If the tracker sees two plausible paths, it keeps
+the catch.
+
+On the same simulations, false credits fell from 12 to six. The middle
+deflection no longer earns a catch in either direction at 24, 30 or
+60 fps. Each replay kept its other 13 catches at the same times. All 36
+rethrows and low saves still counted. The slowest deflection left the
+picture before the ball fell far enough below the hand. It still earned
+a catch.
+
+Keep recording after a miss. In the corrected replays, the tracker
 would have credited the miss 1.52 to 1.61 seconds after contact. A shorter
 clip, a slower descent or a wall without visible detail can leave the
 outcome uncertain. The check withholds a catch without declaring a drop.

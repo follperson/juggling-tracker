@@ -17,8 +17,9 @@ _Frame = tuple[float, np.ndarray]
 
 
 def _passing_patch(samples: list[_Frame], i: int, arc: Arc, x: float, tol: float,
-                   radius: int, max_dt: float) -> tuple[float, float, bool] | None:
-    """One compact moving patch near (x, fitted height), or no evidence."""
+                   radius: int, max_dt: float, *,
+                   slower_y: float | None = None) -> tuple[float, float, bool] | None:
+    """Find one compact patch consistent with either descent, never choose between two."""
     t, image = samples[i]
     height, width = image.shape
     y = arc.y_at(t)
@@ -27,7 +28,9 @@ def _passing_patch(samples: list[_Frame], i: int, arc: Arc, x: float, tol: float
     # the ball is still visible. Require actual border contact in that case.
     if not (-radius < cx < width + radius and 0 <= cy < height and radius > 0):
         return None
-    left, top = max(0, cx - radius), max(0, cy - radius)
+    # Search both paths together so an intervening prop vetoes a match.
+    high = y if slower_y is None else min(y, slower_y)
+    left, top = max(0, cx - radius), max(0, round(high * height) - radius)
     region = np.s_[top:cy + radius, left:cx + radius]
 
     # At high frame rates the preceding ball can cover most of this one.
@@ -47,9 +50,9 @@ def _passing_patch(samples: list[_Frame], i: int, arc: Arc, x: float, tol: float
         if area < _MIN_AREA:
             continue
         u, v = (left + u + .5) / width, (top + v + .5) / height
-        if abs(u - x) > tol or abs(v - y) > tol:
+        if abs(u - x) > tol or v < high - tol or v > y + tol:
             continue
-        if found is not None or max(w, h) > radius:
+        if found is not None or max(w, h) > radius or min(abs(v - y), abs(v - high)) > tol:
             return None
         touches_side = left + start == 0 if arc.bx < 0 else left + start + w == width
         if not 0 <= cx < width and not touches_side:
@@ -152,6 +155,35 @@ def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: flo
     return False
 
 
+def _slower_exit(points: list[tuple[float, float, float]], arc: Arc, crossing: float,
+                 tol: float, min_duration: float) -> bool:
+    """A glancing contact can redirect the ball but cannot change gravity."""
+    descent = [(t, x, y) for t, x, y in points if t >= crossing]
+    if len(descent) < 3:
+        return False
+    start, x0, y0 = descent[0]
+    end, x1, y1 = descent[-1]
+    span = end - start
+    if (span < min_duration or y1 >= arc.y_at(end) - tol
+            or abs(x1 - x0) <= abs(arc.bx) * span + tol):
+        return False
+
+    # Between two sightings, a free ball bows above the straight line
+    # by a known amount. A uniform carry should fit the line better.
+    straight = falling = 0.
+    contact = (crossing, arc.x_at(crossing), arc.y_at(crossing))
+    for t, x, y in [contact, *descent[1:-1]]:
+        f = (t - start) / span
+        line = y0 + (y1 - y0) * f
+        expected = line - arc.ay * (t - start) * (end - t)
+        if abs(x - (x0 + (x1 - x0) * f)) > tol or abs(y - expected) > tol:
+            return False
+        if t > crossing:
+            straight += (y - line) ** 2
+            falling += (y - expected) ** 2
+    return bool(falling < straight)
+
+
 class FallThrough:
     """Short, bounded contrast history for the experimental paired matcher."""
 
@@ -184,6 +216,7 @@ class FallThrough:
         step = median(samples[j][0] - samples[j - 1][0] for j in range(1, end + 1))
         max_gap = min(wait, 1.5 * step)
         points: list[tuple[float, float, float]] = []
+        deflected = at_edge = False
         for i in range(end - 1, len(samples) - 1):
             t = samples[i][0]
             if max(t - samples[i - 1][0], samples[i + 1][0] - t) > max_gap:
@@ -191,19 +224,35 @@ class FallThrough:
             # Anchor two observations on the fit. A graze may change lateral
             # speed, but the ball must keep descending under the fitted gravity.
             x = arc.x_at(t)
+            slower_y = None
             if len(points) >= 2:
-                t0, x0, _ = points[-2]
-                t1, x1, _ = points[-1]
+                t0, x0, y0 = points[-2]
+                t1, x1, y1 = points[-1]
                 x = x1 + (x1 - x0) * (t - t1) / (t1 - t0)
-            patch = _passing_patch(samples, i, arc, x, cfg.resid_tol, radius, wait)
+                if t1 >= crossing:
+                    # Extrapolate the last two sightings with the incoming
+                    # gravity. This allows a change in speed at the hand.
+                    slope = (y1 - y0) / (t1 - t0)
+                    slower_y = y1 + (t - t1) * (slope + arc.ay * (t - t0))
+            patch = _passing_patch(samples, i, arc, x, cfg.resid_tol, radius, wait, slower_y=slower_y)
             if patch is None:
                 return False
             u, v, touches_side = patch
             if points and (v <= points[-1][2] or (u - points[-1][1]) * arc.bx <= 0):
                 return False
+            if at_edge and not touches_side:
+                return False
+            deflected = deflected or arc.y_at(t) - v > cfg.resid_tol
             points.append((t, u, v))
             if touches_side:
+                if v - arc.y_at(crossing) <= 2 * FLOOR_MARGIN:
+                    if not deflected:
+                        return False
+                    # A slower ball can still be visible on the next frame.
+                    at_edge = True
+                    continue
+                if deflected and not _slower_exit(points, arc, crossing, cfg.resid_tol, cfg.min_duration):
+                    return False
                 return (len(points) >= cfg.min_points and t - crossing >= cfg.min_duration
-                        and v - arc.y_at(crossing) > 2 * FLOOR_MARGIN
                         and _clear_background(samples, arc, crossing, cfg.resid_tol, t, v, wait, max_gap))
         return False
