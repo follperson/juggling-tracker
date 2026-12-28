@@ -309,3 +309,86 @@ def test_early_fragment_needs_an_alternating_beat_and_one_path(case):
     earlier = observation(tail, 6.996, .403)
     full = observation(whole, 7., .4)
     assert analyzer._split_descent(earlier, [earlier, full]) == (case == "regular")
+
+
+def test_paired_keeps_the_observed_hand_crossing_in_a_noisy_cascade():
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=41208)
+    frames = defaultdict(list)
+    for d in sim.detections:
+        frames[d.frame_idx].append(d)
+    target = sim.catch_times[18]
+    analyzer = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    analyzer.preview_catches = True
+    reports = []
+
+    def confirmed(event, arc, hand):
+        if abs(event.t - target) < .14:
+            reports.append((frame, event.t, arc))
+
+    analyzer.on_catch_confirmed = confirmed
+    for frame in range(360):
+        analyzer.feed(frames[frame], frame / 30)
+        if frame == 335:
+            assert sum(abs(t - target) < .14 for t in analyzer.pending_catch_times) == 1
+    # The rising fit stops five frames before the hand. Both estimates
+    # fall between frames 290 and 291. Keep the one with both samples.
+    assert len(reports) == 1
+    issued, t, arc = reports[0]
+    assert issued == 338
+    assert t == pytest.approx(9.687644)
+    assert arc.t_start < t < arc.t_end
+
+
+@pytest.mark.parametrize("case", [
+    "observed", "extra", "missing", "cold", "reverse", "same-frame", "third", "other-mode",
+])
+def test_extrapolated_catch_needs_an_unambiguous_observed_crossing(case):
+    from juggletrack.arcs.fit import record_members
+    from juggletrack.types import CatchEvent
+
+    def sample(i, tail):
+        t = (i + .5) / 25
+        # Different curvature changes the extrapolated apex, but both
+        # fits land at 7 s. The short fit sees the actual hand crossing.
+        y = .65 + (t - 7) + (1.2 if tail else 1.) * (t - 7)**2
+        return Detection(frame_idx=i, t=t, x=.4 + .005 * (-1)**i, y=y)
+
+    first = [sample(i, False) for i in [*range(150, 169), 170, 171]]
+    last = [sample(i, True) for i in [169, 172, 173, 174, 175]]
+    if case == "same-frame":
+        last.append(sample(170, True))
+    if case == "reverse":
+        last[2] = last[2].model_copy(update={"y": last[1].y})
+    token = record_members.set(True)
+    try:
+        whole = fit_arc(points_array(first), arc_id=1)
+        tail = fit_arc(points_array(last), arc_id=2)
+    finally:
+        record_members.reset(token)
+
+    def observation(arc, t, x):
+        event = CatchEvent(t=t, x=x, arc_id=arc.id)
+        return realtime._CatchObservation(event, arc, .65, 1, t)
+
+    mode = "flight" if case == "other-mode" else "paired"
+    analyzer = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching=mode))
+    if case != "cold":
+        for t in range(1, 7):
+            x = .4 if t % 2 else .6
+            previous = whole.model_copy(update={"t_start": t - 1., "t_end": float(t), "cx": x})
+            analyzer._issued_flights["catch"].append(observation(previous, t, x))
+    points = first + last
+    if case == "extra":
+        points.append(sample(173, True).model_copy(update={"x": .41}))
+    if case == "missing":
+        points.remove(last[1])
+    analyzer._buffer = sorted(points, key=lambda d: d.t)
+    pair = [observation(tail, 7., .4), observation(whole, 7., .4)]
+    if case == "third":
+        pair.append(observation(whole, 7.01, .42))
+    accepted = analyzer._confirm_flights("catch", pair, 7.1)
+    assert accepted == ([0] if case == "observed" else list(range(len(pair))))
