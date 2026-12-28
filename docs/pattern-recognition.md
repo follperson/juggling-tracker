@@ -43,10 +43,13 @@ while the last high ball is still in the air. For that early preview,
 the tracker looks for a ball about halfway between the hands, traveling
 the same way as the previous high throw. Losing sight of the ball clears
 the early cue. Once the exchange is complete, the preview allows one
-missed frame. If nothing is clearly above the estimated hand line for
-two frames, the directions disappear until the tracker sees a high
-ball on a fitted path again. A raised hand holding a ball throughout a pause can keep
-the cue on screen briefly.
+missed frame. The directions disappear if nothing is clearly above the
+estimated hand line for two frames. They can also clear when the high
+ball suddenly disappears and the remaining balls barely move above the
+hands. The cue waits for another high ball on a fitted path before it
+returns. Moving your hands apart during a pause can keep the old
+direction on screen briefly.
+
 This experimental option requires the live display. It leaves the catch
 count, drop history and saved results unchanged.
 

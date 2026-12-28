@@ -747,7 +747,7 @@ def run_live(
                 hud.append(f"Tentative color catches: {color_preview.pending}")
             if motion is not None:
                 cue = analyzer.motion_cue if state.run_active else None
-                if label := motion.label(cue, t, dets, analyzer.cfg.analyze.resid_tol):
+                if label := motion.label(cue, t, dets, analyzer.cfg.analyze):
                     hud.append(f"Recent: {label}")
             if edge := leaving.feed(t, dets):
                 if edge not in printed_edges:

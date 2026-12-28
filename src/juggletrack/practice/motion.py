@@ -24,6 +24,8 @@ class MotionCue:
     pending: Arc | None = None
     hand_y: float | None = None
     last_fitted_high_t: float | None = None
+    high_y: float | None = None
+    high_speed_x: float = 0.0
 
     def visible(self, t: float, points: list[Detection], tol: float) -> bool:
         if not self.start_t <= t < self.end_t:
@@ -46,17 +48,34 @@ class MotionPreview:
 
     previous_top: float = 1.0
     paused_at: float | None = None
+    possible_hold: tuple[Detection, ...] = ()
 
     def label(
-        self, cue: MotionCue | None, t: float, points: list[Detection], tol: float,
+        self, cue: MotionCue | None, t: float, points: list[Detection], cfg: AnalyzeConfig,
     ) -> str | None:
+        tol = cfg.resid_tol
         previous = self.previous_top
         self.previous_top = min((p.y for p in points), default=1.0) if cue else 1.0
+        held, self.possible_hold = self.possible_hold, ()
         if cue is None or not cue.visible(t, points, tol):
             return None
         if cue.pending is None and cue.hand_y is not None:
-            # Allow one missed frame during a completed exchange.
-            if min(previous, self.previous_top) >= cue.hand_y - tol:
+            # The high throw can vanish while a spare stays above hand
+            # height. Give the throw one frame to reappear. A low return
+            # moving across the screen also keeps the exchange alive.
+            top = self.previous_top
+            stopped = False
+            if cue.high_y is not None and top > cue.high_y:
+                if previous <= cue.high_y and top - previous > cfg.link_max_dist:
+                    self.possible_hold = tuple(sorted(points, key=lambda p: p.x))
+                elif held and len(held) == len(points):
+                    # Compare left to right, allowing jitter but less
+                    # travel than the high throw covers in the same time.
+                    stopped = all(
+                        _distance(a, b) <= min(tol, cue.high_speed_x * (b.t - a.t))
+                        for a, b in zip(held, sorted(points, key=lambda p: p.x))
+                    )
+            if min(previous, top) >= cue.hand_y - tol or stopped:
                 self.paused_at = t
             # After a pause a spare held high can be in the right area.
             # Wait for a fresh sighting on a fitted path.
@@ -356,4 +375,5 @@ def recent_motion(
     return MotionCue(
         now, end, cue.high_right, cue.last_high_id, pending,
         hand_y=pattern.hand_line_y, last_fitted_high_t=fitted,
+        high_y=high, high_speed_x=abs(arc.bx),
     )
