@@ -311,16 +311,20 @@ def test_early_fragment_needs_an_alternating_beat_and_one_path(case):
     assert analyzer._split_descent(earlier, [earlier, full]) == (case == "regular")
 
 
-def test_paired_keeps_the_observed_hand_crossing_in_a_noisy_cascade():
+@pytest.mark.parametrize("seed, index, issue_frame, estimate, observed", [
+    (41208, 18, 338, 9.687644, True),
+    (41216, 34, 554, 16.906272, False),
+])
+def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, estimate, observed):
     from collections import defaultdict
 
     from juggletrack.sim import simulate_cascade
 
-    sim = simulate_cascade(n_throws=60, noise=.008, seed=41208)
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=seed)
     frames = defaultdict(list)
     for d in sim.detections:
         frames[d.frame_idx].append(d)
-    target = sim.catch_times[18]
+    target = sim.catch_times[index]
     analyzer = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
     analyzer.preview_catches = True
     reports = []
@@ -330,17 +334,21 @@ def test_paired_keeps_the_observed_hand_crossing_in_a_noisy_cascade():
             reports.append((frame, event.t, arc))
 
     analyzer.on_catch_confirmed = confirmed
-    for frame in range(360):
+    for frame in range(issue_frame + 22):
         analyzer.feed(frames[frame], frame / 30)
-        if frame == 335:
+        if frame == issue_frame - 3:
             assert sum(abs(t - target) < .14 for t in analyzer.pending_catch_times) == 1
-    # The rising fit stops five frames before the hand. Both estimates
-    # fall between frames 290 and 291. Keep the one with both samples.
     assert len(reports) == 1
     issued, t, arc = reports[0]
-    assert issued == 338
-    assert t == pytest.approx(9.687644)
-    assert arc.t_start < t < arc.t_end
+    assert issued == issue_frame
+    assert t == pytest.approx(estimate)
+    if observed:
+        # Both estimates fall between frames 290 and 291. Keep the fit
+        # with both samples at the hand.
+        assert arc.t_start < t < arc.t_end
+    else:
+        # The two props separate. Keep the fit with the observed apex.
+        assert arc.t_start < arc.apex_t() < arc.t_end < t
 
 
 @pytest.mark.parametrize("case", [
@@ -392,3 +400,57 @@ def test_extrapolated_catch_needs_an_unambiguous_observed_crossing(case):
         pair.append(observation(whole, 7.01, .42))
     accepted = analyzer._confirm_flights("catch", pair, 7.1)
     assert accepted == ([0] if case == "observed" else list(range(len(pair))))
+
+
+@pytest.mark.parametrize("case", [
+    "rising", "lost", "level", "missing", "second", "later", "third", "cold", "default",
+])
+def test_overlap_requires_two_visible_balls_and_one_descent(case):
+    from juggletrack.arcs.fit import record_members
+    from juggletrack.types import CatchEvent
+
+    def falling(i, offset):
+        t = i / 25
+        return Detection(frame_idx=i, t=t, x=.4, y=.4 + (t - 6.5)**2 + offset)
+
+    # Two trajectories meet at 167. From there only one ball descends,
+    # with the two fits taking turns following it to the hand.
+    up = [Detection(frame_idx=i, t=i / 25, x=.41, y=.4 - (i - 167) * .006)
+          for i in range(167, 176)]
+    first = [falling(i, 0.) for i in [*range(150, 166), 167, 171]]
+    last = [falling(i, .003) for i in (166, 168, 169, 170, 172, 173, 174, 175)]
+    token = record_members.set(True)
+    try:
+        whole = fit_arc(points_array(sorted([*first, up[0]], key=lambda d: d.t)), arc_id=1)
+        tail = fit_arc(points_array(last), arc_id=2)
+    finally:
+        record_members.reset(token)
+
+    def observation(arc, t, x):
+        event = CatchEvent(t=t, x=x, arc_id=arc.id)
+        return realtime._CatchObservation(event, arc, .65, 1, t)
+
+    mode = "flight" if case == "default" else "paired"
+    analyzer = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching=mode))
+    if case != "cold":
+        for t in range(1, 7):
+            x = .4 if t % 2 else .6
+            prior = whole.model_copy(update={"t_start": t - 1., "t_end": float(t), "cx": x})
+            analyzer._issued_flights["catch"].append(observation(prior, t, x))
+    if case == "lost":
+        up.pop()
+    if case == "level":
+        up = [p.model_copy(update={"y": .4}) for p in up]
+    points = first + last + up
+    if case == "missing":
+        points.remove(last[3])
+    if case in ("second", "later"):
+        points.append(falling(173 if case == "second" else 176, 0.).model_copy(update={"x": .415}))
+    analyzer._buffer = sorted(points, key=lambda d: d.t)
+    pair = [observation(arc, realtime.hand_line_crossings(arc, .65)[1], .4)
+            for arc in (tail, whole)]
+    if case == "third":
+        pair.append(observation(whole, 7.02, .42))
+    assert analyzer._confirm_flights("catch", pair, 7.1) == (
+        [1] if case == "rising" else list(range(len(pair)))
+    )
