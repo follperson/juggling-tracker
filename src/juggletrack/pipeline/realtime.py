@@ -1055,6 +1055,33 @@ class RealtimeAnalyzer:
                 return True
         return False
 
+    def _shared_approach(
+        self, whole: SupportedArc, tail: SupportedArc, start: float, end: float,
+        *, lookahead: float = 0.,
+    ) -> list[Detection]:
+        """One observed center per frame on both paths, falling toward the hand."""
+        cfg = self.cfg.analyze
+        approach: list[Detection] = []
+        for d in self._buffer:
+            if not (start <= d.t <= end + lookahead and d.confidence > 0):
+                continue
+            close = [max(abs(d.x - a.x_at(d.t)), abs(d.y - a.y_at(d.t))) <= cfg.resid_tol
+                     for a in (whole, tail)]
+            if not any(close):
+                continue
+            # A continuation past the crossing can be a second arrival.
+            key = (d.t, d.x, d.y)
+            if (d.t > end or not all(close)
+                    or (key not in whole._members and key not in tail._members)):
+                return []
+            if approach:
+                prev = approach[-1]
+                if (d.frame_idx != prev.frame_idx + 1 or not 0 < d.t - prev.t <= cfg.link_max_dt
+                        or d.y <= prev.y):
+                    return []
+            approach.append(d)
+        return approach
+
     def _observed_crossing(self, obs: _CatchObservation, other: _CatchObservation) -> bool:
         """A second fit may see a crossing the first can only extrapolate."""
         whole, tail = obs.arc, other.arc
@@ -1079,20 +1106,64 @@ class RealtimeAnalyzer:
         # Account for the entire approach. Every sample must agree with
         # both fits, with no second position or missing frame at the hand.
         support = {p for p in whole._members if p[0] >= tail.t_start} | tail._members
-        approach = []
+        approach = self._shared_approach(whole, tail, tail.t_start, after)
+        return len(approach) == len(support)
+
+    def _one_landing_after_overlap(
+        self, fragment: _CatchObservation, full: _CatchObservation,
+    ) -> bool:
+        """Two fits switch between samples of the same ball as another rises away."""
+        tail, whole = fragment.arc, full.arc
+        cfg = self.cfg.analyze
+        if not (isinstance(whole, SupportedArc) and isinstance(tail, SupportedArc)
+                and whole.t_start < whole.apex_t() < tail.t_start < whole.t_end
+                and tail.apex_t() < tail.t_start and len(tail._members) >= 2
+                and abs(fragment.event.x - full.event.x) <= cfg.resid_tol
+                and self._same_apex(fragment, full, _SAME_APEX_TIME)
+                and self._regular_cascade_support(full, self._issued_flights["catch"])):
+            return False
+        # The fragment reaches the hand. The full fit is still just above it.
+        (before, _, y0), (end, _, y1) = sorted(tail._members)[-2:]
+        if not (whole.t_end < before < fragment.event.t <= end < full.event.t
+                and y0 < fragment.hand_line <= y1 and full.event.t - end <= cfg.link_max_dt
+                and 0 <= full.hand_line - whole.y_at(end) <= cfg.resid_tol):
+            return False
+
+        # Start where the fits last picked up two different positions at once.
+        points = sorted(whole._members | tail._members)
+        start = max((a[0] for a, b in pairwise(points) if a[0] == b[0]), default=None)
+        if start is None or start < tail.t_start or end - start < cfg.min_duration:
+            return False
+        approach = self._shared_approach(whole, tail, start, end, lookahead=cfg.link_max_dt)
+        if len(approach) < cfg.min_points or approach[0].t != start or approach[-1].t != end:
+            return False
+        # The full fit must pick up the same falling ball again after the
+        # fragment has followed it. A handoff alone could be two arrivals.
+        keys = [(d.t, d.x, d.y) for d in approach]
+        if any(k in whole._members and k in tail._members for k in keys):
+            return False
+        on_full = [k in whole._members for k in keys]
+        if not on_full[0] or not any(not a and b for a, b in pairwise(on_full)):
+            return False
+
+        # Follow the higher ball separately through the crossing. If it
+        # vanishes or another center could explain its motion, keep both.
+        rows: dict[float, list[Detection]] = {}
         for d in self._buffer:
-            if not (tail.t_start <= d.t <= after and d.confidence > 0):
-                continue
-            close = [max(abs(d.x - a.x_at(d.t)), abs(d.y - a.y_at(d.t)))
-                     <= self.cfg.analyze.resid_tol for a in (whole, tail)]
-            if any(close):
-                if not all(close) or (d.t, d.x, d.y) not in support:
-                    return False
-                approach.append(d)
-        return len(approach) == len(support) and all(
-            b.frame_idx == a.frame_idx + 1 and 0 < b.t - a.t <= self.cfg.analyze.link_max_dt
-            and b.y > a.y for a, b in pairwise(approach)
-        )
+            if start <= d.t <= end and d.confidence > 0:
+                rows.setdefault(d.t, []).append(d)
+        rising: list[Detection] = []
+        for ball in approach:
+            above = [p for p in rows[ball.t] if p.y < ball.y]
+            if rising:
+                prev = rising[-1]
+                above = [p for p in above if hypot(p.x - prev.x, p.y - prev.y) <= cfg.link_max_dist]
+            else:
+                above = [p for p in above if (p.t, p.x, p.y) in points]
+            if len(above) != 1:
+                return False
+            rising.append(above[0])
+        return rising[0].y - rising[-1].y > cfg.resid_tol
 
     def _paired_indices(self, observations: list[_CatchObservation],
                         candidates: list[int] | range) -> list[int]:
@@ -1109,7 +1180,10 @@ class RealtimeAnalyzer:
             if len(others) != 1:
                 continue
             j = others[0]
-            if nearby[j] == [i] and self._observed_crossing(observations[i], observations[j]):
+            if nearby[j] == [i] and (
+                self._observed_crossing(observations[i], observations[j])
+                or self._one_landing_after_overlap(observations[i], observations[j])
+            ):
                 keep.remove(i)
         return keep
 

@@ -834,9 +834,9 @@ descent can predict a landing either before or after the fit that
 includes the apex. The samples must interleave and fit one continuous
 path. When the descent predicts an earlier landing, the counter also
 checks that the longer fit continues a regular sequence of six
-alternating catches. A separate position in each fit at the same
-instant keeps both catches. Two balls seen only in alternation on
-nearly identical paths can still be hard to distinguish.
+alternating catches. Two separate positions at the same instant can
+indicate two balls. The tracker normally keeps both reports unless
+it sees the balls separate as described below.
 
 In one simulated 60-throw cascade, the counter missed one catch and
 counted another twice. Frame 674 confirmed both 20.9174 and 20.9428
@@ -862,8 +862,22 @@ At frame 338 the count went up by one instead of two. That left 55
 matches in 60 throws. All five misses remained. The retained estimate
 of 9.6876 seconds was about 12 ms early and kept its confirmation
 time. Before confirmation the preview could still show two pending
-catches. In another simulation, two balls crossed during the descent.
-Paired mode still counted the landing at frame 554 twice.
+catches.
+
+In a fourth simulation, two balls crossed. One rose away while the
+other fell into the hand. The two fits took turns following the falling
+ball. Paired mode now checks for one continuous descent that agrees
+with both fits and follows the rising ball separately. It keeps both
+reports if it loses sight of the other ball during this check.
+
+At frame 554 the live count went up by one instead of two. The total
+fell from 58 to 57, with all 57 matched catches and their times intact.
+Three catches were still missing. The retained fit followed the ball
+across 30 frames and placed the catch about 6 ms late. The shorter fit
+was about 6 ms early. The preview could still briefly show two pending
+catches. A hidden second arrival can be hard to distinguish from one
+ball seen twice. In another simulation (seed `51709`), neither fit
+reached the hand line and the counter still credited one landing twice.
 
 To reproduce, replay detections from
 `simulate_cascade(n_throws=60, noise=.008, seed=31092)` and repeat with
