@@ -9,7 +9,9 @@ from juggletrack.pipeline.realtime import RealtimeConfig
 from juggletrack.types import Detection
 
 
-def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False):
+def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False, *, faint=False):
+    contact_x = 400 if faint else 420
+    outward_speed = 350 if faint else 230
     boxes = []
     times = []
     pictures = []
@@ -19,33 +21,48 @@ def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False):
                 or (scene == "late_gap" and 2.78 < t < 2.84)):
             continue
         image = np.full((360, 480, 3), 210, np.uint8)
-        cv2.rectangle(image, (42, 50), (102, 97), (120, 100, 90), 4)
-        cv2.rectangle(image, (180, 70), (256, 85), (65, 80, 120), 3)
+        if faint:
+            # The player and balls supply the only strong edges. The room
+            # still has some detail away from the action.
+            if scene not in ("blank", "icons"):
+                for x in (68, 127, 351, 412):
+                    for y in (48, 96, 267, 313):
+                        cv2.circle(image, (x, y), 6, (195, 196, 203), -1)
+        else:
+            cv2.rectangle(image, (42, 50), (102, 97), (120, 100, 90), 4)
+            cv2.rectangle(image, (180, 70), (256, 85), (65, 80, 120), 3)
         for j, end in enumerate((1., 1.5, 2., 2.5, 3., 3.5)):
             dt = t - end
             if dt < -.75 or (dt > 0 and (j != 3 or dt > .4)):
                 continue
             x = 420 + 230 * dt
+            if faint and j == 3:
+                # At 30 Hz the center goes from x=470 to x=482. The
+                # clipped crescent still appears in the last picture.
+                x = contact_x + (200 if dt <= 0 else outward_speed) * dt
             y = 184 + 490 * dt * (dt + .75)
             if j % 2 == 0:
                 x = 480 - x
             if dt <= 0:
                 boxes.append(Detection(frame_idx=len(times), t=t, x=(479-x if mirror else x) / 480,
                                        y=y / 360, w=16 / 480, h=16 / 360))
+            elif scene == "pull_back" and dt > .21:
+                x = contact_x + outward_speed * (.42 - dt)
+                y = 184 + 490 * .21 * .96 - 270 * (dt - .21)
             elif scene == "edge_save" and dt > .24:
                 x, y = 470, 305
                 if dt > .30:
                     continue
-            elif scene == "pan_return":
-                x, y = 420, 184
+            elif scene in ("pan_return", "icons"):
+                x, y = contact_x, 184
                 if dt > .30:
                     continue
             elif scene == "carry":
                 x, y = 420 + 45 * np.sin(10 * dt), 184 + 54 * np.sin(8 * dt)
             elif scene == "save":
-                x, y = 420, 184
+                x, y = contact_x, 184
             elif scene == "spare":
-                cv2.circle(image, (420, 184), 8, (30, 30, 30), -1)
+                cv2.circle(image, (400 if faint else 420, 184), 8, (30, 30, 30), -1)
             if scene != "missing" or dt <= 0:
                 cv2.circle(image, (round(x), round(y)), 8, (30, 30, 30), -1)
         if scene == "pan" and t > 2.5:
@@ -60,11 +77,15 @@ def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False):
         # The ball was caught and held still in scene coordinates. Camera
         # motion makes it look like the expected descent and side exit. The
         # fixed scene anchors come back when the camera returns to its start.
-        if scene == "pan_return" and 2.5 < t <= 2.8:
+        if scene in ("pan_return", "icons") and 2.5 < t <= 2.8:
             dt = t - 2.5
-            transform = np.float32([[1, 0, round(230 * dt)],
+            transform = np.float32([[1, 0, round(outward_speed * dt)],
                                     [0, 1, round(490 * dt * (dt + .75))]])
             image = cv2.warpAffine(image, transform, (480, 360), borderValue=(210, 210, 210))
+        if scene == "icons":
+            for x in (95, 388):
+                for y in (60, 294):
+                    cv2.circle(image, (x, y), 6, (195, 196, 203), -1)
         pictures.append(cv2.flip(image, 1) if mirror else image)
         times.append(t)
 
@@ -112,3 +133,28 @@ def test_uncertain_outcome_leaves_the_original_reception(monkeypatch, scene):
     events, state = _practice(monkeypatch, scene)
     assert len(events) == state.catches_total == 6
     assert events[3]["estimated_event_t"] == pytest.approx(2.5, abs=.03)
+
+
+@pytest.mark.parametrize("fps,mirror", [(24, False), (30, True), (60, False)])
+def test_deflection_against_a_faint_background(monkeypatch, fps, mirror):
+    prior, _ = _practice(monkeypatch, "fall", fps, "flight", mirror, faint=True)
+    events, state = _practice(monkeypatch, "fall", fps, mirror=mirror, faint=True)
+    assert len(prior) == 6
+    assert events == prior[:3] + prior[4:]
+    assert state.catches_total == 5
+    assert state.drops_total == 0
+
+
+@pytest.mark.parametrize("scene", ["blank", "spare", "gap", "pan_return", "icons", "edge_save"])
+def test_ambiguous_deflection_keeps_the_catch(monkeypatch, scene):
+    prior, _ = _practice(monkeypatch, scene, mode="flight", faint=True)
+    events, state = _practice(monkeypatch, scene, faint=True)
+    assert len(prior) == state.catches_total == 6
+    assert events == prior
+
+
+def test_save_that_reverses_above_the_point_of_exit(monkeypatch):
+    prior, _ = _practice(monkeypatch, "pull_back", 24, "flight", faint=True)
+    events, _ = _practice(monkeypatch, "pull_back", 24, faint=True)
+    assert len(prior) == 6
+    assert events == prior
