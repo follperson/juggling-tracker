@@ -475,6 +475,31 @@ count from 59 to 61 for 60 throws. Check the video before relying on a
 personal best. These simulations do not show how well the option works
 for a new performer. Default and live counting stay unchanged.
 
+### When one landing adds two catches
+
+In the 61-catch example above, the tracker followed a throw over its
+peak, lost track of it briefly and fitted another path to the descent.
+The two fits took turns following the same ball. Both predicted a landing
+within one camera frame of each other.
+
+With `analyze --recover-noisy-flights`, the tracker now checks whether
+linking the detections again gives one continuous flight through both
+pieces. It checks the original boxes for a second ball and looks for a
+rethrow from the same hand. If the evidence agrees, it keeps the catch
+from the fit that saw the peak. The command reports the correction.
+
+On the same 24 simulated cascades, the option kept all 1,405 matched
+catches and their times. It removed the extra report, so that run now
+shows 60 catches. The retained estimate was 30 ms early. The discarded
+estimate was closer to the true time but came from a fragment with no
+observed peak. The throw count is still one high.
+
+The same run repeated after a pause went from 61 to 60 catches in each
+attempt. On 32 more simulated cascades, both versions matched 1,893 of
+1,920 catches and had two extra reports. Other duplicates and missed
+throws remain. These are simulations with supplied detections. Default
+counting and live feedback are unchanged.
+
 ### Leaving the camera on between attempts
 
 In a simulated 60-throw cascade, the offline option recovered five missed

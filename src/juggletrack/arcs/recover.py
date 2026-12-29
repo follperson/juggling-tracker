@@ -382,6 +382,82 @@ def complete_descents(
     return changes
 
 
+def _one_descent(
+    whole: Arc, tail: Arc, joint: Arc, gap: float, hand: float,
+    dets: list[Detection], owners: list[int], by_id: dict[int, Arc], cfg: AnalyzeConfig,
+) -> bool:
+    """Do the two fits alternate on one observed path all the way to the hand?"""
+    tol = cfg.resid_tol
+    path = [(d, owner) for d, owner in zip(dets, owners) if owner in (whole.id, tail.id)]
+    if len(path) != whole.n_points + tail.n_points:
+        return False
+    if any(max(abs(d.x - joint.x_at(d.t)), abs(d.y - joint.y_at(d.t))) > tol for d, _ in path):
+        return False
+    # The falling fragment must trade places with the original fit
+    # more than once in one uninterrupted sequence of observations.
+    fall = [(d, i) for d, i in path if d.t >= tail.t_start]
+    if (len(fall) < 2 or fall[0][0].t != tail.t_start
+            or any(b.frame_idx != a.frame_idx + 1 or not 0 < b.t - a.t <= cfg.link_max_dt
+                   for (a, _), (b, _) in pairwise(fall))
+            or sum(a == tail.id and b == whole.id for (_, a), (_, b) in pairwise(fall)) < 2):
+        return False
+    # One other ball can cross on its way up. Repeated pairs of
+    # centers, or even one unexplained box, could be two landings.
+    others = [(d.t, by_id.get(i)) for d, i in zip(dets, owners)
+              if tail.t_start <= d.t <= tail.t_end and i not in (whole.id, tail.id)
+              and max(abs(d.x - joint.x_at(d.t)), abs(d.y - joint.y_at(d.t))) <= tol]
+    if len(others) > 1 or any(a is None or not t < a.apex_t() < a.t_end for t, a in others):
+        return False
+    # Both crossings are within a frame of the same ball at hand height.
+    end = fall[-1][0]
+    return end.t == tail.t_end and abs(hand - end.y) <= tol and gap <= end.t - fall[-2][0].t
+
+
+def split_descents(
+    result: SessionResult, dets: list[Detection], cfg: AnalyzeConfig, relink: Callable[[], list[Arc]],
+) -> set[int]:
+    """Find falling fragments counted a second time on the same descent."""
+    redundant = set()
+    runs = {i: run for run in result.runs for i in run.arc_ids}
+    hand = result.hand_line_y
+    by_id = {a.id: a for a in result.arcs}
+    tol = cfg.resid_tol
+    owners = None
+    for first, second in pairwise(landing_catches(result)):
+        whole, tail = by_id[first.arc_id], by_id[second.arc_id]
+        # The last observation lies between the two predicted landings.
+        # Only the earlier fit saw the ball pass its peak.
+        if not (whole.t_start < whole.apex_t() < tail.t_start < whole.t_end
+                < first.t < tail.t_end < second.t
+                and tail.apex_t() < tail.t_start and abs(first.x - second.x) <= tol):
+            continue
+        run = runs[first.arc_id]
+        if run is not runs[second.arc_id] or not run.period_s:
+            continue
+        if stable_cohort([by_id[i] for i in run.arc_ids], hand, tol) is None:
+            continue
+        # Changing the linker must produce one continuous flight covering
+        # both pieces. Use it as evidence only, never to move the catch.
+        matches = [a for a in relink() if a.t_start == whole.t_start and a.t_end == tail.t_end
+                   and whole.t_start < a.apex_t() < tail.t_start
+                   and all(_same_flight(a, part, cfg.arc_dedup_overlap_frac,
+                                        min(cfg.arc_dedup_traj_tol, tol), 5) for part in (whole, tail))]
+        if len(matches) != 1:
+            continue
+        joint = matches[0]
+        # Use the original boxes here. Clustering can combine two nearby
+        # props before either trajectory is fitted.
+        if owners is None:
+            dets = sorted((d for d in dets if d.confidence > 0), key=lambda d: d.t)
+            owners = assign_detections(dets, result.arcs, resid_tol=tol, time_margin=0.)
+        if not _one_descent(whole, tail, joint, second.t - first.t, hand, dets, owners, by_id, cfg):
+            continue
+        launches = _hand_witnesses(tail, hand, second.t, run.period_s, dets, owners, by_id, cfg, restart=run)
+        if len(launches) == 1:
+            redundant.add(tail.id)
+    return redundant
+
+
 def recover_flat_stitch(
     result: SessionResult, before_stitch: list[Arc], dets: list[Detection], cfg: AnalyzeConfig,
 ) -> list[Arc] | None:

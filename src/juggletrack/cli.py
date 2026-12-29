@@ -428,6 +428,10 @@ def analyze(
             "Check the overlay for slips or duplicate balls.",
             err=True,
         )
+    if removed := session.meta.get("split_descents_removed"):
+        typer.echo(f"Experimental recovery removed {removed} duplicate "
+                   f"{'catch' if removed == 1 else 'catches'} from split descents. "
+                   "Check the overlay for two balls landing together.", err=True)
     hidden = session.meta.get("hidden_drop_found")
     if hidden is not None and any(d.arc_id == hidden for d in session.drops):
         typer.echo("Experimental recovery changed one catch to a drop. "

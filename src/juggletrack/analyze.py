@@ -478,6 +478,46 @@ def _retry_sparse_cascade(
 
 
 
+def _remove_split_descents(
+    result: SessionResult, dets: list[Detection], raw: list[Detection], t_last: float, cfg: AnalyzeConfig,
+    relink: Callable[[], list[Arc]], *, join_short_falls: bool,
+) -> SessionResult:
+    """Leave the apex-spanning catch and every other report intact."""
+    from juggletrack.arcs.parked_fall import mark_parked_fall
+    from juggletrack.arcs.recover import split_descents
+    from juggletrack.events.catches import reported_catches
+    from juggletrack.events.contact_motion import timed_catches
+
+    tails = split_descents(result, raw, cfg, relink)
+    if not tails:
+        return result
+    arcs = [a for a in result.arcs if a.id not in tails]
+    hand = result.hand_line_y
+    candidate = _events_from_arcs(arcs, t_last, cfg, hand_line_override=hand)
+    if len(candidate.runs) != len(result.runs) or candidate.drops:
+        return result
+    for old, new in zip(result.runs, candidate.runs, strict=True):
+        removed = len(tails.intersection(old.arc_ids))
+        if not removed:
+            if old != new:
+                return result
+            continue
+        if (new.arc_ids != [i for i in old.arc_ids if i not in tails]
+                or new.catches != old.catches - removed or new.throws != old.throws - removed
+                or (new.start_t, new.end_t, new.end_reason) != (old.start_t, old.end_t, old.end_reason)):
+            return result
+    if (mark_missed_flights(dets, arcs, hand, cfg.resid_tol, join_short_falls=join_short_falls) != arcs
+            or (len(candidate.runs) == 1 and mark_parked_fall(candidate, dets, cfg) != arcs)):
+        return result
+    if cfg.estimate_contact_times:
+        candidate.catches = timed_catches(dets, candidate)
+    if reported_catches(candidate) != [c for c in reported_catches(result) if c.arc_id not in tails]:
+        return result
+    candidate.meta.update(result.meta)
+    candidate.meta["split_descents_removed"] = len(tails)
+    return candidate
+
+
 def analyze_detections(
     dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True,
     recover_merged_flights: bool = True, rejected_parallel: list[Arc] | None = None,
@@ -485,7 +525,7 @@ def analyze_detections(
 ) -> SessionResult:
     """Count a recording, or analyze a rolling window with causal fragment recovery."""
     cfg = config or AnalyzeConfig()
-    n_raw = len(dets)
+    raw = dets
     dets = cluster_detections(dets, merge_dist=cfg.cluster_merge_dist)
     if not dets:
         return SessionResult()
@@ -620,12 +660,16 @@ def analyze_detections(
         from juggletrack.events.contact_motion import timed_catches
 
         result.catches = timed_catches(event_dets, result)
+    if revisit and result.runs and not result.drops and not missed:
+        result = _remove_split_descents(
+            result, event_dets, raw, t_last, cfg, relink, join_short_falls=join_short_falls,
+        )
     # n_detections is the RAW input count (pre-clustering), matching
     # oracle_events' meaning of the same key (meschke_import.py) so the two
     # are comparable; n_detections_clustered is the post-clustering count
     # (without the boxes at confidence 0, which clustering leaves out),
     # the merge-rate diagnostic n_detections alone used to conflate with the
     # raw count when this stage briefly rebound `dets` before recording it.
-    result.meta["n_detections"] = n_raw
+    result.meta["n_detections"] = len(raw)
     result.meta["n_detections_clustered"] = len(dets)
     return result
