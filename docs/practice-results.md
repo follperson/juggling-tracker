@@ -633,10 +633,46 @@ within 140 ms. These offsets repeat the same two simulations.
 The improvement was sensitive to position noise. Only one of 16 separately
 scripted cases improved, a 24 fps cascade sampled every third frame
 (0 to 21 of 24). The other 15 stayed the same, including all four missed
-receptions. Without the stationary ball, the original 30 fps example at
-stride four still gave seven reports that matched no scripted flight.
-Try a smaller stride before relying on that count. These are simulations.
-Default and live counting are unchanged.
+receptions. Without the stationary ball, that version still gave seven
+reports that matched no scripted flight. The next check addresses this
+separate failure.
+
+## Following a cascade with skipped frames
+
+In a [simulated cascade](../tests/test_noisy_recovery.py) at 30 fps,
+sampling every fourth frame joined pieces of different throws. At the
+first sampling offset the apparent hands were at 41% of the frame height
+instead of 65%. Even a report near the right time followed the wrong ball.
+
+With `analyze --recover-noisy-flights`, a second pass follows each
+ball through the crossing and checks the receiving hand for a rethrow.
+It can replace the entire run only when the old paths all mix balls
+and the new paths show the hands lower down. When the existing catches
+fit the observed paths, the retry keeps their trajectories and times.
+
+| First frame offset | Original matches out of 60 | Retry matches out of 60 | Extra reports before → after | Median retry timing error |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 0 | 57 | 7 → 0 | 0 ms |
+| 1 | 16 | 59 | 0 → 0 | −83 ms |
+| 2 | 16 | 58 | 0 → 0 | −83 ms |
+| 3 | 16 | 58 | 0 → 0 | −83 ms |
+
+These are four samples of the same take. Matching required a unique
+scripted flight within 12 pixels by median distance over at least six
+source frames at 640×480 and a reception within 140 ms. The last three
+throws lack rethrows, so only existing catches can count there. The
+tracker can still mistake an indistinguishable replacement ball for
+a catch. The first version credited a slip past a raised hand. The
+retry now checks sideways reach and both box dimensions at contact.
+A ball can also fall inside that reach after a higher throw. When the
+tops vary more than the vertical fit error, the retry abstains.
+
+Only five of 48 repeats with position noise improved across four
+noise levels, three seeds and four sampling offsets. Neither familiar
+recording from [#42](https://github.com/follperson/juggling-tracker/issues/42)
+changed at strides one through six. Both still returned zero at stride
+six. Use a smaller stride when possible. Default and live counts are
+unchanged.
 
 ## Ending before a ball is parked
 
