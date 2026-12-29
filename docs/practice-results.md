@@ -1002,9 +1002,22 @@ All 57 matches kept their confirmation times. Three catches were
 still missing and the preview could show two pending catches until
 the next throw became clear.
 
+In a sixth simulation, the shorter fit reached the hand while the
+longer fit still put the ball just above it. A second ball crossed
+the descent on its way to the other hand. Paired mode follows that
+ball separately through every frame of the crossing and checks for
+one rethrow at the original hand. Losing sight of either the crossing
+ball or the release can leave both estimates in the count.
+
+At frame 809 the counter credited one catch instead of two. All 59
+matched catches kept their fits and confirmation times. The retained
+estimate was 1 ms late and the discarded estimate was 17 ms early.
+One catch was still missing. Both estimates could appear in the
+preview before the rethrow became clear.
+
 To reproduce, replay detections from
 `simulate_cascade(n_throws=60, noise=.008, seed=31092)` and repeat with
-seeds `31138`, `41208`, `41216` and `51709`. Use `live --detections` with
+seeds `31138`, `41208`, `41216`, `51709` and `73916`. Use `live --detections` with
 `--catch-matching paired --catch-events` against a
 1,800-frame, 640×480 video at 30 fps. The default `flight` mode still
 reports duplicates. These simulations do not establish an
