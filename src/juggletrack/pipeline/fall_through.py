@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+from math import hypot
 from statistics import median
 
 import cv2
@@ -61,7 +62,7 @@ def _passing_patch(samples: list[_Frame], i: int, arc: Arc, x: float, tol: float
     return found
 
 
-def _fixed_texture(samples: list[_Frame]) -> bool:
+def _fixed_texture(samples: list[_Frame], *, obscured: int | None = None) -> bool:
     """Look for faint stationary detail when moving objects dominate the strong edges."""
     before = samples[0][1]
     h, w = before.shape
@@ -82,7 +83,9 @@ def _fixed_texture(samples: list[_Frame]) -> bool:
     fixed = original.copy()
     for _, image in samples[1:]:
         fixed &= detail(image) & (corners(cv2.absdiff(before, image)) < _CONTRAST / 4)
-    for early, kept in zip(original, fixed):
+    for i, (early, kept) in enumerate(zip(original, fixed)):
+        if i == obscured:
+            continue
         rows, cols = np.nonzero(kept)
         # A small fixed icon in each corner is insufficient.
         if (len(rows) < _MIN_AREA or len(rows) <= np.count_nonzero(early) / 2
@@ -91,8 +94,86 @@ def _fixed_texture(samples: list[_Frame]) -> bool:
     return True
 
 
+def _separate_spare(
+    samples: list[_Frame], descent: list[tuple[float, float, float]],
+    side: slice, top: int, bottom: int, max_dist: float,
+) -> bool:
+    """Did a second ball graze the cleared strip from inside the picture?"""
+    # Follow the obstruction back to three sightings of both balls.
+    # A ball appearing from outside could be the original coming back.
+    if len(descent) < 3:
+        return False
+    first = next(i for i, (t, _) in enumerate(samples) if t == descent[-3][0])
+    exit_t, exit_x, exit_y = descent[-1]
+    if len(samples) - first < 5:  # At least two more frames after the exit.
+        return False
+    targets = {t: (x, y) for t, x, y in descent[-3:]}
+    left = side.start == 0
+    before = samples[0][1]
+    height, width = before.shape
+    radius = round(max_dist * max(width, height))
+    later: tuple[float, float] | None = None
+    for t, image in reversed(samples[first:]):
+        dark = cv2.subtract(before, image)
+        _, labels, boxes, centers = cv2.connectedComponentsWithStats((dark >= _CONTRAST).astype(np.uint8))
+        # Component centroids use integer pixel indices. Express them
+        # at pixel centers, like the incoming trajectory.
+        centers = (centers + .5) / (width, height)
+        target = targets.get(t)
+        incoming = 0
+        if target is not None:
+            tx, ty = target
+            found = [j for j, (x, y, w, h, area) in enumerate(boxes)
+                     if j and area >= _MIN_AREA and x <= tx * width < x + w
+                     and y <= ty * height < y + h]
+            if len(found) != 1:
+                return False
+            incoming = found[0]
+        if later is None:
+            # Every changed pixel in the strip must belong to one patch.
+            strip = labels[top:bottom, side]
+            ids = np.unique(strip[strip != 0])
+            if len(ids) != 1:
+                return False
+            label = ids[0]
+        else:
+            matches = [j for j, (u, v) in enumerate(centers)
+                       if j and j != incoming and boxes[j, 4] >= _MIN_AREA
+                       and hypot(u - later[0], v - later[1]) <= max_dist]
+            if len(matches) != 1:
+                return False
+            label = matches[0]
+        x, y, w, h, area = boxes[label]
+        u, v = centers[label]
+        if (area < _MIN_AREA or max(w, h) > radius or x <= 0 or x + w >= width
+                or y <= 0 or y + h >= height or int(u * width) in range(width)[side]):
+            return False
+        if target is not None:
+            # Immediately after the exit, the spare must be beyond the
+            # distance the departing ball could travel in one frame.
+            if t == exit_t and (later is None or hypot(later[0] - exit_x, later[1] - exit_y) <= max_dist):
+                return False
+            # Require visible space between the two silhouettes.
+            ox, _, ow, oh, _ = boxes[incoming]
+            if (max(ow, oh) > radius
+                    or (x <= ox + ow if left else x + w >= ox)):
+                return False
+        elif later is not None and np.count_nonzero(labels[top:bottom, side]) >= _MIN_AREA:
+            # Check the entire strip immediately following the exit.
+            # A quick save could have already retreated by the final frame.
+            return False
+        later = u, v
+
+    # The hand carrying the spare can cover the lower corner. Require
+    # all four anchors up to the shared sightings, then the other three
+    # through the end of the check.
+    return (_fixed_texture(samples[:first + 1])
+            and _fixed_texture(samples, obscured=2 if left else 3))
+
+
 def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: float,
-                      exit_t: float, exit_y: float, wait: float, max_gap: float) -> bool:
+                      points: list[tuple[float, float, float]], wait: float, max_gap: float,
+                      max_dist: float) -> bool:
     """Veto a spare at the hand, a low save at the edge, or a camera pan."""
     _, before = samples[0]
     height, width = before.shape
@@ -118,6 +199,7 @@ def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: flo
     original = edges(before)
     blocks = np.array_split(original, 4, axis=1)
     side = slice(0, 4 * r) if arc.bx < 0 else slice(-4 * r, None)
+    exit_t, _, exit_y = points[-1]
     row = int(exit_y * height)
     top = max(0, row - 4 * r)
     previous = samples[0][0]
@@ -141,16 +223,20 @@ def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: flo
         final = t >= exit_t + wait
         descent = int((arc.y_at(t) - arc.y_at(exit_t)) * height)
         bottom = 8 * r if final else min(descent - 4 * r, 8 * r)
+        obstructed = False
         if row + bottom > top:
             cleared = np.s_[top:row + bottom, side]
             dark = cv2.subtract(before[cleared], image[cleared])
-            if np.count_nonzero(dark >= _CONTRAST) >= _MIN_AREA:
+            obstructed = np.count_nonzero(dark >= _CONTRAST) >= _MIN_AREA
+            if obstructed and not final:
                 return False
         if bottom > 0:
             edge = np.s_[row:row + bottom, side]
             if cv2.absdiff(before[edge], image[edge]).mean() >= _CONTRAST / 2:
                 return False
         if final:
+            if obstructed:
+                return _separate_spare(samples[:i + 1], points, side, top, row + bottom, max_dist)
             return steady or _fixed_texture(samples[:i + 1])
     return False
 
@@ -254,5 +340,6 @@ class FallThrough:
                 if deflected and not _slower_exit(points, arc, crossing, cfg.resid_tol, cfg.min_duration):
                     return False
                 return (len(points) >= cfg.min_points and t - crossing >= cfg.min_duration
-                        and _clear_background(samples, arc, crossing, cfg.resid_tol, t, v, wait, max_gap))
+                        and _clear_background(samples, arc, crossing, cfg.resid_tol, points,
+                                              wait, max_gap, cfg.link_max_dist))
         return False
