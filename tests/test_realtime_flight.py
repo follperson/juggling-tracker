@@ -318,6 +318,8 @@ def test_early_fragment_needs_an_alternating_beat_and_one_path(case):
     (73916, 53, 809, 25.450981, False),
     (85701, 49, 755, 23.613967, False),
     (85703, 13, 269, 7.425859, False),
+    (62814, 45, 701, 21.845200, False),
+    (62822, 28, 473, 14.191578, False),
 ])
 def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, estimate, observed):
     from collections import defaultdict
@@ -617,6 +619,70 @@ def test_paired_preserves_two_balls_arriving_at_the_same_hand():
     for frame in range(302):
         tracker.feed(frames[frame], frame / 30)
     assert reports == [(269, extra), (269, set())]
+
+
+def test_paired_preserves_a_second_arrival_just_after_a_crossing():
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    # The extra ball first appears below the crossing. Its landing and
+    # the original differ by less than a millisecond in the fitted events.
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=62822)
+    frames = defaultdict(list)
+    for d in sim.detections:
+        frames[d.frame_idx].append(d)
+    extra = set()
+    for i in range(419, 427):
+        dt = i / 30 - 14.211
+        d = Detection(frame_idx=i, t=i / 30, x=.59 + .28 * dt, y=.65 + .85 * dt + dt**2,
+                      w=.016, h=.016)
+        frames[i].append(d)
+        extra.add((d.t, d.x, d.y))
+
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    reports = []
+
+    def record(event, arc, hand):
+        if abs(event.t - sim.catch_times[28]) < .14:
+            reports.append((frame, arc._members & extra))
+
+    tracker.on_catch_confirmed = record
+    for frame in range(509):
+        tracker.feed(frames[frame], frame / 30)
+    assert reports == [(473, extra), (473, set())]
+
+
+@pytest.mark.parametrize("early", [633, 638])
+def test_paired_keeps_an_early_second_center_absorbed_into_the_long_fit(early):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    # A second ball is briefly visible before the crossing. The long
+    # fit takes that center too. The fragment alone fits its final descent.
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=62814)
+    t = early / 30
+    end = 21.84666171625887
+    apex = 21.22738918686554
+    x = .4161799316760977 - .177399110998362 * (t - end)
+    y = .635614851144718 + .7878691661964669 * ((t - apex)**2 - (end - apex)**2)
+    frames = defaultdict(list)
+    frames[early].append(Detection(frame_idx=early, t=t, x=x, y=y))
+    for d in sim.detections:
+        frames[d.frame_idx].append(d)
+
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    reports = []
+
+    def record(event, arc, hand):
+        if abs(event.t - end) < .14:
+            reports.append((frame, (t, x, y) in arc._members))
+
+    tracker.on_catch_confirmed = record
+    for frame in range(714):
+        tracker.feed(frames[frame], frame / 30)
+    assert reports == [(701, True), (701, False)]
 
 
 def test_paired_traces_each_late_landing_back_to_its_own_ball():

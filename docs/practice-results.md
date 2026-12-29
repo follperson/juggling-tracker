@@ -1064,10 +1064,20 @@ estimates were 36 and 24 ms early. The discarded ones were closer in
 time (17 ms early in both cases), but followed the scripted flights
 less closely. Four and three catches respectively were still missing.
 
+On two more simulated runs, a fit claimed both balls in the frame
+where a descending ball crossed a throw. Paired mode checks the
+alternating launches, traces the two balls on either side of that
+frame and looks for a single return from the catching hand. On
+`62814` the count fell from 57 to 56 at frame 701. On `62822` it
+fell from 56 to 55 at frame 473. Each lost one duplicate. The 111
+distinct matches kept their estimates and confirmation frames.
+Four and five catches were still missing. A second arrival hidden
+all the way to the hand can still look like a single catch.
+
 To reproduce, replay detections from
 `simulate_cascade(n_throws=60, noise=.008, seed=31092)` and repeat with
-seeds `31138`, `41208`, `41216`, `51709`, `73916`, `85701` and `85703`. Use
-`live --detections` with
+seeds `31138`, `41208`, `41216`, `51709`, `73916`, `85701`, `85703`,
+`62814` and `62822`. Use `live --detections` with
 `--catch-matching paired --catch-events` against a
 1,800-frame, 640×480 video at 30 fps. The default `flight` mode still
 reports duplicates. These simulations do not establish an
