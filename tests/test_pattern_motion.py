@@ -266,6 +266,45 @@ def test_live_motion_rechecks_a_spare_exactly_on_schedule(mirror):
         assert label == (cue.label if i < 125 else None)
 
 
+@pytest.mark.parametrize("moving", [True, False])
+@pytest.mark.parametrize("gap_start, back, first_fit", [(191, 193, 194), (192, 195, 197)])
+def test_live_motion_rechecks_jitter_before_ending_a_pause(moving, gap_start, back, first_fit):
+    from juggletrack.pipeline.realtime import RealtimeAnalyzer
+    from juggletrack.practice.motion import MotionPreview
+
+    fps = 48
+    points = sequence(fps=fps)
+    spare = min((p for p in points if p.frame_idx == back), key=lambda p: p.y)
+    analyzer = RealtimeAnalyzer()
+    analyzer.preview_motion = True
+    preview = MotionPreview()
+    labels = []
+    for i in range(234):
+        t = i / fps
+        seen = [p for p in points if p.frame_idx == i]
+        if gap_start <= i < back:
+            seen = []
+        elif i >= back:
+            jitter = .0015 * (-1)**i
+            if moving:
+                seen = [p.model_copy(update={"x": p.x + jitter}) for p in seen]
+            else:
+                seen = [Detection(frame_idx=i, t=t, x=spare.x + jitter, y=spare.y)]
+        # Test both a shared camera clock and a replay clock that rounds
+        # just below the detection timestamp at the third sighting.
+        now = t if first_fit == back + 1 else i * (1 / fps)
+        state = analyzer.feed(seen, now)
+        cue = analyzer.motion_cue if state.run_active else None
+        labels.append(preview.label(cue, now, seen, analyzer.cfg.analyze))
+
+    assert labels[gap_start - 1] == "High right, low left"
+    assert not labels[gap_start + 1]
+    if moving:
+        assert all(label == "High right, low left" for label in labels[first_fit:])
+    else:
+        assert not any(labels[back + 2:])
+
+
 @pytest.mark.parametrize("fps", [30, 60])
 def test_live_motion_keeps_a_moving_low_return_when_the_high_ball_disappears(fps):
     from juggletrack.practice.motion import MotionCue, MotionPreview

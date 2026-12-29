@@ -49,8 +49,10 @@ ball suddenly disappears and the remaining balls barely move above the
 hands. To bring the cue back, the tracker checks how far the high ball
 traveled sideways in the time between sightings. A spare held right
 where the ball should reappear can still bring the directions back
-briefly. The tracker checks again as more frames arrive. Moving your
-hands apart during a pause can also keep the old direction on screen.
+briefly. If the ball moves the right way for just one frame, the
+preview checks the next frame before treating the throw as underway
+again. This helps when a held ball appears to wobble. Moving your hands
+apart during a pause can still keep the old direction on screen.
 
 This experimental option requires the live display. It leaves the catch
 count, drop history and saved results unchanged.
