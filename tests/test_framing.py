@@ -181,6 +181,32 @@ def test_warmup_tracks_the_throw_beside_an_independently_moving_shape(case):
             assert hints.index(True) == 4
 
 
+@pytest.mark.parametrize("peak,skip,expected", [(4, False, False), (-1, False, True), (4, True, True)])
+def test_uneven_warmup_beside_a_moving_object(peak, skip, expected):
+    import cv2
+
+    # Two earlier frames are missing, as is the frame nearest the peak.
+    # For the clipped throw the sampled tops are still 1 and 3 pixels
+    # inside the picture. Rounding makes the last three look safe.
+    h, w = 480, 640
+    check = FramingCheck()
+    for throw in range(2):
+        for k in (-5, -3, -1, 0, 1, 2, 4):
+            if skip and k == 1:
+                continue
+            t = throw + (k + 5) / 24
+            y = 8 + peak + round(2.6 * (k - 2.8)**2)
+            assert y > 8
+            frame = np.full((h, w, 3), 80, np.uint8)
+            cv2.circle(frame, (320, y), 8, (140,) * 3, -1)
+            cv2.circle(frame, (352 + k, 23), 5, (140,) * 3, -1)
+            boxes = [Detection(frame_idx=k+5, t=t, x=.5, y=y/h,
+                               w=16/w, h=16/h)] if k <= 0 else []
+            hint = check.preview(frame, t, boxes)
+            assert hint.startswith("Step back" if throw and k > 0 and expected else "Inconclusive")
+
+
+
 @pytest.mark.parametrize("fps,radius,frames,heights", [
     (12, 10, [0, 1, 2, 3, 4, 5], [140, 75, 32, 11, 12, 35]),
     (15, 8, [0, 1, 2, 3, 5, 6], [96, 55, 26, 9, 11, 30]),

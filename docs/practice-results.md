@@ -295,6 +295,27 @@ These comparisons used scripted detections and repeated paths. The
 familiar webcam replay showed no change. We haven't measured setup
 time or retries on physical cameras.
 
+### When the camera skips frames near the top
+
+If the preview misses frames on the way up, a second moving object
+can make a fully visible throw look cropped. The warm-up now checks
+the rise over a longer stretch of the throw as well as the most recent
+movement. It still needs to see the ball turn. If the first sighting
+comes late or the estimated peak could cross the top, the preview
+keeps the warning.
+
+In 12 simulated pairs of clear throws with skipped frames, unnecessary
+“Step back” prompts fell from nine to two. Landscape went from four
+to one in six pairs and portrait from five to one in six. Both versions
+warned at the same time on 23 of 24 pairs with a clipped peak and a
+missing frame. In a separate stress test where clipping happened
+entirely between frames, both warned on only 73 of 280 pairs.
+
+These simulations used scripted detections. The estimate assumes a
+parabolic throw and allows for pixel rounding. Larger errors in the
+detected positions or ball width can mislead it. We haven't measured
+setup time or retries on physical devices.
+
 ## Low saves at the end of a take
 
 On eight new **simulated** endings, the tracker reported a drop every time
