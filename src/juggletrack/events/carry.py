@@ -140,7 +140,8 @@ def held_after_loss(
     level = [p.y for p in path if p.t >= turn.t]
     if len(level) < 3 or max(level) - min(level) > tol or arc.y_at(last.t) - last.y < FLOOR_MARGIN:
         return False
-    sinking = last.y > min(level[-2], median(level[:-1]))
+    usual = median(level[:-1])
+    sinking = last.y > min(level[-2], usual)
     current = last.t == now
     if long_steps:
         # File timestamps and the playback clock can round the same
@@ -161,16 +162,33 @@ def held_after_loss(
         # A small rebound can fit inside the usual height tolerance.
         # Only discount movement within the scatter of the same ball
         # in free flight. Exclude the approach, where the hand intervenes.
-        if sinking or max(level) - min(level) > tol / 2:
+        if max(level) - min(level) > tol / 2:
             return False
+        if sinking:
+            # At shutdown a single high center can make the return to
+            # level look like a fall. Require the same height earlier
+            # in the hold so a new wrist lift cannot hide a release.
+            if not pending or len(level) < 5 or level[-2] < min(level[1:-2]):
+                return False
+            if last.y > min(level[-3], usual):
+                return False
         if max(level) > min(level[1:]):
             free = [d for d in dets if d.t < approach[0].t and (d.t, d.x, d.y) in arc._members]
             if len({d.t for d in free}) < 4:
                 return False
             fit = fit_arc(points_array(free))
             errors = [d.y - fit.y_at(d.t) for d in free]
-            if max(level) - min(level[1:]) > max(errors) - min(errors):
+            scatter = max(errors) - min(errors)
+            if max(level) - min(level[1:]) > scatter:
                 return False
+            if sinking:
+                # Even allowing for the observed scatter, the final step
+                # must be shorter than one frame of free fall from rest.
+                # Use the shortest step so a slowdown cannot raise it.
+                dt = min(b.t - a.t for a, b in zip(path, path[1:]))
+                if last.y - level[-2] + scatter >= fit.ay * dt**2:
+                    return False
+                sinking = False
     if not _continuous_witness(
         approach + path[1:], dets, times, arcs, arc, tol, max_dt, verified_approach=long_steps,
     ):
@@ -189,7 +207,7 @@ def held_after_loss(
 
     # On shutdown both reports may still be pending. With no later
     # frames to reveal a slip, require the grip through the final frame
-    # and reject even a small renewed descent within the level band.
+    # and reject a renewed descent even within the level band.
     if not pending or not current or sinking:
         return False
     # See both balls in the same frames. A projected fall or a second

@@ -288,3 +288,39 @@ def test_vertical_scatter_is_measured_before_the_hand_intervenes(jitter, drops):
     for frame in range(93):
         analyzer.feed(frames[frame], frame / fps)
     assert analyzer.finalize().drops_total == drops
+
+
+@pytest.mark.parametrize("change", [
+    "hold", "lift", "new low", "descent", "noisy flight", "no scatter", "slowdown",
+])
+@pytest.mark.parametrize("mirror", [False, True])
+def test_last_center_can_move_within_a_settled_hold(change, mirror):
+    fps = 25
+    frames = _after_miss("hold", mirror, fps)
+    # Alternate high and low estimates on the incoming flight. The
+    # hand then stays level apart from a few small center shifts.
+    error = {"noisy flight": 0.002, "slowdown": 0.002, "no scatter": 0.0}.get(change, 0.0005)
+    for frame in range(58, 73):
+        frames[frame][-1].y += (-1)**frame * error
+    if change != "lift":
+        frames[87][0].y -= 0.00025
+    frames[91][0].y -= 0.00025
+    if change == "new low":
+        # A release after a shallow dip still fits in the earlier range.
+        frames[86][0].y += 0.0005
+        frames[92][0].y += 0.00025
+    if change == "descent":
+        frames[90][0].y -= 0.0005
+
+    analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching="paired"))
+    for frame in range(93):
+        now = frame / fps
+        if change == "slowdown" and frame > 90:
+            now += (frame - 90) * 0.07
+            for detection in frames[frame]:
+                detection.t = now
+        analyzer.feed(frames[frame], now)
+    assert not analyzer.confirmed_drop_times
+    state = analyzer.finalize()
+    assert state.catches_total == 6
+    assert state.drops_total == (1 if change == "hold" else 2)
