@@ -1015,9 +1015,25 @@ estimate was 1 ms late and the discarded estimate was 17 ms early.
 One catch was still missing. Both estimates could appear in the
 preview before the rethrow became clear.
 
+In another simulation, three late reports each joined one ball's rise
+to a different ball's descent. The tracker had the right hand at about
+the right time, but the wrong path. In paired mode it can now follow a
+clear descent back through the crossing. It uses earlier confirmed
+flights to guide the search, then fits the observed points again.
+If two balls are too close to tell apart at the hand, it keeps the
+original report.
+
+The counter still showed 57 catches. Of those, 56 followed distinct
+scripted flights, up from 53. All three corrections appeared at frame
+938, the same time as before. Their estimates changed from 31–37 ms
+early to 23–29 ms early. The reports still arrived about five to seven
+seconds after the catches. One duplicate at frame 755 and four missed
+catches remain.
+
 To reproduce, replay detections from
 `simulate_cascade(n_throws=60, noise=.008, seed=31092)` and repeat with
-seeds `31138`, `41208`, `41216`, `51709` and `73916`. Use `live --detections` with
+seeds `31138`, `41208`, `41216`, `51709`, `73916` and `85701`. Use
+`live --detections` with
 `--catch-matching paired --catch-events` against a
 1,800-frame, 640×480 video at 30 fps. The default `flight` mode still
 reports duplicates. These simulations do not establish an

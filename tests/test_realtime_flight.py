@@ -541,3 +541,127 @@ def test_overlap_requires_two_visible_balls_and_one_descent(case):
     assert analyzer._confirm_flights("catch", pair, 7.1) == (
         [1] if case == "rising" else list(range(len(pair)))
     )
+
+
+def test_paired_traces_each_late_landing_back_to_its_own_ball():
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=85701)
+    frames = defaultdict(list)
+    origins = {}
+    for d, ball in zip(sim.detections, sim.ball_ids):
+        frames[d.frame_idx].append(d)
+        origins[d.t, d.x, d.y] = ball
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    reports = defaultdict(list)
+
+    def record(event, arc, hand):
+        reports[i].append((event.t, arc))
+
+    tracker.on_catch_confirmed = record
+    for i in range(1000):
+        tracker.feed(frames[i], i / 30)
+
+    # The window keeps changing after the last ball is down. One late
+    # report was already right. The next three joined a rise and a fall
+    # from different balls at an intersection.
+    assert tracker.finalize().catches_total == 57
+    [(earlier, _)] = reports[929]
+    assert earlier == pytest.approx(24.980364, abs=1e-6)
+    for (t, arc), index in zip(reports[938], [51, 54, 55], strict=True):
+        assert {origins[p] for p in arc._members} == {index % 3 + 1}
+        assert sim.throw_times[index] <= arc.t_start < arc.apex_t() < arc.t_end
+        assert arc.t_end <= sim.catch_times[index]
+        assert t == pytest.approx(sim.catch_times[index], abs=.03)
+
+
+def _crossing_at_hand():
+    from juggletrack.arcs.fit import record_members
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=85701)
+    # A rising ball and a falling one share three frames near the peak
+    # of the mistaken fit. The falling ball started earlier.
+    mixed = [
+        p for p, ball in zip(sim.detections, sim.ball_ids)
+        if (ball == 2 and 758 <= p.frame_idx <= 768)
+        or (ball == 1 and 766 <= p.frame_idx <= 777)
+    ]
+    token = record_members.set(True)
+    try:
+        arc = fit_arc(points_array(mixed))
+    finally:
+        record_members.reset(token)
+
+    points = [p for p in sim.detections if 743 <= p.frame_idx <= 777]
+    return arc, points
+
+
+@pytest.mark.parametrize("case", ["clear", "two-at-hand", "cut", "unseen-rise", "same-gravity"])
+def test_crossed_descent_needs_one_landing_and_a_visible_rise(case):
+    from juggletrack.pipeline.crossed_descent import refit_crossed_descent
+
+    arc, points = _crossing_at_hand()
+    if case == "two-at-hand":
+        last = next(p for p in points if p.frame_idx == 777 and p.y > .60)
+        points.append(last.model_copy(update={"x": last.x + .01}))
+    if case == "unseen-rise":
+        points = [p for p in points if (p.t, p.x, p.y) in arc._members]
+    gravity = arc.ay if case == "same-gravity" else 1.
+    earliest = 758 / 30 if case == "cut" else 743 / 30
+    result = refit_crossed_descent(arc, .624, gravity, points, earliest, AnalyzeConfig())
+    if case == "clear":
+        assert result is not None
+        event, flight = result
+        assert flight.t_start < arc.t_start
+        assert event.t == pytest.approx(25.9, abs=.03)
+    else:
+        assert result is None
+
+@pytest.mark.parametrize("case", ["clean", "miss", "original-drop", "recovered-drop"])
+def test_crossed_descent_respects_the_original_decision_and_fall_evidence(case):
+    from juggletrack.events.catches import derive_events
+    from juggletrack.pipeline.crossed_descent import refit_crossed_descent
+    from juggletrack.types import Arc, DropEvent
+
+    arc, points = _crossing_at_hand()
+    hand = .624
+    analyzer = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    analyzer._now = 940 / 30
+
+    def observation(flight):
+        [event] = derive_events([flight], hand)[1]
+        return realtime._CatchObservation(event, flight, hand, 900, 30.)
+
+    # Already confirmed flights establish the gravity on both sides.
+    analyzer._issued_flights["catch"] = [
+        observation(Arc(id=i, t_start=t, t_end=t+1, ay=1, by=-1, cy=hand, bx=0, cx=.9,
+                        n_points=30, rmse=.001))
+        for i, t in enumerate([24.02, 24.12, 24.22, 25.28])
+    ]
+    original = observation(arc)
+    _, recovered = refit_crossed_descent(arc, hand, 1., points, 743 / 30, AnalyzeConfig())
+    if case == "miss":
+        # The ball falls below the hand along the recovered path.
+        for i in range(778, 786):
+            dt = i / 30 - recovered.t_end
+            points.append(Detection(frame_idx=i, t=i/30, x=recovered.x_at(i/30),
+                                    y=recovered.y_at(recovered.t_end) + .11*dt + dt**2))
+        points.append(Detection(frame_idx=815, t=815/30, x=.05, y=.05))
+    if case.endswith("drop"):
+        fall = original if case == "original-drop" else observation(recovered)
+        drop = DropEvent(t=fall.event.t, x=fall.event.x, arc_id=arc.id, signals=["tracked_descent"])
+        analyzer._issued_drops.append((drop, fall))
+    analyzer._buffer = points
+    candidates = [original]
+    accepted = analyzer._confirm_flights("catch", candidates, 29.)
+    if case == "original-drop":
+        assert not accepted
+        return
+    assert accepted == [0]
+    assert candidates[0].arc == (recovered if case == "clean" else arc)
+    # A new view of the same source fit cannot produce a second credit.
+    assert analyzer._issued_flights["catch"][-1].arc == arc
+    assert analyzer._confirm_flights("catch", [original], 29.) == []
