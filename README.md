@@ -542,6 +542,14 @@ count falls short. In a steady run with at least 12 counted catches and
 no reported drop, it follows each ball through crossings using a longer
 stretch of motion.
 
+If you skipped frames and a continuous three-ball cascade looks much too
+short, the same option can check for balls that swapped paths at a
+crossing. It needs a clear view up and down and a matching rethrow for
+each new catch. If it replaces mixed paths, check the last three catches
+yourself. They have no rethrow to confirm them. A spare ball can also
+hide a slip. For a more reliable count, retry at `--stride 1` on the
+original video. [Simulated example](docs/practice-results.md#following-a-cascade-with-skipped-frames)
+
 Sometimes the tracker follows a ball past the top of its throw but loses
 it before it reaches your hand. In a recording with no reported drops,
 this option can finish the flight using extra points on the way down

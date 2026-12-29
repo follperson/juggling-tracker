@@ -16,6 +16,13 @@ counts unchanged. Even below the warning thresholds a short flight can
 have too few samples. [Issue #42](https://github.com/follperson/juggling-tracker/issues/42)
 tracks recovering those flights without adding spurious catches.
 
+The [experimental sparse retry](practice-results.md#following-a-cascade-with-skipped-frames)
+now follows distinct balls in that stride-four simulation. The seven
+original reports matched no scripted trajectory. The retry matched 57
+of 60. The saved recordings showed no gain. Next, test interruptions
+and missing launch observations before relaxing the requirement for
+continuous tracks.
+
 A full-rate retry can now skip detector batches outside a selected attempt
 when the user omits `--save-intermediates`. A 90-second simulated recording
 put the 60 throws in the middle 30 seconds. With scripted detections and

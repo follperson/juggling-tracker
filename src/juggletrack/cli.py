@@ -275,7 +275,7 @@ def analyze(
     recover_low_catches: bool = typer.Option(False, "--recover-low-catches",
         help="Experimentally check a low save. With --check-floor-y, require the ball to stay above the floor."),
     recover_noisy_flights: bool = typer.Option(False, "--recover-noisy-flights",
-        help="Experimentally recover noisy or joined throws and flights or drops hidden by a stationary ball."),
+        help="Experimentally recover sparse, noisy or joined throws and flights or drops hidden by a stationary ball."),
     detections: Path | None = typer.Option(
         None, exists=True, dir_okay=False,
         help="Replay saved detections.jsonl instead of running the detector",
@@ -416,6 +416,9 @@ def analyze(
     if session.meta.get("crossing_flights_recovered"):
         typer.echo("Experimental recovery used throws across the body instead of lifts in the hands. "
                    "Check the overlay for missed catches.", err=True)
+    if session.meta.get("sparse_flights_recovered"):
+        typer.echo("Experimental recovery replaced mixed paths in a sparsely sampled cascade. "
+                   "Only catches followed by a matching rethrow count. Check the ending and any slips.", err=True)
     if session.meta.get("parked_flights_recovered"):
         typer.echo("Experimental recovery tracked throws past a stationary spot. "
                    "Only catches followed by a matching rethrow count. Check the ending and any slips.", err=True)

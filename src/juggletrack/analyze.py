@@ -455,6 +455,29 @@ def _restore_truncated_flights(
     return _preserve_reports(result, candidate, set(changes), dets, cfg)
 
 
+def _retry_sparse_cascade(
+    result: SessionResult, dets: list[Detection], t_last: float, cfg: AnalyzeConfig, join_short_falls: bool,
+) -> SessionResult:
+    from juggletrack.arcs.local_cascade import recover_sparse_cascade
+    from juggletrack.arcs.parked_fall import mark_parked_fall
+
+    group = recover_sparse_cascade(result, dets, cfg)
+    if group is None:
+        return result
+    arcs, hand = list(group.arcs), group.hand_line
+    candidate = _events_from_arcs(arcs, t_last, cfg, hand_line_override=hand)
+    if (len(candidate.runs) != 1 or candidate.drops or candidate.runs[0].catches != len(arcs)
+            or mark_missed_flights(dets, arcs, hand, cfg.resid_tol, join_short_falls=join_short_falls) != arcs
+            or mark_parked_fall(candidate, dets, cfg) != arcs):
+        return result
+    if hand == result.hand_line_y:
+        added = {a.id for a in arcs} - {a.id for a in result.arcs}
+        return _preserve_reports(result, candidate, added, dets, cfg)
+    candidate.meta["sparse_flights_recovered"] = len(arcs)
+    return candidate
+
+
+
 def analyze_detections(
     dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True,
     recover_merged_flights: bool = True, rejected_parallel: list[Arc] | None = None,
@@ -591,6 +614,8 @@ def analyze_detections(
         result = _restore_truncated_flights(
             result, event_dets, t_last, cfg, relink, join_short_falls=join_short_falls,
         )
+    if revisit and len(result.runs) == 1 and not result.drops and not missed and result.catches is None:
+        result = _retry_sparse_cascade(result, event_dets, t_last, cfg, join_short_falls)
     if whole_recording and cfg.estimate_contact_times and result.runs and result.catches is None:
         from juggletrack.events.contact_motion import timed_catches
 
