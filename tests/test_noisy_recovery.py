@@ -763,3 +763,57 @@ def test_noisy_recovery_abstains_when_truncated_flights_share_a_rethrow(monkeypa
     result = analyze_detections(sim.detections, RECOVERY)
     assert len(reported_catches(result)) == 58
     assert all(abs(c.t - sim.catch_times[i]) > .14 for i in (8, 46) for c in reported_catches(result))
+
+
+@pytest.mark.parametrize("motion", [True, False])
+def test_split_descent_keeps_the_apex_spanning_catch(motion):
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=31092)
+    cfg = AnalyzeConfig(estimate_contact_times=motion)
+    ordinary = analyze_detections(sim.detections, cfg)
+    result = analyze_detections(sim.detections, cfg.model_copy(update={"recover_noisy_flights": True}))
+    # The shorter fit only sees the descent. Two other legitimate
+    # landings were missing from the original count of 59.
+    landing = sim.catch_times[43]
+    original = reported_catches(ordinary)
+    first, second = [c for c in original if abs(c.t - landing) < .1]
+    by_id = {a.id: a for a in ordinary.arcs}
+    assert by_id[first.arc_id].apex_t() > by_id[first.arc_id].t_start
+    assert by_id[second.arc_id].apex_t() < by_id[second.arc_id].t_start
+    assert ordinary.runs[0].catches == 59
+    assert result.runs[0].catches == 60
+    assert result.meta["noisy_flights_recovered"] == 2
+    assert result.meta["split_descents_removed"] == 1
+    assert ordinary.drops == result.drops == []
+    reports = reported_catches(result)
+    assert [c for c in original if c not in reports] == [second]
+    assert [c.t for c in reports] == pytest.approx(sim.catch_times, abs=.05)
+    assert by_id[first.arc_id] in result.arcs
+    assert reported_catches(SessionResult.model_validate_json(result.model_dump_json())) == reports
+
+
+def test_split_descent_checks_for_a_second_ball_before_clustering():
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=31092)
+    flight = scheduled_flight(sim.params, 43, sim.throw_times[43], caught=True)
+    # Another ball follows 10 ms later, so closely that clustering
+    # combines their boxes. Keep both reports when the paths overlap.
+    extra = []
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if ball == flight.ball_id and 615 <= d.frame_idx <= 628:
+            x, y = flight.pos(d.t, sim.params)
+            u, v = flight.pos(d.t - .01, sim.params)
+            extra.append(d.model_copy(update={"x": d.x + u - x + .004, "y": d.y + v - y, "confidence": .1}))
+    assert len(extra) == 14
+    dets = sorted(sim.detections + extra, key=lambda d: d.frame_idx)
+    result = analyze_detections(dets, RECOVERY)
+    assert result.meta["n_detections_clustered"] == len(sim.detections)
+    assert len([c for c in reported_catches(result) if abs(c.t - sim.catch_times[43]) < .1]) == 2
+    assert "split_descents_removed" not in result.meta
+
+
+def test_split_descent_counts_once_in_each_attempt_after_a_pause():
+    dets = simulate_cascade(n_throws=60, noise=.008, seed=31092).detections
+    repeat = [d.model_copy(update={"t": d.t + 32, "frame_idx": d.frame_idx + 960}) for d in dets]
+    result = analyze_detections(dets + repeat, RECOVERY)
+    assert [r.catches for r in result.runs] == [60, 60]
+    assert result.meta["split_descents_removed"] == 2
+    assert not result.drops
