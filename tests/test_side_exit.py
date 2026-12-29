@@ -77,6 +77,23 @@ def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False, *, faint=
                 cv2.circle(image, (400 if faint else 420, 184), 8, (30, 30, 30), -1)
             if scene != "missing" or dt <= 0:
                 cv2.circle(image, (round(x), round(y)), 8, (30, 30, 30), -1)
+        if scene.startswith("crescent") and 161 <= i <= 168:
+            # The arm covers faint detail in one corner. The nearby
+            # spare and the falling ball remain visibly separate.
+            image[250:325, 340:420] = 210
+            if scene != "crescent-gap" or i != 162:
+                x = 430 + 6 * max(0, i - 165)
+                cv2.circle(image, (x, 260 + 5 * (i - 159)), 8, (35, 35, 35), -1)
+            if scene == "crescent-pan" and i == 162:
+                image[:150] = 210
+            if scene == "crescent-hold" and i == 164:
+                cv2.circle(image, (475, 294), 8, (35, 35, 35), -1)
+            if scene == "crescent-two" and i == 165:
+                cv2.circle(image, (454, 310), 6, (35, 35, 35), -1)
+        # A save just outside the frame comes back after the strip clears.
+        if scene in ("crescent-return", "crescent-high") and 172 <= i <= 178:
+            start_y = 160 if scene == "crescent-high" else 322
+            cv2.circle(image, (482 - 4 * (i - 172), start_y - 6 * (i - 172)), 8, (30, 30, 30), -1)
         # The falling ball clips the right border at frame 82. A second
         # ball approaches the same border from inside.
         if scene.startswith("neighbor") and 80 <= i <= 85:
@@ -219,3 +236,18 @@ def test_only_an_independently_visible_neighbor_can_enter_the_exit_strip(monkeyp
     assert state.catches_total == len(expected)
     assert state.throws_total == prior.throws_total
     assert state.drops_total == prior.drops_total == 0
+
+
+@pytest.mark.parametrize("scene,mirror", [
+    ("crescent", False), ("crescent", True), ("crescent-gap", False),
+    ("crescent-pan", False), ("crescent-hold", False), ("crescent-two", False),
+    ("crescent-return", False), ("crescent-return", True), ("crescent-high", False),
+])
+def test_spare_beside_a_clipped_ball_at_high_frame_rate(monkeypatch, scene, mirror):
+    prior, _ = _practice(monkeypatch, scene, 60, "flight", mirror, faint=True)
+    events, state = _practice(monkeypatch, scene, 60, mirror=mirror, faint=True)
+    assert len(prior) == 6
+    expected = prior[:3] + prior[4:] if scene == "crescent" else prior
+    assert events == expected
+    assert state.catches_total == len(expected)
+    assert state.drops_total == 0

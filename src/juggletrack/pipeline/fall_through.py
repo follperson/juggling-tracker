@@ -97,9 +97,9 @@ def _fixed_texture(samples: list[_Frame], *, obscured: int | None = None) -> boo
 def _separate_spare(
     samples: list[_Frame], descent: list[tuple[float, float, float]],
     side: slice, top: int, bottom: int, max_dist: float,
+    *, clipped: bool,
 ) -> bool:
-    """Did a second ball graze the cleared strip from inside the picture?"""
-    # Follow the obstruction back to three sightings of both balls.
+    """Follow a second ball from the hand back to three sightings beside the fall."""
     # A ball appearing from outside could be the original coming back.
     if len(descent) < 3:
         return False
@@ -113,6 +113,10 @@ def _separate_spare(
     height, width = before.shape
     radius = round(max_dist * max(width, height))
     later: tuple[float, float] | None = None
+    # The first contact can leave a shrinking crescent in the next
+    # frame. Require one more joint sighting in that case.
+    last_visible = samples[first + 3][0] if clipped else exit_t
+    tail_size = None
     for t, image in reversed(samples[first:]):
         dark = cv2.subtract(before, image)
         _, labels, boxes, centers = cv2.connectedComponentsWithStats((dark >= _CONTRAST).astype(np.uint8))
@@ -129,20 +133,33 @@ def _separate_spare(
             if len(found) != 1:
                 return False
             incoming = found[0]
-        if later is None:
-            # Every changed pixel in the strip must belong to one patch.
-            strip = labels[top:bottom, side]
+        strip = labels[top:bottom, side]
+        if clipped and t == last_visible:
             ids = np.unique(strip[strip != 0])
             if len(ids) != 1:
                 return False
-            label = ids[0]
+            incoming = ids[0]
+            px, py = centers[incoming]
+            if ((px - exit_x) * (-1 if left else 1) <= 1 / width
+                    or py <= exit_y or hypot(px - exit_x, py - exit_y) > max_dist):
+                return False
+            target = px, py
+        if later is None and not clipped:
+            # Every changed pixel in the strip must belong to one patch.
+            matches = np.unique(strip[strip != 0])
+        elif later is None:
+            # When the strip has cleared, start only from an unambiguous
+            # interior neighbor near the last contact.
+            matches = [j for j, (u, v) in enumerate(centers)
+                       if j and boxes[j, 4] >= _MIN_AREA
+                       and hypot(u - exit_x, v - exit_y) <= max_dist]
         else:
             matches = [j for j, (u, v) in enumerate(centers)
                        if j and j != incoming and boxes[j, 4] >= _MIN_AREA
                        and hypot(u - later[0], v - later[1]) <= max_dist]
-            if len(matches) != 1:
-                return False
-            label = matches[0]
+        if len(matches) != 1:
+            return False
+        label = matches[0]
         x, y, w, h, area = boxes[label]
         u, v = centers[label]
         if (area < _MIN_AREA or max(w, h) > radius or x <= 0 or x + w >= width
@@ -151,24 +168,46 @@ def _separate_spare(
         if target is not None:
             # Immediately after the exit, the spare must be beyond the
             # distance the departing ball could travel in one frame.
-            if t == exit_t and (later is None or hypot(later[0] - exit_x, later[1] - exit_y) <= max_dist):
-                return False
+            if t == last_visible:
+                if later is None or hypot(later[0] - target[0], later[1] - target[1]) <= max_dist:
+                    return False
             # Require visible space between the two silhouettes.
-            ox, _, ow, oh, _ = boxes[incoming]
-            if (max(ow, oh) > radius
+            ox, _, ow, oh, size = boxes[incoming]
+            if (size < _MIN_AREA or max(ow, oh) > radius
                     or (x <= ox + ow if left else x + w >= ox)):
                 return False
-        elif later is not None and np.count_nonzero(labels[top:bottom, side]) >= _MIN_AREA:
+            if clipped and t >= exit_t:
+                # Both patches must touch the border. A hold or reversal
+                # can leave a patch that stays as wide or grows again.
+                touches = ox == 0 if left else ox + ow == width
+                if not touches:
+                    return False
+                if t == last_visible:
+                    tail_size = ow, size
+                elif tail_size is None or tail_size[0] >= ow or tail_size[1] >= size:
+                    return False
+        elif later is not None and np.count_nonzero(strip) >= _MIN_AREA:
             # Check the entire strip immediately following the exit.
             # A quick save could have already retreated by the final frame.
             return False
         later = u, v
 
-    # The hand carrying the spare can cover the lower corner. Require
-    # all four anchors up to the shared sightings, then the other three
-    # through the end of the check.
-    return (_fixed_texture(samples[:first + 1])
-            and _fixed_texture(samples, obscured=2 if left else 3))
+    return _fixed_texture(samples, obscured=2 if left else 3)
+
+
+def _stays_out(samples: list[_Frame], start: int, border: slice, duration: float, max_gap: float) -> bool:
+    """A save just outside the picture can return higher up before confirmation."""
+    previous = samples[start][0]
+    if samples[-1][0] - previous < duration:
+        return False
+    before = samples[0][1][:, border]
+    for t, image in samples[start + 1:]:
+        if t - previous > max_gap:
+            return False
+        previous = t
+        if np.count_nonzero(cv2.absdiff(before, image[:, border]) >= _CONTRAST) >= _MIN_AREA:
+            return False
+    return True
 
 
 def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: float,
@@ -235,9 +274,22 @@ def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: flo
             if cv2.absdiff(before[edge], image[edge]).mean() >= _CONTRAST / 2:
                 return False
         if final:
-            if obstructed:
-                return _separate_spare(samples[:i + 1], points, side, top, row + bottom, max_dist)
-            return steady or _fixed_texture(samples[:i + 1])
+            history = samples[:i + 1]
+            if not obstructed and (steady or _fixed_texture(history)):
+                return True
+            if not _separate_spare(history, points, side, top, row + bottom, max_dist,
+                                   clipped=not obstructed):
+                return False
+            first = points[-3][0]
+            if obstructed and _fixed_texture([(t, im) for t, im in history if t <= first]):
+                return True
+            # The spare can already cover the corner at the first shared
+            # sighting. Anchor all four corners up to the hand crossing.
+            early = [(t, im) for t, im in history if t <= crossing]
+            if len(early) < 2 or not _fixed_texture(early):
+                return False
+            border = slice(0, r) if arc.bx < 0 else slice(-r, None)
+            return _stays_out(samples, i, border, 2 * wait, max_gap)
     return False
 
 
