@@ -430,7 +430,10 @@ def recent_motion(
         return None
     paths = [a for a in session.arcs if a.id in run.arc_ids]
     upper.sort(key=lambda d: d.t, reverse=True)
-    steps = (_high_step(upper, a, cfg.resid_tol) for a in paths)
+    # After a gap a different high throw can be in view. A high ball
+    # going the other way cannot confirm the previous screen direction.
+    steps = (_high_step(upper, a, cfg.resid_tol) for a in paths
+             if (a.bx > 0) == cue.high_right)
     latest = max(
         (s for s in steps if s is not None),
         key=lambda s: (s.first.t, s.last.t),

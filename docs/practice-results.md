@@ -1549,6 +1549,25 @@ Two stops at 24 fps still showed the old direction for three frames
 each. All 218 frames showing a genuine return kept their original
 direction and timing. This test used simulated detections.
 
+### Changing direction after a brief interruption
+
+With `live --pattern-motion`, the next high throw used to bring back
+the old direction even when it went the other way. The preview now
+checks that a high throw moves in the direction it would display.
+
+We switched directions after two or three empty frames in 16 simulated
+replays. Half started the new exchange at launch and half picked it up
+in midair. The old direction appeared on 257 frames after the switch
+before the change and on none afterward. The new direction kept all
+1,720 of its original frames. In 32 replays where the exchange continued,
+including cases with another ball moving the other way, all 580 correct
+frames stayed in place.
+
+In a separate test where just one high ball changed direction, three
+stale frames remained out of 147. The first sighting can look the same
+as a returning throw. These tests measure the optional display. They do
+not establish accuracy on new performers.
+
 ## Comparing marked pattern changes with the tracker
 
 On a familiar mixed-pattern recording, the reviewer had marked 19 frames as
