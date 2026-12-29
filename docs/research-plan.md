@@ -393,8 +393,8 @@ It gives no extra catch credit and does not change the default matcher.
 If the juggler stops recording before either decision is final, the
 tracker can still see both balls in the same frames. It checks that one
 falls deeper while the other turns and stays level through the last
-frame. It keeps both reports if the second ball starts to fall again,
-even slightly. A slip that starts after recording stops is unknowable.
+frame. It keeps both reports if it sees the second ball start falling
+again. A slip that starts after recording stops is unknowable.
 
 At 25 fps the ball traveled far enough between frames that the tracker
 lost the descent into the hand. Paired mode now checks each long step
@@ -416,6 +416,21 @@ still counted as two losses. With small random shifts in the detected
 positions, only eight of 48 holds improved. All 48 slips retained
 both losses. A single low landing needs separate evidence. These
 simulations give no estimate of the effect on new performers.
+
+When both reports are pending at shutdown, one high estimate of the
+ball's center can make a steady grip look like another fall. After a
+fast descent, paired mode now checks that the ball has already
+reached that height during the hold. It must return to or above both
+its usual height and its height two frames earlier. The last downward
+step plus the scatter measured in flight must be smaller than a fall
+from rest over the shortest frame interval since contact. That keeps
+a camera slowdown from relaxing the check.
+
+On the same 48 simulated holds at 25 fps, false second reports fell
+from 40 to 37. All 48 slips kept both reports. All 576 catch
+confirmations kept their fits and times. A release too brief to
+distinguish from detector noise can still look like a hold. This
+result applies only to the simulation. Default matching is unchanged.
 
 ## A short fall after contact (#133)
 
