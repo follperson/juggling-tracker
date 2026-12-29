@@ -27,6 +27,8 @@ def _continuous_witness(
     candidate: Arc,
     tol: float,
     max_dt: float,
+    *,
+    verified_approach: bool = False,
 ) -> bool:
     """Reject gaps, rising bounces and distinguishable competing ball paths.
 
@@ -37,7 +39,7 @@ def _continuous_witness(
     for a, b in zip(points, points[1:]):
         if b.frame_idx != a.frame_idx + 1 or not 0 < b.t - a.t <= max_dt:
             return False
-        if _distance(a, b) >= 2 * tol:
+        if _distance(a, b) >= 2 * tol and not (verified_approach and b.t <= candidate.t_end):
             return False
         if b.y < a.y - tol / 2:
             return False
@@ -54,6 +56,25 @@ def _continuous_witness(
     return True
 
 
+def _smooth_descent(points: list[Detection], arc: Arc, tol: float) -> bool:
+    """Each long step into the hand must continue an observed velocity."""
+    steps = []
+    for a, b in zip(points, points[1:]):
+        dt = b.t - a.t
+        dx, dy = b.x - a.x, b.y - a.y
+        if dt <= 0 or dy <= 0 or dx * arc.bx <= 0:
+            return False
+        steps.append((dx / dt, dy / dt))
+    for i, (a, b) in enumerate(zip(points, points[1:])):
+        if _distance(a, b) < 2 * tol:
+            continue
+        vx, vy = steps[i]
+        neighbors = steps[max(0, i - 1) : i] + steps[i + 1 : i + 2]
+        if not any(math.hypot(vx - u, vy - v) * (b.t - a.t) < tol for u, v in neighbors):
+            return False
+    return True
+
+
 def held_after_loss(
     dets: list[Detection],
     arcs: list[Arc],
@@ -62,6 +83,7 @@ def held_after_loss(
     *,
     pending: list[SupportedArc],
     now: float,
+    clock_eps_s: float,
     tol: float,
     max_dt: float,
 ) -> bool:
@@ -90,6 +112,11 @@ def held_after_loss(
     approach = list(incoming.values())
     if len(approach) < 2 or approach[-1].t != arc.t_end or approach[-2].y >= approach[-1].y:
         return False
+    # A slower camera can put successive points of the same descent
+    # beyond the usual step limit. Require support on an adjacent interval.
+    long_steps = any(_distance(a, b) >= 2 * tol for a, b in zip(approach, approach[1:]))
+    if long_steps and not _smooth_descent(approach, arc, tol):
+        return False
     end = approach[-1]
     direction = 1 if arc.bx > 0 else -1
     path = [end]
@@ -98,7 +125,9 @@ def held_after_loss(
     while path[-1].frame_idx + 1 in frames:
         last = path[-1]
         point = min(frames[last.frame_idx + 1], key=lambda d: _distance(d, last))
-        if _distance(point, last) >= 2 * tol or point.t - end.t > arc.duration():
+        if _distance(point, last) >= 2 * tol:
+            break
+        if not long_steps and point.t - end.t > arc.duration():
             break
         path.append(point)
 
@@ -111,7 +140,40 @@ def held_after_loss(
     level = [p.y for p in path if p.t >= turn.t]
     if len(level) < 3 or max(level) - min(level) > tol or arc.y_at(last.t) - last.y < FLOOR_MARGIN:
         return False
-    if not _continuous_witness(approach + path[1:], dets, times, arcs, arc, tol, max_dt):
+    sinking = last.y > min(level[-2], median(level[:-1]))
+    current = last.t == now
+    if long_steps:
+        # File timestamps and the playback clock can round the same
+        # frame differently (e.g. 140 / 25 versus 140 * 0.04).
+        current = abs(last.t - now) <= clock_eps_s
+        # Observe the hold for longer only to rule out a later slip.
+        # The turn itself must still settle within one flight.
+        if turn.t - end.t + max_dt > arc.duration():
+            return False
+        # A second ball could take over at contact while the first falls
+        # away between frames. Require one visible path through the
+        # current frame. Blank frames after the last detection count.
+        if not current or any(len(frames[p.frame_idx]) != 1 for p in approach + path[1:]):
+            return False
+        # Reject rebounds and departures from the initial hold.
+        if any(b.y < a.y for a, b in zip(path, path[1:]) if a.t < turn.t):
+            return False
+        # A small rebound can fit inside the usual height tolerance.
+        # Only discount movement within the scatter of the same ball
+        # in free flight. Exclude the approach, where the hand intervenes.
+        if sinking or max(level) - min(level) > tol / 2:
+            return False
+        if max(level) > min(level[1:]):
+            free = [d for d in dets if d.t < approach[0].t and (d.t, d.x, d.y) in arc._members]
+            if len({d.t for d in free}) < 4:
+                return False
+            fit = fit_arc(points_array(free))
+            errors = [d.y - fit.y_at(d.t) for d in free]
+            if max(level) - min(level[1:]) > max(errors) - min(errors):
+                return False
+    if not _continuous_witness(
+        approach + path[1:], dets, times, arcs, arc, tol, max_dt, verified_approach=long_steps,
+    ):
         return False
     # If the grip disappears and a ball emerges lower on that side,
     # a slip is still possible.
@@ -128,7 +190,7 @@ def held_after_loss(
     # On shutdown both reports may still be pending. With no later
     # frames to reveal a slip, require the grip through the final frame
     # and reject even a small renewed descent within the level band.
-    if not pending or last.t != now or last.y > min(level[-2], median(level[:-1])):
+    if not pending or not current or sinking:
         return False
     # See both balls in the same frames. A projected fall or a second
     # fit of the same observations cannot establish a separate loss.
