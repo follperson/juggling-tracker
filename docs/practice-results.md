@@ -316,6 +316,26 @@ parabolic throw and allows for pixel rounding. Larger errors in the
 detected positions or ball width can mislead it. We haven't measured
 setup time or retries on physical devices.
 
+### A clear toss after one high throw
+
+After a high throw, a nearby object could trigger “Step back” on a
+second toss that stayed in view. The warm-up can now follow the ball
+past an object moving away from it or just entering the small region
+used to check the peak. In these cases it checks the outline against
+the last box and looks for a faint rim above the ball’s center color.
+
+In 32 simulated pairs with one high throw, unnecessary prompts fell
+from 14 to nine. With two clear throws they fell from nine to eight
+in 32 pairs. The gains came from the cases with accurate boxes.
+Repeated clips kept the same warning times, including 30 of 32 pairs
+with a peak that could be hidden between frames. Two still went
+unreported. In eight longer warm-ups with six clear throws, two
+prompted, down from four.
+
+These checks use scripted detections. Blurred edges, uneven lighting
+or inaccurate boxes can still confuse the preview. We haven't measured
+camera adjustments or setup time on physical devices.
+
 ## Low saves at the end of a take
 
 On eight new **simulated** endings, the tracker reported a drop every time

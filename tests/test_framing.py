@@ -181,6 +181,94 @@ def test_warmup_tracks_the_throw_beside_an_independently_moving_shape(case):
             assert hints.index(True) == 4
 
 
+@pytest.mark.parametrize("side", [-1, 1])
+@pytest.mark.parametrize("case", ["enter", "leave", "behind", "top", "inside", "clip"])
+def test_clear_toss_after_one_exit_beside_a_moving_object(case, side):
+    import cv2
+
+    check = FramingCheck()
+    frame = np.empty((640, 360, 3), np.uint8)
+    ink = (134,) * 3
+    for throw in range(2):
+        # The first toss goes out of the picture. Only the second can
+        # tell us whether the juggler needs to adjust the camera.
+        peak = -7 if not throw else 1 if case == "clip" else 7
+        hints = []
+        for k in range(-3, 6):
+            frame.fill(114)
+            t = throw + (k + 3) / 24
+            x = 180 - side * round(100 * k / 24)
+            y = peak + round(.5 * 640 * 5.5 * ((k - 2.25) / 24)**2)
+            # The local crop extends 36 pixels on either side of x=180.
+            offset = 42 - k
+            if case == "leave":
+                offset = 41 + k
+            elif case == "behind":
+                offset = 12 + k
+            elif case == "inside":
+                offset = 24 if k > 0 else 43
+            cv2.circle(frame, (180 + side * offset, 4 if case == "top" else 13), 5, ink, -1)
+            cv2.circle(frame, (x, y), 4, ink, -1, cv2.LINE_AA)
+            boxes = [Detection(frame_idx=throw*9+k+3, t=t, x=x/360, y=y/640,
+                               w=8/360, h=8/640)] if k <= 0 else []
+            hints.append(check.preview(frame, t, boxes).startswith("Step back"))
+        if throw and case in ("top", "inside", "clip"):
+            assert hints.index(True) == 4
+        else:
+            assert not any(hints)
+
+
+@pytest.mark.parametrize("diameter", [10, 16])
+def test_warmup_clipped_rim_beside_a_shape_at_the_crop_edge(diameter):
+    import cv2
+
+    # The upper rim crosses the picture boundary. Only the inner disk
+    # shares the center color, and the box may cover just that disk.
+    check = FramingCheck()
+    ink = (125, 171, 154)
+    for throw in range(2):
+        hints = []
+        for i, y in enumerate([98, 68, 43, 25, 13, 7, 8, 15, 28]):
+            frame = np.full((720, 960, 3), (80, 84, 91), np.uint8)
+            x = 480 + round((i - 4) * 4.8)
+            t = throw + i / 29.97
+            cv2.circle(frame, (x, y), 8, (160, 97, 126), -1, cv2.LINE_AA)
+            cv2.circle(frame, (x, y), 5, ink, -1, cv2.LINE_AA)
+            cv2.circle(frame, (401 if i == 5 else 399, 21), 8, ink, -1)
+            boxes = [Detection(frame_idx=throw*9+i, t=t, x=x/960, y=y/720,
+                               w=diameter/960, h=diameter/720)] if i <= 4 else []
+            hints.append(check.preview(frame, t, boxes).startswith("Step back"))
+        if throw:
+            assert hints.index(True) == 5
+        else:
+            assert not any(hints)
+
+
+def test_faint_outer_rim_above_an_undersized_box():
+    import cv2
+
+    # A bright center offset by one pixel can fit the box perfectly
+    # even when the faint rim crosses the top on the next frame.
+    check = FramingCheck()
+    ink = (125, 171, 154)
+    for throw in range(2):
+        hints = []
+        for k in range(-4, 9):
+            frame = np.full((720, 960, 3), (80, 84, 91), np.uint8)
+            x, y = round(480 + 2.41*k), round(14 - .92 + 1.42 * (k - 1.59)**2)
+            t = throw + (k + 4) / 48
+            cv2.circle(frame, (x, y), 14, (95, 99, 106), -1, cv2.LINE_AA)
+            cv2.circle(frame, (x, y+1), 13, ink, -1, cv2.LINE_AA)
+            cv2.circle(frame, (395 if k == 1 else 393, 26), 14, ink, -1)
+            boxes = [Detection(frame_idx=throw*13+k+4, t=t, x=x/960, y=y/720,
+                               w=26/960, h=26/720)] if k <= 0 else []
+            hints.append(check.preview(frame, t, boxes).startswith("Step back"))
+        if throw:
+            assert hints.index(True) == 5
+        else:
+            assert not any(hints)
+
+
 @pytest.mark.parametrize("peak,skip,expected", [(4, False, False), (-1, False, True), (4, True, True)])
 def test_uneven_warmup_beside_a_moving_object(peak, skip, expected):
     import cv2
