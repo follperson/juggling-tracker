@@ -1186,6 +1186,22 @@ including a save while the other ball left the picture. These tests
 do not establish how often two similar balls can be distinguished
 in real practice.
 
+The spare can also hide detail in the corner before the first three
+shared sightings. Paired mode can now use the earlier view of that
+corner if the other three stay fixed. When a sliver of the falling
+ball remains, it must shrink and keep moving down and out. In these
+new cases even a faint change where the ball disappeared can indicate
+a hand covering it. The tracker checks for that and for a later return
+at the border before withholding the catch.
+
+Across two backgrounds and both directions, the same simulated miss
+earned 23 false catches in 24 replays before this change and eight
+afterward. The remaining errors were at 24 and 25 fps, where the
+tracker could not rule out a save or follow the spare reliably.
+All 72 simulated saves and rethrows kept their catches. These are
+different views of one exercise. A catch entirely outside the frame
+can still look like a miss.
+
 Keep recording after a miss. In the corrected replays, the tracker
 would have credited the miss 1.52 to 1.61 seconds after contact. A shorter
 clip, a slower descent or a wall without visible detail can leave the
