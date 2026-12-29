@@ -314,6 +314,7 @@ def test_early_fragment_needs_an_alternating_beat_and_one_path(case):
 @pytest.mark.parametrize("seed, index, issue_frame, estimate, observed", [
     (41208, 18, 338, 9.687644, True),
     (41216, 34, 554, 16.906272, False),
+    (51709, 35, 566, 17.325255, False),
 ])
 def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, estimate, observed):
     from collections import defaultdict
@@ -347,8 +348,49 @@ def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, e
         # with both samples at the hand.
         assert arc.t_start < t < arc.t_end
     else:
-        # The two props separate. Keep the fit with the observed apex.
+        # Keep the fit with the observed apex.
         assert arc.t_start < arc.apex_t() < arc.t_end < t
+
+
+@pytest.mark.parametrize("case", ["second-path", "missing-launch"])
+def test_paired_keeps_both_estimates_when_the_return_is_ambiguous(case):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=51709)
+    frames = defaultdict(list)
+    for d in sim.detections:
+        # Mask the start of the next throw from the same hand.
+        if case == "missing-launch" and 528 <= d.frame_idx <= 531 and d.x < .45 and d.y > .53:
+            continue
+        frames[d.frame_idx].append(d)
+    if case == "second-path":
+        # A ball was separately visible earlier on the short fit's
+        # trajectory, then disappeared before the paths converged.
+        for i in range(490, 500):
+            dt = i / 30 - 17.1
+            frames[i].append(Detection(
+                frame_idx=i, t=i / 30, x=.4354 - .095 * dt,
+                y=.4357 + .5833 * dt + .8695 * dt**2, w=.016, h=.016, confidence=1,
+            ))
+
+    analyzer = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    analyzer.preview_catches = True
+    target = sim.catch_times[35]
+    reports = []
+
+    def confirmed(event, arc, hand):
+        if abs(event.t - target) < .14:
+            reports.append((frame, event.t))
+
+    analyzer.on_catch_confirmed = confirmed
+    for frame in range(589):
+        analyzer.feed(frames[frame], frame / 30)
+        if frame == 563:
+            assert sum(abs(t - target) < .14 for t in analyzer.pending_catch_times) == 2
+    assert [f for f, _ in reports] == [566, 566]
+    assert reports[0][1] < reports[1][1]
 
 
 @pytest.mark.parametrize("case", [
