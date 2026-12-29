@@ -29,11 +29,13 @@ import numpy as np
 from pydantic import BaseModel, Field, model_validator
 
 from juggletrack.analyze import AnalyzeConfig, _events_from_arcs, analyze_detections
+from juggletrack.arcs.extract import _GRAVITY_BAND
 from juggletrack.arcs.fit import SupportedArc, fit_arc, record_members
 from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import EVENT_RULES, FLOOR_MARGIN
 from juggletrack.events.carry import held_after_loss
 from juggletrack.events.catches import derive_events, hand_line_crossings
+from juggletrack.pipeline.crossed_descent import refit_crossed_descent
 from juggletrack.practice.motion import MotionCue, recent_motion
 from juggletrack.step_memory import StepMemory, step_memory
 from juggletrack.types import (
@@ -598,7 +600,10 @@ class RealtimeAnalyzer:
                     self._same_members(a, o.arc) for a in self._paired_decisions
                 )]
             self._confirm_flights("throw", thrown, self._now - freeze)
-            accepted = self._confirm_flights("catch", caught, self._now - freeze)
+            horizon = self._now - freeze
+            if self.cfg.catch_matching == "paired":
+                caught = self._separate_crossed_catches(caught, horizon)
+            accepted = self._confirm_flights("catch", caught, horizon)
             if self.preview_catches:
                 pending = [
                     o for o in caught if o.event.t > self._now - freeze + _CLOCK_EPS_S
@@ -1321,6 +1326,48 @@ class RealtimeAnalyzer:
             ):
                 keep.remove(i)
         return keep
+
+    def _separate_crossed_catches(
+        self, caught: list[_CatchObservation], horizon: float,
+    ) -> list[_CatchObservation]:
+        # As old flights leave the window, a group of spliced fits can
+        # agree on the wrong gravity. Use confirmed flights bracketing
+        # the suspect fit in the current window.
+        prior = self._issued_flights["catch"]
+        start = self._now - self.cfg.window_s - _CLOCK_EPS_S
+        reference = [o.arc for o in prior if o.arc.t_start >= start
+                     and o.arc.t_start < o.arc.apex_t() < o.arc.t_end]
+        if len(reference) < 4:
+            return caught
+        gravity = median(a.ay for a in reference)
+        if gravity <= 0 or any(abs(a.ay - gravity) > _GRAVITY_BAND * gravity for a in reference):
+            return caught
+
+        starts = [a.t_start for a in reference]
+        first, last = min(starts), max(starts)
+        result = list(caught)
+        for i, obs in enumerate(caught):
+            if (not first <= obs.arc.t_start < last
+                    or obs.arc.ay <= (1 + _GRAVITY_BAND) * gravity
+                    or obs.event.t > horizon + _CLOCK_EPS_S
+                    or any(self._same_event(obs, old) for old in prior)):
+                continue
+            recovered = refit_crossed_descent(
+                obs.arc, obs.hand_line, gravity, self._buffer, start + self.cfg.edge_pad,
+                self.cfg.analyze,
+            )
+            if recovered is None:
+                continue
+            event, arc = recovered
+            replacement = obs._replace(arc=arc, event=event)
+            if (event.t > horizon + _CLOCK_EPS_S or abs(event.x - obs.event.x) > _SAME_PLACE
+                    or abs(event.t - obs.event.t) > self.cfg.event_match_tol
+                    or any(self._same_event(replacement, old) for old in prior)
+                    or any(i != j and self._same_event(replacement, o)
+                           for j, o in enumerate(result))):
+                continue
+            result[i] = replacement
+        return result
 
     def _confirm_flights(self, kind: str, observations: list[_CatchObservation],
                          horizon: float) -> list[int]:

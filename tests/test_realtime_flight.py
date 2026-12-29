@@ -541,3 +541,74 @@ def test_overlap_requires_two_visible_balls_and_one_descent(case):
     assert analyzer._confirm_flights("catch", pair, 7.1) == (
         [1] if case == "rising" else list(range(len(pair)))
     )
+
+
+def test_paired_traces_each_late_landing_back_to_its_own_ball():
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=85701)
+    frames = defaultdict(list)
+    origins = {}
+    for d, ball in zip(sim.detections, sim.ball_ids):
+        frames[d.frame_idx].append(d)
+        origins[d.t, d.x, d.y] = ball
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    reports = defaultdict(list)
+
+    def record(event, arc, hand):
+        reports[i].append((event.t, arc))
+
+    tracker.on_catch_confirmed = record
+    for i in range(1000):
+        tracker.feed(frames[i], i / 30)
+
+    # The window keeps changing after the last ball is down. One late
+    # report was already right. The next three joined a rise and a fall
+    # from different balls at an intersection.
+    [(earlier, _)] = reports[929]
+    assert earlier == pytest.approx(24.980364, abs=1e-6)
+    for (t, arc), index in zip(reports[938], [51, 54, 55], strict=True):
+        assert {origins[p] for p in arc._members} == {index % 3 + 1}
+        assert sim.throw_times[index] <= arc.t_start < arc.apex_t() < arc.t_end
+        assert arc.t_end <= sim.catch_times[index]
+        assert t == pytest.approx(sim.catch_times[index], abs=.03)
+
+
+@pytest.mark.parametrize("case", ["clear", "two-at-hand", "cut", "unseen-rise", "same-gravity"])
+def test_crossed_descent_needs_one_landing_and_a_visible_rise(case):
+    from juggletrack.arcs.fit import record_members
+    from juggletrack.pipeline.crossed_descent import refit_crossed_descent
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=85701)
+    # A rising ball and a falling one share three frames near the peak
+    # of the mistaken fit. The falling ball started earlier.
+    mixed = [
+        p for p, ball in zip(sim.detections, sim.ball_ids)
+        if (ball == 2 and 758 <= p.frame_idx <= 768)
+        or (ball == 1 and 766 <= p.frame_idx <= 777)
+    ]
+    token = record_members.set(True)
+    try:
+        arc = fit_arc(points_array(mixed))
+    finally:
+        record_members.reset(token)
+
+    points = [p for p in sim.detections if 743 <= p.frame_idx <= 777]
+    if case == "two-at-hand":
+        last = next(p for p in mixed if p.frame_idx == 777)
+        points.append(last.model_copy(update={"x": last.x + .01}))
+    if case == "unseen-rise":
+        points = mixed
+    gravity = arc.ay if case == "same-gravity" else sim.params.g / 2
+    earliest = 758 / 30 if case == "cut" else 743 / 30
+    result = refit_crossed_descent(arc, .624, gravity, points, earliest, AnalyzeConfig())
+    if case == "clear":
+        assert result is not None
+        event, flight = result
+        assert flight.t_start < arc.t_start
+        assert event.t == pytest.approx(sim.catch_times[54], abs=.03)
+    else:
+        assert result is None

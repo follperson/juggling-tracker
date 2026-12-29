@@ -1,0 +1,87 @@
+"""Recover the incoming flight when a window joins two crossing balls."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from itertools import pairwise
+from math import hypot
+
+import numpy as np
+
+from juggletrack.analyze import AnalyzeConfig
+from juggletrack.arcs.extract import _GRAVITY_BAND, _turns_in_x
+from juggletrack.arcs.fit import SupportedArc, fit_arc, points_array, record_members
+from juggletrack.events.catches import derive_events
+from juggletrack.types import Arc, CatchEvent, Detection
+
+
+def refit_crossed_descent(
+    arc: Arc, hand: float, gravity: float, detections: list[Detection],
+    earliest: float, cfg: AnalyzeConfig,
+) -> tuple[CatchEvent, Arc] | None:
+    """Keep the observed landing and trace its ball back across the intersection."""
+    if not isinstance(arc, SupportedArc) or arc.ay <= (1 + _GRAVITY_BAND) * gravity:
+        return None
+    # A wrong join can turn back sideways and put two centers into one
+    # flight on several frames. Neither a fast throw nor jitter alone suffices.
+    members = sorted(arc._members)
+    counts = Counter(t for t, _, _ in members)
+    if (sum(n > 1 for n in counts.values()) < 2
+            or not _turns_in_x([list(p) for p in members], cfg.resid_tol)):
+        return None
+
+    frames: dict[float, list[Detection]] = defaultdict(list)
+    for p in detections:
+        if earliest <= p.t <= arc.t_end and p.confidence > 0:
+            frames[p.t].append(p)
+    # Start at the hand. Stop before the first ambiguous frame in the fit.
+    path: list[Detection] = []
+    times = sorted(frames, reverse=True)
+    for t in times:
+        hits = [p for p in frames[t] if (t, p.x, p.y) in arc._members]
+        if t <= arc.apex_t() or len(hits) != 1:
+            break
+        path.append(hits[0])
+    minimum = max(3, cfg.min_points)
+    if (len(path) < minimum or path[0].t != arc.t_end
+            or not path[1].y < hand <= path[0].y):
+        return None
+
+    radius = 2 * cfg.resid_tol
+    for p in path[:2]:
+        if any(q is not p and hypot(q.x - p.x, q.y - p.y) <= radius for q in frames[p.t]):
+            return None
+
+    # Subtract the shared gravity so both coordinates are linear. Refit
+    # after each unique observation, skipping frames with competing balls.
+    for t in times:
+        if t >= path[-1].t:
+            continue
+        if path[-1].t - t > cfg.link_max_dt:
+            break
+        ts, xs, ys, weights = points_array(path).T
+        dt = ts - t
+        _, (x, y) = np.polyfit(dt, np.column_stack((xs, ys - gravity * dt**2)), 1, w=weights)
+        near = [p for p in frames[t] if hypot(p.x - x, p.y - y) <= radius]
+        if len(near) == 1:
+            path.append(near[0])
+
+    # Let the recovered points determine their own gravity. Require a
+    # better fit, a witnessed rise, and a crossing in the original hand frames.
+    if (path[-1].t >= arc.t_start or arc.t_end - path[-1].t < cfg.min_duration
+            or any(a.t - b.t > cfg.link_max_dt for a, b in pairwise(path))):
+        return None
+    token = record_members.set(True)
+    try:
+        trial = fit_arc(points_array(path), arc.id)
+    finally:
+        record_members.reset(token)
+    if (abs(trial.ay - gravity) > _GRAVITY_BAND * gravity
+            or trial.rmse >= min(arc.rmse, cfg.resid_tol)
+            or not path[-minimum].t < trial.apex_t() < path[minimum - 1].t
+            or any(hypot(p.x - trial.x_at(p.t), p.y - trial.y_at(p.t)) > radius for p in path)):
+        return None
+    _, catches = derive_events([trial], hand)
+    if catches and path[1].t <= catches[0].t <= path[0].t:
+        return catches[0], trial
+    return None
