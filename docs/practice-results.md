@@ -940,12 +940,25 @@ Three catches were still missing. The retained fit followed the ball
 across 30 frames and placed the catch about 6 ms late. The shorter fit
 was about 6 ms early. The preview could still briefly show two pending
 catches. A hidden second arrival can be hard to distinguish from one
-ball seen twice. In another simulation (seed `51709`), neither fit
-reached the hand line and the counter still credited one landing twice.
+ball seen twice.
+
+In a fifth simulation, neither fit reached the hand line. The two
+estimates fell on either side of the last observed position. During
+a regular cascade, paired mode now checks for one continuous descent
+followed by a throw from the same hand. If a second ball was visible
+earlier on the short fit's path, or the next launch is missing, it
+keeps both estimates.
+
+At frame 566 the counter credited one catch instead of two. It kept
+the longer fit, which followed the ball more closely but put the
+catch about 25 ms early. The discarded estimate was about 2 ms early.
+All 57 matches kept their confirmation times. Three catches were
+still missing and the preview could show two pending catches until
+the next throw became clear.
 
 To reproduce, replay detections from
 `simulate_cascade(n_throws=60, noise=.008, seed=31092)` and repeat with
-seeds `31138`, `41208` and `41216`. Use `live --detections` with
+seeds `31138`, `41208`, `41216` and `51709`. Use `live --detections` with
 `--catch-matching paired --catch-events` against a
 1,800-frame, 640×480 video at 30 fps. The default `flight` mode still
 reports duplicates. These simulations do not establish an
