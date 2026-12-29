@@ -889,7 +889,7 @@ class RealtimeAnalyzer:
                     cfg = self.cfg.analyze
                     if (losses or pending) and held_after_loss(
                         cluster_detections(self._buffer, merge_dist=cfg.cluster_merge_dist),
-                        arcs, arc, losses, pending=pending, now=self._now,
+                        arcs, arc, losses, pending=pending, now=self._now, clock_eps_s=_CLOCK_EPS_S,
                         tol=cfg.resid_tol, max_dt=cfg.link_max_dt,
                     ):
                         continue

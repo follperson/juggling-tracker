@@ -158,7 +158,7 @@ def test_paired_held_ball_does_not_add_a_loss_or_change_catches(mirror):
 
 
 @pytest.mark.parametrize("ending", ["miss", "slip", "hidden slip", "cross", "gap"])
-@pytest.mark.parametrize("fps", [30, 60])
+@pytest.mark.parametrize("fps", [25, 30, 60])
 def test_paired_keeps_a_second_loss_or_an_ambiguous_turn(ending, fps):
     analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching="paired"))
     frames = _after_miss(ending, False, fps)
@@ -168,9 +168,9 @@ def test_paired_keeps_a_second_loss_or_an_ambiguous_turn(ending, fps):
 
 
 @pytest.mark.parametrize("mirror", [False, True])
-@pytest.mark.parametrize("fps", [30, 60])
+@pytest.mark.parametrize("fps", [25, 30, 60])
 def test_stop_while_holding_the_other_ball(mirror, fps):
-    """Stopping now rather than waiting for confirmation should give the same loss."""
+    """A visible grip at shutdown can explain the second apparent fall."""
     frames = _after_miss("hold", mirror, fps)
     stop = round(11 * fps / 3)
     reports = []
@@ -187,7 +187,9 @@ def test_stop_while_holding_the_other_ball(mirror, fps):
         reports.append((analyzer.confirmed_drop_times, catches))
     (both, before), (early, after), (late, _) = reports
     assert len(both) == 2 and early == both[:1]
-    assert late == pytest.approx(early, abs=1 / fps)
+    # At 25 fps the approach needs extra evidence. The clip has no
+    # detections after the short stop, so the later save is uncertain.
+    assert late == pytest.approx(both if fps == 25 else early, abs=1 / fps)
     assert before == after and len(after) == 6
 
 
@@ -216,3 +218,73 @@ def test_stop_with_only_one_shared_frame_during_the_lower_fall():
             points = [d for d in points if d.y > 0.7]
         analyzer.feed(points, frame / FPS)
     assert analyzer.finalize().drops_total == 2
+
+
+@pytest.mark.parametrize("change", ["jump", "rebound", "sinking", "split", "gap", "slip", "hold"])
+def test_following_a_quick_descent_requires_a_continuous_hold(change):
+    fps = 25
+    frames = _after_miss("hold", False, fps)
+    if change == "jump":
+        # A lone box to the left does not continue either adjacent step.
+        frames[75][0].x -= 0.03
+    if change == "rebound":
+        frames[81][0].y = 0.624
+        frames[82][0].y = 0.622
+    if change == "split":
+        # Another ball starts close to the turn and falls away so fast it
+        # is already outside the usual ambiguity radius one frame later.
+        for frame in range(83, 89):
+            t = (frame - 83) / fps
+            frames[frame].append(Detection(
+                frame_idx=frame, t=frame / fps, x=0.19 - 0.7 * t, y=0.65 + 1.3 * t + 1.3 * t**2,
+            ))
+    if change == "sinking":
+        # The ball settles a second time after dipping below its first hold.
+        for frame in range(87, 93):
+            frames[frame][0].y += 0.008
+    for frame in range(93, 6 * fps):
+        if change == "gap" and frame == 99:
+            continue
+        y = frames[92][0].y
+        if change == "slip" and frame > 101:
+            y += 2 * ((frame - 101) / fps)**2
+        if y < 1:
+            frames[frame].append(Detection(frame_idx=frame, t=frame / fps, x=frames[92][0].x, y=y))
+
+    analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching="paired"))
+    for frame in range(6 * fps):
+        # File playback and saved boxes can disagree by a few floating-point steps.
+        analyzer.feed(frames[frame], frame * (1 / fps) + 1e-12)
+    assert analyzer.finalize().drops_total == (1 if change == "hold" else 2)
+
+
+def test_a_shallow_bounce_within_the_height_of_a_hold_keeps_the_second_loss():
+    fps = 25
+    frames = _after_miss("hold", False, fps)
+    # The ball hits a raised surface twice. Its entire bounce stays
+    # within the height tolerance of a held ball.
+    for frame in range(83, 90):
+        t = (frame - 83) / fps
+        dt, speed = (t, 0.32) if t <= 0.16 else (t - 0.16, 0.288)
+        frames[frame][0].x = 0.19 + 0.35 * t
+        frames[frame][0].y = 0.63 + 2 * dt**2 - speed * dt
+    analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching="paired"))
+    for frame in range(90):
+        analyzer.feed(frames[frame], frame / fps)
+    assert analyzer.finalize().drops_total == 2
+
+
+@pytest.mark.parametrize(("jitter", "drops"), [(0.0, 2), (0.001, 1)])
+def test_vertical_scatter_is_measured_before_the_hand_intervenes(jitter, drops):
+    fps = 25
+    frames = _after_miss("hold", False, fps)
+    # Same tiny shifts at the hand in both cases. Give credit for a
+    # steady grip only if the free flight also had this much scatter.
+    for frame in range(57, 73):
+        frames[frame][-1].y += (-1)**frame * jitter
+    for frame in (85, 87, 89):
+        frames[frame][0].y += 0.0005
+    analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching="paired"))
+    for frame in range(93):
+        analyzer.feed(frames[frame], frame / fps)
+    assert analyzer.finalize().drops_total == drops

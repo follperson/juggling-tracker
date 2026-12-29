@@ -396,10 +396,26 @@ falls deeper while the other turns and stays level through the last
 frame. It keeps both reports if the second ball starts to fall again,
 even slightly. A slip that starts after recording stops is unknowable.
 
-Stopping the simulation just after the turn used to give two drops.
-Paired mode now reports one at 30 and 60 fps, including mirrored and
-shortened runs. At 25 fps it still reports two. A single low landing
-without a prior loss still needs separate evidence.
+At 25 fps the ball traveled far enough between frames that the tracker
+lost the descent into the hand. Paired mode now checks each long step
+against the speed and direction seen on an adjacent step of the same
+flight. This check needs one visible ball from the final approach
+through the decision. Once the hand turns back, the ball must hold
+its height within the variation measured on its earlier free flight.
+The check keeps the original report if the ball starts falling again.
+
+The simulated save, its mirror and a shorter start each went from two
+drops to one when stopped during the hold at 25 fps. If the detections
+go blank and recording continues, paired mode still reports two.
+Keeping the ball in sight gives one. The same short saves at 30 and
+60 fps still gave one. All 384 catch confirmations in 66 paired
+replays kept their fits, times and issue frames. Sampling
+the same motion at four offsets each at 24, 25, 26, 30 and 60 fps
+reduced false second drops from 12 to four in 20 holds. All 20 slips
+still counted as two losses. With small random shifts in the detected
+positions, only eight of 48 holds improved. All 48 slips retained
+both losses. A single low landing needs separate evidence. These
+simulations give no estimate of the effect on new performers.
 
 ## A short fall after contact (#133)
 
