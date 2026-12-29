@@ -1047,12 +1047,26 @@ The counter still showed 57 catches. Of those, 56 followed distinct
 scripted flights, up from 53. All three corrections appeared at frame
 938, the same time as before. Their estimates changed from 31–37 ms
 early to 23–29 ms early. The reports still arrived about five to seven
-seconds after the catches. One duplicate at frame 755 and four missed
-catches remain.
+seconds after the catches. That change left a duplicate at frame 755
+and four missed catches.
+
+At frame 755 two fits traded the same falling ball back and forth
+after another ball rose past it. Paired mode now checks that both
+centers are visible through the crossing and that only one path
+continues down to the hand. It keeps the fit that includes the apex.
+If the other ball disappears or a second arrival is visible, it can
+still report both.
+
+On seed `85701` the count fell from 57 to 56. On `85703` it fell
+from 58 to 57 at frame 269. Each lost one duplicate. All 113 distinct
+matches kept their trajectories and confirmation frames. The retained
+estimates were 36 and 24 ms early. The discarded ones were closer in
+time (17 ms early in both cases), but followed the scripted flights
+less closely. Four and three catches respectively were still missing.
 
 To reproduce, replay detections from
 `simulate_cascade(n_throws=60, noise=.008, seed=31092)` and repeat with
-seeds `31138`, `41208`, `41216`, `51709`, `73916` and `85701`. Use
+seeds `31138`, `41208`, `41216`, `51709`, `73916`, `85701` and `85703`. Use
 `live --detections` with
 `--catch-matching paired --catch-events` against a
 1,800-frame, 640×480 video at 30 fps. The default `flight` mode still

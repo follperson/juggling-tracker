@@ -316,6 +316,8 @@ def test_early_fragment_needs_an_alternating_beat_and_one_path(case):
     (41216, 34, 554, 16.906272, False),
     (51709, 35, 566, 17.325255, False),
     (73916, 53, 809, 25.450981, False),
+    (85701, 49, 755, 23.613967, False),
+    (85703, 13, 269, 7.425859, False),
 ])
 def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, estimate, observed):
     from collections import defaultdict
@@ -543,6 +545,80 @@ def test_overlap_requires_two_visible_balls_and_one_descent(case):
     )
 
 
+def test_paired_keeps_two_descents_even_when_another_ball_rises_away():
+    """A new throw can appear in front of two balls reaching the hand together."""
+    from juggletrack.arcs.fit import record_members
+    from juggletrack.events.catches import hand_line_crossings
+    from juggletrack.types import CatchEvent
+
+    # Both balls descend at frames 28 and 29. A third ball appears
+    # above them at frame 30, close enough to look like a continuation.
+    def sample(i, impact, apex, x):
+        t = i / 30
+        y = .7 + .8 * ((t - apex)**2 - (impact - apex)**2)
+        return Detection(frame_idx=i, t=t, x=x + .15 * (t - impact), y=y)
+
+    full = [sample(i, 1.210, .5, .55) for i in [*range(3, 31), 32, 34, 35] if i not in (24, 26)]
+    tail = [sample(i, 1.219, .6, .566) for i in (24, 26, 28, 29, 31, 33, 36)]
+    origin = next(p for p in full if p.frame_idx == 29)
+    # The upper detection sits just above the fitted descent.
+    origin.y -= .00003
+    rising = []
+    for i in range(30, 37):
+        dt = i / 30 - origin.t
+        rising.append(Detection(frame_idx=i, t=i / 30, x=origin.x - .1 * dt,
+                                y=origin.y - 1.6 * dt + .8 * dt**2))
+
+    token = record_members.set(True)
+    observations = []
+    try:
+        for i, samples in enumerate((full, tail)):
+            arc = fit_arc(points_array(samples), arc_id=i)
+            t = hand_line_crossings(arc, .7)[1]
+            event = CatchEvent(t=t, x=arc.x_at(t), arc_id=i)
+            observations.append(realtime._CatchObservation(event, arc, .7, 36, 1.2))
+    finally:
+        record_members.reset(token)
+
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    tracker._buffer = sorted(full + tail + rising, key=lambda d: d.frame_idx)
+    tracker._now = 1.5
+    assert tracker._confirm_flights("catch", observations, 1.3) == [0, 1]
+
+
+def test_paired_preserves_two_balls_arriving_at_the_same_hand():
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=85703)
+    frames = defaultdict(list)
+    for d in sim.detections:
+        frames[d.frame_idx].append(d)
+    target = sim.catch_times[13]
+    # A separate ball arrives 25 ms earlier. The two estimates are
+    # close in both time and space, but each has its own visible path.
+    extra = set()
+    for i in range(215, 224):
+        dt = i / 30 - (target - .025)
+        d = Detection(frame_idx=i, t=i / 30, x=.41 + .05 * dt, y=.65 + .85 * dt + dt**2,
+                      w=.016, h=.016)
+        frames[i].append(d)
+        extra.add((d.t, d.x, d.y))
+
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    reports = []
+
+    def record(event, arc, hand):
+        if abs(event.t - target) < .14:
+            reports.append((frame, arc._members & extra))
+
+    tracker.on_catch_confirmed = record
+    for frame in range(302):
+        tracker.feed(frames[frame], frame / 30)
+    assert reports == [(269, extra), (269, set())]
+
+
 def test_paired_traces_each_late_landing_back_to_its_own_ball():
     from collections import defaultdict
 
@@ -567,7 +643,7 @@ def test_paired_traces_each_late_landing_back_to_its_own_ball():
     # The window keeps changing after the last ball is down. One late
     # report was already right. The next three joined a rise and a fall
     # from different balls at an intersection.
-    assert tracker.finalize().catches_total == 57
+    assert tracker.finalize().catches_total == 56
     [(earlier, _)] = reports[929]
     assert earlier == pytest.approx(24.980364, abs=1e-6)
     for (t, arc), index in zip(reports[938], [51, 54, 55], strict=True):
