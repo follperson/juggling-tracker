@@ -16,9 +16,11 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from juggletrack.arcs.extract import (
-    _USUAL_G_MAX, crosses_too_fast, filter_static_detections, fit_gravity_range, picture_shape,
+    _USUAL_G_MAX, _same_flight, assign_detections, crosses_too_fast, filter_static_detections,
+    fit_gravity_range, picture_shape,
 )
-from juggletrack.arcs.fit import fit_arc, points_array, x_residuals, y_residuals
+from juggletrack.arcs.fit import fit_arc, points_array, values_of, x_residuals, y_residuals
+from juggletrack.arcs.parked_fall import _same_size
 from juggletrack.arcs.recover import propose_apex_flights
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, FLOOR_MARGIN
 from juggletrack.events.catches import derive_events, hand_line_crossings
@@ -29,6 +31,7 @@ from juggletrack.types import Arc, Detection
 
 if TYPE_CHECKING:
     from juggletrack.analyze import AnalyzeConfig
+    from juggletrack.types import SessionResult
 
 
 @dataclass(frozen=True)
@@ -220,6 +223,145 @@ def recover_parked_cascade(
                 if prefix is not None:
                     return prefix, moving
     return None
+
+
+def _sparse_tracks(
+    dets: list[Detection], cfg: AnalyzeConfig,
+) -> dict[int, list[Detection]] | None:
+    """Revisit crossings only when one missed sample would break the link."""
+    times = sorted({d.t for d in dets})
+    if any(not cfg.link_max_dt / 2 < b - a <= cfg.link_max_dt for a, b in pairwise(times)):
+        return None
+    try:
+        points = associate_detections(
+            dets, max_gap_s=cfg.link_max_dt, max_distance=2 * cfg.link_max_dist,
+        )
+    except ValueError:
+        return None  # no consistent frame clock
+    tracks: dict[int, list[Detection]] = defaultdict(list)
+    for point in points:
+        tracks[point.track_id].append(point.detection)
+
+    # Two centers predict a straight line. That can swap the next box
+    # with a crossing ball. Reassign once with both sides of the turn.
+    # Every track must still own exactly one box in each of its frames.
+    frames: dict[float, list[tuple[Arc, Detection]]] = defaultdict(list)
+    for i, track in tracks.items():
+        if len(track) < max(6, cfg.min_points):
+            return None
+        seed = fit_arc(points_array(track), i)
+        for d in track:
+            frames[d.t].append((seed, d))
+    revised: dict[int, list[Detection]] = defaultdict(list)
+    for t in times:
+        arcs, boxes = zip(*frames[t], strict=True)
+        owners = assign_detections(list(boxes), list(arcs), resid_tol=cfg.resid_tol)
+        if set(owners) != {a.id for a in arcs}:
+            return None
+        for i, d in zip(owners, boxes, strict=True):
+            revised[i].append(d)
+    return revised
+
+
+def _spliced(a: Arc, tracks: dict[int, list[Detection]], cfg: AnalyzeConfig) -> bool:
+    """Several balls contributed near this fit, none with enough points to explain it."""
+    sources = 0
+    for track in tracks.values():
+        if track[-1].t < a.t_start or track[0].t > a.t_end:
+            continue
+        near = sum(a.t_start <= d.t <= a.t_end and abs(d.x - a.x_at(d.t)) <= cfg.resid_tol
+                   and abs(d.y - a.y_at(d.t)) <= cfg.resid_tol for d in track)
+        if near >= cfg.min_points:
+            return False
+        if near:
+            sources += 1
+    return sources > 1
+
+
+def recover_sparse_cascade(
+    result: SessionResult, dets: list[Detection], cfg: AnalyzeConfig,
+) -> LocalFlightGroup | None:
+    """Check every visible flight before crediting rethrows in a sparse cascade."""
+    tracks = _sparse_tracks(dets, cfg)
+    if not tracks:
+        return None
+    flights = []
+    vertical_error = 0.
+    shape = picture_shape(dets)
+    for i, track in tracks.items():
+        rows = points_array(track)
+        a = fit_arc(rows, i)
+        if (a.duration() < cfg.min_duration or not cfg.g_range[0] <= 2 * a.ay <= cfg.g_range[1]
+                or crosses_too_fast(a, shape) or not rows[2, 0] < a.apex_t() < rows[-3, 0]
+                or np.max(np.hypot(x_residuals(a, rows), y_residuals(a, rows))) > cfg.resid_tol
+                or _different_sizes(track[:3], track[-3:])):
+            return None
+        vertical_error = max(vertical_error, float(np.max(y_residuals(a, rows))))
+        flights.append(a)
+    # A change in throw height can put a raised hand above the line
+    # inferred from its neighbors. A miss then looks like a rethrow
+    # even inside the usual reach. Require level tops within the
+    # observed vertical fit error before sharing a hand line.
+    if np.ptp([a.apex_y() for a in flights]) > vertical_error + 1e-9:
+        return None
+    if any(a.t_start >= b.t_start or a.bx * b.bx >= 0 for a, b in pairwise(flights)):
+        return None
+    group = _verify(flights, cfg.resid_tol, allow_terminal_launch=True)
+    if group is None or len(group.arcs) != len(flights):
+        return None
+    # The next two throws must already be in flight before this ball
+    # comes down. Its own rethrow must start afterwards.
+    # A ball can pass a raised hand without reaching the usual depth.
+    # Neither side's farthest box can establish hand reach by itself.
+    edges = sorted(d.x for track in tracks.values() for d in (track[0], track[-1]))
+    for i, a in enumerate(flights[:-3]):
+        x = a.x_at(a.t_end)
+        error = max(abs(d.x - a.x_at(d.t)) for d in tracks[a.id]) + 1e-9
+        if not edges[1] - error <= x <= edges[-2] + error:
+            return None
+        rethrow = flights[i + 3]
+        if not flights[i + 2].t_start <= a.t_end < rethrow.t_start:
+            return None
+        # Equal box areas can hide a different prop. Check width
+        # and height separately on either side of the reception.
+        incoming, outgoing = tracks[a.id][-3:], tracks[rethrow.id][:3]
+        if not _same_size(*(values_of(leg, "t", "x", "y", "w", "h") for leg in (incoming, outgoing))):
+            return None
+
+    old, hand = result.arcs, result.hand_line_y
+    # Replace only if every old fit mixed balls, with incompatible
+    # gravity, and all the tracks continue well past the old hand line.
+    replace = (all(min(a.y_at(a.t_start), a.y_at(a.t_end)) > hand + FLOOR_MARGIN for a in flights)
+               and max(a.ay for a in old) < .5 * min(a.ay for a in flights)
+               and all(_spliced(a, tracks, cfg) for a in old))
+    if replace:
+        # Sparse endpoints usually stop early. Require a depth
+        # independently reached twice on each leg.
+        hand = min(sorted(a.y_at(a.t_start) for a in flights)[-2],
+                   sorted(a.y_at(a.t_end) for a in flights)[-2])
+    prefix = _rethrown_prefix(LocalFlightGroup(group.arcs, hand), tracks, cfg.resid_tol, sparse=True)
+    if prefix is None or prefix.arcs != group.arcs[:len(prefix.arcs)]:
+        return None
+    if replace:
+        if prefix.arcs == group.arcs[:-3] and len(prefix.arcs) > result.runs[0].catches:
+            return prefix
+        return None
+
+    # Keep all old fits and their hand line, including a terminal catch
+    # without a rethrow. Each fit must occupy a different track.
+    if len(old) != result.runs[0].catches:
+        return None
+    used = set()
+    for a in old:
+        matches = [b.id for b in flights if a.bx * b.bx > 0
+                   and _same_flight(a, b, cfg.arc_dedup_overlap_frac, cfg.resid_tol, 5)]
+        if len(matches) != 1 or matches[0] in used:
+            return None
+        used.add(matches[0])
+    first = max(a.id for a in old) + 1
+    extra = [a.model_copy(update={"id": first + i}) for i, a in enumerate(prefix.arcs)
+             if a.id not in used]
+    return LocalFlightGroup(tuple(old + extra), hand) if extra else None
 
 
 def recover_local_flights(

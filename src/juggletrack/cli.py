@@ -277,7 +277,7 @@ def analyze(
     recover_low_catches: bool = typer.Option(False, "--recover-low-catches",
         help="Experimentally check a low save. With --check-floor-y, require the ball to stay above the floor."),
     recover_noisy_flights: bool = typer.Option(False, "--recover-noisy-flights",
-        help="Experimentally recover noisy or joined throws and flights or drops hidden by a stationary ball."),
+        help="Experimentally recover sparse, noisy or joined throws and flights or drops hidden by a stationary ball."),
     detections: Path | None = typer.Option(
         None, exists=True, dir_okay=False,
         help="Replay saved detections.jsonl instead of running the detector",
@@ -418,6 +418,9 @@ def analyze(
     if session.meta.get("crossing_flights_recovered"):
         typer.echo("Experimental recovery used throws across the body instead of lifts in the hands. "
                    "Check the overlay for missed catches.", err=True)
+    if session.meta.get("sparse_flights_recovered"):
+        typer.echo("Experimental recovery replaced mixed paths in a sparsely sampled cascade. "
+                   "Only catches followed by a matching rethrow count. Check the ending and any slips.", err=True)
     if session.meta.get("parked_flights_recovered"):
         typer.echo("Experimental recovery tracked throws past a stationary spot. "
                    "Only catches followed by a matching rethrow count. Check the ending and any slips.", err=True)
@@ -427,6 +430,10 @@ def analyze(
             "Check the overlay for slips or duplicate balls.",
             err=True,
         )
+    if removed := session.meta.get("split_descents_removed"):
+        typer.echo(f"Experimental recovery removed {removed} duplicate "
+                   f"{'catch' if removed == 1 else 'catches'} from split descents. "
+                   "Check the overlay for two balls landing together.", err=True)
     hidden = session.meta.get("hidden_drop_found")
     if hidden is not None and any(d.arc_id == hidden for d in session.drops):
         typer.echo("Experimental recovery changed one catch to a drop. "
@@ -1684,6 +1691,11 @@ def live(
         False, "--review-score",
         help="Adjust practice totals after capture stops. Press a to add a missed drop, Enter to finish.",
     ),
+    check_floor_y: float | None = typer.Option(
+        None, min=0, max=1,
+        help="Experimental low save check for colored balls. Enter the height of a resting ball's "
+             "center on the floor as a fraction from the top.",
+    ),
     check_framing: bool = typer.Option(
         False, "--check-framing", help="Experimental webcam warm-up. Z toggles detail, P replays up to two seconds. "
              "Space starts practice.",
@@ -1796,6 +1808,8 @@ def live(
         _check_out_dir(out)
     if catch_events and out is None:
         raise typer.BadParameter("requires --out", param_hint="--catch-events")
+    if check_floor_y is not None and not 0 < check_floor_y < 1:
+        raise typer.BadParameter("use a fraction strictly between 0 and 1", param_hint="--check-floor-y")
     if provisional_drops and drop_timeline is None:
         raise typer.BadParameter("requires --drop-timeline", param_hint="--provisional-drops")
     timeline = None
@@ -1894,6 +1908,7 @@ def live(
             src, detector, config=config,
             display=display, max_frames=max_frames, practice=practice,
             **({"review_score": True} if review_score else {}),
+            **({"check_floor_y": check_floor_y} if check_floor_y is not None else {}),
             **({"check_framing": True} if check_framing else {}),
             **({"preview_catches": True} if preview_catches else {}),
             **({"pattern_motion": True} if pattern_motion else {}),
@@ -1937,8 +1952,11 @@ def live(
         if out is not None:
             with _atomic_report(out / "live_session.json") as temporary:
                 if (practice.primary_runs or practice.removed or practice.has_drop_edits
+                        or check_floor_y is not None
                         or catch_events or catch_matching != CatchMatching.time or profiles or learn_colors_for is not None):
                     report = final.model_dump()
+                    if check_floor_y is not None:
+                        report["check_floor_y"] = check_floor_y
                     if practice.primary_runs:
                         report["primary_runs"] = dict(
                             schema_version=1, records=[r.model_dump() for r in practice.primary_runs],

@@ -476,9 +476,27 @@ The check can follow a falling ball briefly hidden by a different-colored
 ball you throw back up. Check the replay carefully if two balls of the
 same color crossed at your hand. The tracker can follow the wrong one.
 If a correction is wrong, keep your first analysis. Use this version or
-newer to read a corrected run. Live counting and the default analysis
-are unchanged.
+newer to read a corrected run. The default analysis is unchanged.
 [Results and limits](docs/practice-results.md#checking-a-fall-to-the-floor)
+
+### When a low save shows up as a drop in live practice
+
+With a fixed camera and balls of different colors, try the live floor
+check. Put a ball on the floor where you practice. If its center is 90%
+of the way down the picture, use 0.90.
+
+```bash
+uv run juggletrack live 0 --check-floor-y 0.90 --out low-save
+```
+
+This experimental check can keep a low dip and lift out of the drop
+total. It follows the same color through the turn and checks for a hold
+before the drop would be confirmed. It adds no catch. A provisional
+warning can still appear. Missing boxes, similar colors, or a blocked
+view can leave the original drop in place. An incorrect floor level or
+an unseen swap can hide a real loss. Leave the option off if you cannot
+see where the ball would land.
+[Results and limits](docs/practice-results.md#live-low-saves)
 
 ### Check a low catch at the end of a take
 
@@ -526,11 +544,27 @@ count falls short. In a steady run with at least 12 counted catches and
 no reported drop, it follows each ball through crossings using a longer
 stretch of motion.
 
-You can leave the camera running between attempts. If the recording has
-multiple runs and no reported drops, this check looks for missed catches
-inside each steady run. It needs counted catches on both sides and a
-distinct rethrow from the same spot. It leaves the pause between runs
-alone.
+If you skipped frames and a continuous three-ball cascade looks much too
+short, the same option can check for balls that swapped paths at a
+crossing. It needs a clear view up and down and a matching rethrow for
+each new catch. If it replaces mixed paths, check the last three catches
+yourself. They have no rethrow to confirm them. A spare ball can also
+hide a slip. For a more reliable count, retry at `--stride 1` on the
+original video. [Simulated example](docs/practice-results.md#following-a-cascade-with-skipped-frames)
+
+Sometimes the tracker follows a ball past the top of its throw but loses
+it before it reaches your hand. In a recording with no reported drops,
+this option can finish the flight using extra points on the way down
+and a clear rethrow from the same spot. It keeps the original throw
+count and all previously reported catch times.
+[Simulated examples](docs/practice-results.md#when-a-flight-ends-short-of-the-hand)
+
+You can leave the camera running between attempts. The tracker looks for
+missed catches inside steady runs. It needs counted catches on both sides
+and a distinct rethrow from the same spot. If you drop a ball, the check
+can still help on a separate attempt before or after the drop. It needs
+a clear gap in ball detections between that attempt and the drop. It
+leaves the pause and the run with the drop alone.
 
 The option also checks for separate throws that the tracker joined into
 one implausibly flat flight. That check can help in shorter runs. It needs

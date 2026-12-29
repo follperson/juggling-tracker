@@ -11,6 +11,7 @@ from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from statistics import median
 from typing import Literal
@@ -29,6 +30,7 @@ from juggletrack.pipeline.draw import (
 from juggletrack.pipeline.drop_timeline import DropTimeline
 from juggletrack.pipeline.framing import LeavingThrows, hands_too_low
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState, RunRecord
+from juggletrack.practice.motion import MotionPreview
 from juggletrack.types import Arc, CatchEvent, Detection
 
 
@@ -432,6 +434,7 @@ def run_live(
     color_preview=None,
     practice: PracticeScore | None = None,
     review_score: bool = False,
+    check_floor_y: float | None = None,
     check_framing: bool = False,
     preview_catches: bool = False,
     pattern_motion: bool = False,
@@ -447,6 +450,8 @@ def run_live(
     frame-to-frame intervals can carry residual cap-open/backend-init
     latency and would otherwise drag a from-the-start mean down.
     """
+    if check_floor_y is not None and not 0 < check_floor_y < 1:
+        raise ValueError("check_floor_y must be strictly between 0 and 1")
     if review_score and (not display or practice is None):
         raise ValueError("score review requires a display and a practice score")
     if learn_colors_for is not None and (recovery_profiles or recovery_after):
@@ -473,6 +478,8 @@ def run_live(
     expected_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) if is_file else 0
 
     if drop_timeline is not None:
+        if check_floor_y is not None:
+            drop_timeline.report["check_floor_y"] = check_floor_y
         drop_timeline.report.update(
             file_fps_metadata=fps_meta if is_file else None,
             expected_file_frames=expected_frames if is_file else None,
@@ -481,11 +488,16 @@ def run_live(
     analyzer.preview_catches = preview_catches
     analyzer.preview_motion = pattern_motion
     paired = None
-    if config is not None and config.catch_matching == "paired":
+    use_paired = config is not None and config.catch_matching == "paired"
+    if use_paired or check_floor_y is not None:
         from juggletrack.pipeline.paired_landing import PairedLanding
 
-        paired = PairedLanding(config)
-        analyzer.check_parallel = paired.recover
+        paired = PairedLanding(analyzer.cfg)
+        if use_paired:
+            analyzer.check_parallel = paired.recover
+            analyzer.check_fall = paired.fall.continues
+        if check_floor_y is not None:
+            analyzer.check_lift = partial(paired.lifted, floor=check_floor_y)
     color = None
     if recovery_profiles:
         from juggletrack.pipeline.live_color import LiveColorRecovery
@@ -501,6 +513,7 @@ def run_live(
     fps_ema = 0.0
     run_history: list[int] = []
     leaving = LeavingThrows()
+    motion = MotionPreview() if pattern_motion else None
     framing_hint = ""
     framing_hint_t = 0.0
     printed_edges: set[str] = set()
@@ -677,7 +690,7 @@ def run_live(
             if color_preview is not None and color is not None:
                 color.preview = color_preview
             if paired is not None:
-                paired.observe(frame, t)
+                paired.observe(frame, t, idx)
             state = analyzer.feed(dets, t)
             if color is not None:
                 catch_source = "registered_color_cohort"
@@ -739,10 +752,10 @@ def run_live(
                     hud.append(f"Practice runs: {recent}  best {max(counts)}")
             if color_preview is not None:
                 hud.append(f"Tentative color catches: {color_preview.pending}")
-            if pattern_motion and state.run_active:
-                cue = analyzer.motion_cue
-                if cue is not None and cue.visible(t, dets, analyzer.cfg.analyze.resid_tol):
-                    hud.append(f"Recent: {cue.label}")
+            if motion is not None:
+                cue = analyzer.motion_cue if state.run_active else None
+                if label := motion.label(cue, t, dets, analyzer.cfg.analyze):
+                    hud.append(f"Recent: {label}")
             if edge := leaving.feed(t, dets):
                 if edge not in printed_edges:
                     printed_edges.add(edge)
