@@ -252,7 +252,9 @@ def _on_the_way(path: deque[Detection], t: float, boxes: list[Detection]) -> boo
     return False
 
 
-class _UnevenRise(NamedTuple):
+class _Rise(NamedTuple):
+    uneven: bool
+    box_height: float
     shortest_gap: float
     first_gap: float
     remaining_time: float
@@ -295,16 +297,14 @@ def _apex_patch(frame, path: deque[Detection]):
     vx = w * (point.x - path[0].x) / elapsed
     vy = h * (point.y - path[0].y) / elapsed
     gaps = [b.t - a.t for a, b in pairwise(path)]
-    irregular = None
-    if max(gaps) >= 1.5 * min(gaps):
-        # Use the same radius for both centers and compare directly
-        # to the top of the ball in the current picture.
-        irregular = _UnevenRise(
-            min(gaps), gaps[0], point.t - path[1].t,
-            h * (path[0].y - path[1].y), h * path[1].y - point.w * w / 2,
-        )
+    # Compare the early rise to the top of the ball in the current
+    # picture. Use the same radius for both early centers.
+    approach = _Rise(
+        max(gaps) >= 1.5 * min(gaps), h * point.h, min(gaps), gaps[0], point.t - path[1].t,
+        h * (path[0].y - path[1].y), h * path[1].y - point.w * w / 2,
+    )
     return (frame.shape, region, y, frame[region].copy(), point.t, elapsed / (len(path) - 1),
-            vx, vy, h * (path[-2].y - point.y), point.t - path[-2].t, point.w * w, irregular)
+            vx, vy, h * (path[-2].y - point.y), point.t - path[-2].t, point.w * w, approach)
 
 
 class _ApexStep(NamedTuple):
@@ -342,7 +342,7 @@ def _apex_masks(patch, frame):
                 for image in (before, after))
     if not old[y, x]:
         return None
-    return old, new
+    return old, new, background, contrast
 
 
 def _clipped_rise(path: deque[Detection], patch, frame, t: float) -> bool:
@@ -363,7 +363,7 @@ def _clipped_rise(path: deque[Detection], patch, frame, t: float) -> bool:
     masks = _apex_masks(patch, frame)
     if masks is None:
         return False
-    old, new = masks
+    old, new, _, _ = masks
     x = old.shape[1] // 2
     # A lamp may touch the edge too. Only count new border pixels on
     # the ball itself, close to its expected horizontal position.
@@ -389,6 +389,34 @@ def _clipped_rise(path: deque[Detection], patch, frame, t: float) -> bool:
     return bool(np.any(before & after) and np.any(after & ~before))
 
 
+def _separate_neighbors(labels, changed, overlap, x, predicted, diameter):
+    """Remove moving shapes outside the throw. Flag close or partial views."""
+    import numpy as np
+
+    columns = np.arange(labels.shape[1])
+    # Protect the original outline and a full diameter on either
+    # side of the predicted center, including the space in between.
+    path = ((columns >= min(x - diameter / 2, predicted - diameter))
+            & (columns <= max(x + diameter / 2, predicted + diameter)))
+    aside = np.zeros_like(changed)
+    # A sliver at a corner can extend past the top outside the crop.
+    sides = labels[:, [0, -1]]
+    aside[sides] = True
+    aside[sides[np.arange(len(sides)) <= diameter / 2]] = False
+    # A neighbor close behind or seen only once at the crop edge
+    # needs a second estimate of the peak before we can ignore it.
+    uncertain = aside.copy()
+    uncertain[overlap] = False
+    uncertain[labels[:, abs(columns - x) <= diameter]] = True
+    aside[overlap] = True
+    aside[labels[0]] = False
+    aside[labels[:, path]] = False
+    separated = np.any(changed & aside)
+    check_peak = np.any(changed & aside & uncertain)
+    changed[aside] = False
+    return separated, check_peak
+
+
 def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _ApexStep | None:
     """Follow a single, fully visible ball through a missed detection."""
     import cv2
@@ -397,9 +425,9 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
     masks = _apex_masks(patch, frame)
     if masks is None:
         return None
-    old, new = masks
+    old, new, background, contrast = masks
     x = old.shape[1] // 2
-    _, _, y, _, seen, interval, vx, vy, last_rise, last_gap, diameter, irregular = patch
+    _, region, y, before, seen, interval, vx, vy, last_rise, last_gap, diameter, approach = patch
 
     # A fixed light or mark on the wall can match the ball's color.
     # Subtracting frames directly would cut holes in the moving ball.
@@ -409,25 +437,17 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
     gap = t - (previous.t if previous else seen)
     # A missing camera frame could hide clipping at the apex.
     continuous = 0 < gap < 1.5 * interval
-    # A second object can move without crossing the throw. Ignore its
-    # entire outline only if it overlaps itself in both views and stays
-    # clear of the ball's path and the top edge.
-    # Only follow a rise past moving clutter. If the first sighting
-    # was already descending, the ball may have clipped between frames.
-    # A descending step stays below the last box until the check ends.
+    # A neighbor can move behind the ball, or appear as a sliver
+    # entering or leaving the crop. Keep anything touching the top
+    # of the picture or crossing the ball's path.
     separated = False
+    check_peak = False
     if (continuous and diameter > 0 and np.count_nonzero(changed) > 1
             and (previous is None or previous.dy < 1)):
         predicted = x + vx * (t - seen)
-        columns = np.arange(old.shape[1])
-        path = ((columns >= min(x, predicted) - diameter)
-                & (columns <= max(x, predicted) + diameter))
-        aside = np.zeros(count, dtype=bool)
-        aside[labels[old & new]] = True
-        aside[labels[0]] = False
-        aside[labels[:, path]] = False
-        separated = np.any(changed & aside)
-        changed[aside] = False
+        separated, check_peak = _separate_neighbors(
+            labels, changed, labels[old & new], x, predicted, diameter,
+        )
     has_clutter = not changed[1:].all()
     moving = changed[labels]
     if not moving[y, x]:
@@ -446,9 +466,29 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
         leading = left + w if vx > 0 else -left
         boxes.append((centers[1], w, h, area, top, top + h, leading))
 
-    (a, w, h, size, upper, lower, edge), (b, _, _, other, top, bottom, leading) = boxes
+    (a, w, h, size, upper, lower, edge), (b, bw, bh, other, top, bottom, leading) = boxes
     if not size / 2 < other < 2 * size:
         return None
+    if check_peak:
+        # A two-tone ball can lose its outer rim in the color mask.
+        # Require a round outline matching the last box to the pixel.
+        # Pixel centers a diameter apart occupy one extra pixel.
+        span = w - 1
+        if not (w == h == bw == bh and abs(a[1] - y) <= .5
+                and abs(span - diameter) <= .5 and abs(span - approach.box_height) <= .5):
+            return None
+        # A dim rim can resemble the backdrop. Allow a single blended
+        # edge pixel, then compare the column above the ball with the
+        # other columns at the same height.
+        for image, center, row in ((before, a, upper), (frame[region], b, top)):
+            if row < 2:
+                return None
+            col = round(center[0])
+            if 2 * np.max(np.abs(image[row - 1, col] - background)) >= contrast:
+                return None
+            peaks = np.max(np.abs(image[:row - 1] - background), axis=(0, 2))
+            if peaks[col] > np.median(peaks):
+                return None
     if separated or (previous is None and has_clutter and top < upper):
         # Estimate vertical acceleration from the last two detections
         # and this sighting. A peak can clip between visible frames.
@@ -458,14 +498,11 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
         rise = upper - top
         acceleration = 2 * (last_rise / last_gap - rise / elapsed) / (last_gap + elapsed)
         if separated:
-            if irregular is not None:
-                # Earlier dropped frames inflate the average interval.
-                # Require a prompt first sighting and agreement with the
-                # longer rise before ignoring another moving object.
-                if previous is None and gap >= 1.5 * irregular.shortest_gap:
-                    return None
-                if not irregular.clears_top(elapsed, top):
-                    return None
+            # Earlier dropped frames can inflate the average interval.
+            if approach.uneven and previous is None and gap >= 1.5 * approach.shortest_gap:
+                return None
+            if (approach.uneven or check_peak) and not approach.clears_top(elapsed, top):
+                return None
             speed = rise / elapsed + acceleration * elapsed / 2
             if acceleration <= 0 or speed**2 >= 2 * acceleration * upper:
                 return None
