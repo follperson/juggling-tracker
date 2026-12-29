@@ -305,6 +305,44 @@ def test_live_motion_rechecks_jitter_before_ending_a_pause(moving, gap_start, ba
         assert not any(labels[back + 2:])
 
 
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_live_motion_only_resumes_in_the_original_direction(mirror, reverse):
+    from juggletrack.pipeline.realtime import RealtimeAnalyzer
+    from juggletrack.practice.motion import MotionPreview
+
+    fps = 48
+    points = sequence(fps=fps, mirror=mirror)
+    analyzer = RealtimeAnalyzer()
+    analyzer.preview_motion = True
+    preview = MotionPreview()
+    labels = []
+    # After three empty frames only the upper ball is visible. The
+    # first sighting is identical even if a different throw took over.
+    start_x = next(p.x for p in points if p.frame_idx == 195)
+    for i in range(213):
+        seen = [p for p in points if p.frame_idx == i]
+        if 192 <= i < 195:
+            seen = []
+        elif i >= 195:
+            upper = min(seen, key=lambda p: p.y)
+            if reverse:
+                upper = upper.model_copy(update={"x": 2 * start_x - upper.x})
+            seen = [upper]
+        t = i / fps
+        state = analyzer.feed(seen, t)
+        cue = analyzer.motion_cue if state.run_active else None
+        labels.append(preview.label(cue, t, seen, analyzer.cfg.analyze))
+
+    direction = "High left, low right" if mirror else "High right, low left"
+    assert labels[191] == direction
+    assert not any(labels[193:195])
+    if reverse:
+        assert not any(labels[195:])
+    else:
+        assert all(label == direction for label in labels[197:])
+
+
 @pytest.mark.parametrize("fps", [30, 60])
 def test_live_motion_keeps_a_moving_low_return_when_the_high_ball_disappears(fps):
     from juggletrack.practice.motion import MotionCue, MotionPreview
