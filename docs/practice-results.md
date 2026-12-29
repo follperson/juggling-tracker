@@ -1465,6 +1465,14 @@ stayed on for 18 frames. Eight continuing throws kept all 218 displayed
 frames. Catch reports and times were identical throughout. These are
 simulations of the optional live preview.
 
+In the remaining 48 fps case, a small position error made the spare
+look like it moved right for one frame. It moved back on the next
+frame. Rechecking that step cut the 18 stale frames to zero. Across
+the same eight stops, stale directions fell from 24 to 6 of 232 frames.
+Two stops at 24 fps still showed the old direction for three frames
+each. All 218 frames showing a genuine return kept their original
+direction and timing. This test used simulated detections.
+
 ## Comparing marked pattern changes with the tracker
 
 On a familiar mixed-pattern recording, the reviewer had marked 19 frames as

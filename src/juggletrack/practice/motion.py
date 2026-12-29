@@ -16,6 +16,24 @@ from juggletrack.types import Arc, Detection, SessionResult
 
 
 @dataclass(frozen=True)
+class _HighStep:
+    first: Detection
+    last: Detection
+    arc: Arc
+    continuous: bool
+
+    def continues_into(self, points: list[Detection], tol: float) -> bool:
+        """Check the next display frame against the fitted throw."""
+        return any(
+            p.frame_idx == self.last.frame_idx + 1
+            and abs(p.x - self.arc.x_at(p.t)) <= tol
+            and abs(p.y - self.arc.y_at(p.t)) <= tol
+            and _matches_travel(self.first, p, self.arc)
+            for p in points
+        )
+
+
+@dataclass(frozen=True)
 class MotionCue:
     start_t: float
     end_t: float
@@ -23,7 +41,7 @@ class MotionCue:
     last_high_id: int | None = None  # local to this analysis window
     pending: Arc | None = None
     hand_y: float | None = None
-    high_step: tuple[float, float] | None = None  # observed start and end times
+    high_step: _HighStep | None = None
     high_y: float | None = None
     high_speed_x: float = 0.0
 
@@ -81,10 +99,18 @@ class MotionPreview:
             # A step across the gap can bring the cue back immediately.
             # Keep checking until we see motion entirely after the gap.
             if self.paused_at is not None:
-                if cue.high_step is None or cue.high_step[1] <= self.paused_at:
+                step = cue.high_step
+                if step is None or step.last.t <= self.paused_at:
                     return None
-                if cue.high_step[0] <= self.paused_at:
+                if step.first.t <= self.paused_at or not step.continuous:
                     return cue.label
+                if step.last.frame_idx == step.first.frame_idx + 1:
+                    # Jitter can mimic one step. Show it provisionally on
+                    # its own frame, then check travel across both steps.
+                    if any(p.frame_idx == step.last.frame_idx for p in points):
+                        return cue.label
+                    if not step.continues_into(points, tol):
+                        return None
         self.paused_at = None
         return cue.label
 
@@ -101,15 +127,24 @@ def _on_arc(p: Detection, arc: Arc, tol: float) -> bool:
     )
 
 
+def _matches_travel(first: Detection, last: Detection, arc: Arc) -> bool:
+    # Horizontal speed is constant through the apex. Allow less than
+    # a frame of error so a stationary ball cannot supply the step.
+    expected = arc.bx * (last.t - first.t)
+    step = expected / (last.frame_idx - first.frame_idx)
+    return abs(last.x - first.x - expected) < abs(step)
+
+
 def _high_step(
     upper: list[Detection], arc: Arc, tol: float,
-) -> tuple[float, float] | None:
+) -> _HighStep | None:
     """Check travel on the latest uninterrupted stretch of a high throw."""
     hits = (p for p in upper if _on_arc(p, arc, tol))  # newest first
     last = next(hits, None)
     if last is None or last.t != upper[0].t:
         return None
     first = last
+    continuous = True
     for p in hits:
         gap = first.frame_idx - p.frame_idx
         if gap == 1:
@@ -117,15 +152,10 @@ def _high_step(
         elif gap > 1:
             if first is last:  # Only one sighting so far after a gap.
                 first = p
+                continuous = False
             break
-    if first is last:
-        return None
-    # Horizontal speed is constant through the apex. Allow less than
-    # a frame of error so a stationary ball cannot supply the step.
-    expected = arc.bx * (last.t - first.t)
-    step = expected / (last.frame_idx - first.frame_idx)
-    if abs(last.x - first.x - expected) < abs(step):
-        return first.t, last.t
+    if first is not last and _matches_travel(first, last, arc):
+        return _HighStep(first, last, arc, continuous)
     return None
 
 
@@ -401,7 +431,11 @@ def recent_motion(
     paths = [a for a in session.arcs if a.id in run.arc_ids]
     upper.sort(key=lambda d: d.t, reverse=True)
     steps = (_high_step(upper, a, cfg.resid_tol) for a in paths)
-    latest = max((s for s in steps if s is not None), default=None)
+    latest = max(
+        (s for s in steps if s is not None),
+        key=lambda s: (s.first.t, s.last.t),
+        default=None,
+    )
     return MotionCue(
         now, end, cue.high_right, cue.last_high_id, pending,
         hand_y=pattern.hand_line_y, high_step=latest,
