@@ -169,13 +169,32 @@ def test_motion_on_replay_only_between_returns_does_not_reclassify_or_recount(tm
         assert (plain / file).read_bytes() == (trial / file).read_bytes()
 
 
-def test_live_motion_waits_for_returns_and_clears_before_the_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("spare, delay", [
+    (None, 0), (None, 2), ((.95, .59), 2), ((.5, .49), 2), ((.5, .59), 0),
+    ((.5, .39), 2),  # Parked inside the fit tolerance of the interrupted high throw.
+])
+def test_live_motion_waits_for_returns_and_clears_before_the_restart(
+    tmp_path, monkeypatch, spare, delay,
+):
     from juggletrack.pipeline import live
 
     video, det = tmp_path / "practice.mp4", tmp_path / "detections.jsonl"
     write_test_video(video, n_frames=490)
     restart = 255
-    points = sequence() + [
+    first = sequence()
+    if spare is not None:
+        # Stop mid-exchange. A spare is already raised or rises after
+        # two frames at hand height.
+        x, y = spare
+        first = [p for p in first if p.frame_idx <= 119]
+        first.extend(
+            Detection(frame_idx=i, t=i / 30, x=x, y=.72 if i < 120 + delay else y)
+            for i in range(120, restart)
+        )
+    elif delay:
+        # The moving high ball returns on schedule after the same gap.
+        first = [p for p in first if not 120 <= p.frame_idx < 120 + delay]
+    points = first + [
         d.model_copy(update={"frame_idx": d.frame_idx + restart, "t": d.t + restart / 30})
         for d in sequence(mirror=True)
     ]
@@ -208,9 +227,138 @@ def test_live_motion_waits_for_returns_and_clears_before_the_restart(tmp_path, m
         # No backdating to the first return, and no carryover into the pause.
         assert min(shown) >= 77 and max(shown) < 200
         assert all(frames[offset + i] == [f"Recent: {label}"] for i in shown)
+    if spare is not None:
+        # Tolerate one missing frame, then clear without waiting for a refit.
+        assert frames[119] and frames[120]
+        assert not any(frames[121:restart])
+    elif delay:
+        assert frames[119] and frames[120] and not frames[121]
+        assert all(frames[122:126])
     before, after = [json.loads((p / "live_session.json").read_text()) for p in (plain, trial)]
     assert before["catch_events"]["confirmations"]
     assert dict(before, last_analysis_ms=0) == dict(after, last_analysis_ms=0)
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+def test_live_motion_rechecks_a_spare_exactly_on_schedule(mirror):
+    from juggletrack.practice.motion import MotionPreview, recent_motion
+
+    preview = MotionPreview()
+    cfg = AnalyzeConfig()
+    points = sequence(mirror=mirror)
+    spare = min((p for p in points if p.frame_idx == 122), key=lambda p: p.y)
+    prefix = [p for p in points if p.frame_idx < 120]
+    cue = recent_motion(analyze_detections(prefix), prefix, cfg, 119 / 30)
+    assert cue is not None
+    assert preview.label(cue, 119 / 30, [p for p in prefix if p.frame_idx == 119], cfg)
+    assert preview.label(cue, 120 / 30, [], cfg)
+    assert not preview.label(cue, 121 / 30, [], cfg)
+
+    # The first sighting looks exactly like a genuine continuation.
+    # By the next fit, the spare has stayed still for three frames.
+    for i in range(122, 126):
+        p = spare.model_copy(update={"frame_idx": i, "t": i / 30})
+        prefix.append(p)
+        if i in (122, 125):
+            cue = recent_motion(analyze_detections(prefix), prefix, cfg, p.t)
+            assert cue is not None
+        label = preview.label(cue, p.t, [p], cfg)
+        assert label == (cue.label if i < 125 else None)
+
+
+@pytest.mark.parametrize("moving", [True, False])
+@pytest.mark.parametrize("gap_start, back, first_fit", [(191, 193, 194), (192, 195, 197)])
+def test_live_motion_rechecks_jitter_before_ending_a_pause(moving, gap_start, back, first_fit):
+    from juggletrack.pipeline.realtime import RealtimeAnalyzer
+    from juggletrack.practice.motion import MotionPreview
+
+    fps = 48
+    points = sequence(fps=fps)
+    spare = min((p for p in points if p.frame_idx == back), key=lambda p: p.y)
+    analyzer = RealtimeAnalyzer()
+    analyzer.preview_motion = True
+    preview = MotionPreview()
+    labels = []
+    for i in range(234):
+        t = i / fps
+        seen = [p for p in points if p.frame_idx == i]
+        if gap_start <= i < back:
+            seen = []
+        elif i >= back:
+            jitter = .0015 * (-1)**i
+            if moving:
+                seen = [p.model_copy(update={"x": p.x + jitter}) for p in seen]
+            else:
+                seen = [Detection(frame_idx=i, t=t, x=spare.x + jitter, y=spare.y)]
+        # Test both a shared camera clock and a replay clock that rounds
+        # just below the detection timestamp at the third sighting.
+        now = t if first_fit == back + 1 else i * (1 / fps)
+        state = analyzer.feed(seen, now)
+        cue = analyzer.motion_cue if state.run_active else None
+        labels.append(preview.label(cue, now, seen, analyzer.cfg.analyze))
+
+    assert labels[gap_start - 1] == "High right, low left"
+    assert not labels[gap_start + 1]
+    if moving:
+        assert all(label == "High right, low left" for label in labels[first_fit:])
+    else:
+        assert not any(labels[back + 2:])
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_live_motion_only_resumes_in_the_original_direction(mirror, reverse):
+    from juggletrack.pipeline.realtime import RealtimeAnalyzer
+    from juggletrack.practice.motion import MotionPreview
+
+    fps = 48
+    points = sequence(fps=fps, mirror=mirror)
+    analyzer = RealtimeAnalyzer()
+    analyzer.preview_motion = True
+    preview = MotionPreview()
+    labels = []
+    # After three empty frames only the upper ball is visible. The
+    # first sighting is identical even if a different throw took over.
+    start_x = next(p.x for p in points if p.frame_idx == 195)
+    for i in range(213):
+        seen = [p for p in points if p.frame_idx == i]
+        if 192 <= i < 195:
+            seen = []
+        elif i >= 195:
+            upper = min(seen, key=lambda p: p.y)
+            if reverse:
+                upper = upper.model_copy(update={"x": 2 * start_x - upper.x})
+            seen = [upper]
+        t = i / fps
+        state = analyzer.feed(seen, t)
+        cue = analyzer.motion_cue if state.run_active else None
+        labels.append(preview.label(cue, t, seen, analyzer.cfg.analyze))
+
+    direction = "High left, low right" if mirror else "High right, low left"
+    assert labels[191] == direction
+    assert not any(labels[193:195])
+    if reverse:
+        assert not any(labels[195:])
+    else:
+        assert all(label == direction for label in labels[197:])
+
+
+@pytest.mark.parametrize("fps", [30, 60])
+def test_live_motion_keeps_a_moving_low_return_when_the_high_ball_disappears(fps):
+    from juggletrack.practice.motion import MotionCue, MotionPreview
+
+    preview = MotionPreview()
+    cue = MotionCue(0, 1, True, hand_y=.69, high_y=.53, high_speed_x=.37)
+    cfg = AnalyzeConfig()
+    for i in range(3):
+        t = i / fps
+        spare = Detection(frame_idx=i, t=t, x=.85, y=.59)
+        # The low ball can travel less than the fit tolerance at 60 fps.
+        low = Detection(frame_idx=i, t=t, x=.6 - .8 * t, y=.63)
+        points = [spare, low]
+        if not i:
+            points.append(Detection(frame_idx=i, t=t, x=.5, y=.39))
+        assert preview.label(cue, t, points, cfg) == cue.label
 
 
 @pytest.mark.parametrize("mirror", [False, True])

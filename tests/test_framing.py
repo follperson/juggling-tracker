@@ -113,6 +113,248 @@ def test_warmup_follows_a_visible_ball_through_the_apex(step, case):
             assert hints.index(True) <= (6 if case == "flash" and step else 5)
 
 
+@pytest.mark.parametrize("shape", [(360, 640), (640, 360)])
+@pytest.mark.parametrize("case", ["turn", "clip", "gone", "moving", "stationary"])
+def test_warmup_turn_next_to_a_matching_light(shape, case):
+    import cv2
+
+    check = FramingCheck()
+    h, w = shape
+    frame = np.empty((h, w, 3), np.uint8)
+    for throw in range(2):
+        hints = []
+        ys = [94, 64, 40, 22, 11, 6, 8, 16]
+        if case == "clip":
+            # On the first missing box the ball is still fully visible,
+            # but the last two steps already predict a clipped peak.
+            ys = [104, 68, 40, 20, 7, 1, 3, 13]
+        if case == "gone":
+            ys[4:] = [-6] * 4
+        for i, y in enumerate(ys):
+            frame.fill(76)
+            x, t = w // 2, throw + i * .04
+            color = (93,) * 3
+            # An unrelated mark even touches the top of the picture.
+            cv2.rectangle(frame, (x - 24, 0), (x - 20, 15), color, -1)
+            offset = i if case == "moving" else 0
+            cv2.circle(frame, (x + 18 + offset, 14), 4, color, -1)
+            if case == "stationary" and i >= 3:
+                # A second moving object cannot take over a stationary box.
+                cv2.circle(frame, (x, 22), 4, color, -1)
+                x += 10
+            cv2.circle(frame, (x, y), 4, color, -1)
+            points = [Detection(frame_idx=i, t=t, x=.5, y=y/h)] if i < 4 else []
+            hints.append(check.preview(frame, t, points).startswith("Step back"))
+        if not throw or case == "turn":
+            assert not any(hints)
+        else:
+            assert hints.index(True) == 4
+
+
+@pytest.mark.parametrize("case", ["turn", "clip", "gap", "edge"])
+def test_warmup_tracks_the_throw_beside_an_independently_moving_shape(case):
+    import cv2
+
+    check = FramingCheck()
+    frame = np.empty((360, 640, 3), np.uint8)
+    ys = [94, 64, 40, 22, 11, 6, 8, 16]
+    if case == "clip":
+        ys = [104, 68, 40, 20, 7, 1, 3, 13]
+    for throw in range(2):
+        hints = []
+        for i, y in enumerate(ys):
+            t = throw + i / 24
+            if case == "gap" and i >= 4:
+                t += .08
+            frame.fill(114)
+            # The second shape moves too. Keep the warning if it reaches
+            # the top, or if a missing frame could conceal a clipped peak.
+            cv2.circle(frame, (341 + i, 3 if case == "edge" else 13), 5, (134,) * 3, -1)
+            x = 320 + (i - 3) * (-2 if throw else 2)
+            cv2.circle(frame, (x, y), 4, (134,) * 3, -1, cv2.LINE_AA)
+            points = [Detection(frame_idx=i, t=t, x=x/640, y=y/360,
+                                w=8/640, h=8/360)] if i < 4 else []
+            hints.append(check.preview(frame, t, points).startswith("Step back"))
+        if not throw or case == "turn":
+            assert not any(hints)
+        else:
+            assert hints.index(True) == 4
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+@pytest.mark.parametrize("case", ["enter", "leave", "behind", "top", "inside", "clip"])
+def test_clear_toss_after_one_exit_beside_a_moving_object(case, side):
+    import cv2
+
+    check = FramingCheck()
+    frame = np.empty((640, 360, 3), np.uint8)
+    ink = (134,) * 3
+    for throw in range(2):
+        # The first toss goes out of the picture. Only the second can
+        # tell us whether the juggler needs to adjust the camera.
+        peak = -7 if not throw else 1 if case == "clip" else 7
+        hints = []
+        for k in range(-3, 6):
+            frame.fill(114)
+            t = throw + (k + 3) / 24
+            x = 180 - side * round(100 * k / 24)
+            y = peak + round(.5 * 640 * 5.5 * ((k - 2.25) / 24)**2)
+            # The local crop extends 36 pixels on either side of x=180.
+            offset = 42 - k
+            if case == "leave":
+                offset = 41 + k
+            elif case == "behind":
+                offset = 12 + k
+            elif case == "inside":
+                offset = 24 if k > 0 else 43
+            cv2.circle(frame, (180 + side * offset, 4 if case == "top" else 13), 5, ink, -1)
+            cv2.circle(frame, (x, y), 4, ink, -1, cv2.LINE_AA)
+            boxes = [Detection(frame_idx=throw*9+k+3, t=t, x=x/360, y=y/640,
+                               w=8/360, h=8/640)] if k <= 0 else []
+            hints.append(check.preview(frame, t, boxes).startswith("Step back"))
+        if throw and case in ("top", "inside", "clip"):
+            assert hints.index(True) == 4
+        else:
+            assert not any(hints)
+
+
+@pytest.mark.parametrize("diameter", [10, 16])
+def test_warmup_clipped_rim_beside_a_shape_at_the_crop_edge(diameter):
+    import cv2
+
+    # The upper rim crosses the picture boundary. Only the inner disk
+    # shares the center color, and the box may cover just that disk.
+    check = FramingCheck()
+    ink = (125, 171, 154)
+    for throw in range(2):
+        hints = []
+        for i, y in enumerate([98, 68, 43, 25, 13, 7, 8, 15, 28]):
+            frame = np.full((720, 960, 3), (80, 84, 91), np.uint8)
+            x = 480 + round((i - 4) * 4.8)
+            t = throw + i / 29.97
+            cv2.circle(frame, (x, y), 8, (160, 97, 126), -1, cv2.LINE_AA)
+            cv2.circle(frame, (x, y), 5, ink, -1, cv2.LINE_AA)
+            cv2.circle(frame, (401 if i == 5 else 399, 21), 8, ink, -1)
+            boxes = [Detection(frame_idx=throw*9+i, t=t, x=x/960, y=y/720,
+                               w=diameter/960, h=diameter/720)] if i <= 4 else []
+            hints.append(check.preview(frame, t, boxes).startswith("Step back"))
+        if throw:
+            assert hints.index(True) == 5
+        else:
+            assert not any(hints)
+
+
+def test_faint_outer_rim_above_an_undersized_box():
+    import cv2
+
+    # A bright center offset by one pixel can fit the box perfectly
+    # even when the faint rim crosses the top on the next frame.
+    check = FramingCheck()
+    ink = (125, 171, 154)
+    for throw in range(2):
+        hints = []
+        for k in range(-4, 9):
+            frame = np.full((720, 960, 3), (80, 84, 91), np.uint8)
+            x, y = round(480 + 2.41*k), round(14 - .92 + 1.42 * (k - 1.59)**2)
+            t = throw + (k + 4) / 48
+            cv2.circle(frame, (x, y), 14, (95, 99, 106), -1, cv2.LINE_AA)
+            cv2.circle(frame, (x, y+1), 13, ink, -1, cv2.LINE_AA)
+            cv2.circle(frame, (395 if k == 1 else 393, 26), 14, ink, -1)
+            boxes = [Detection(frame_idx=throw*13+k+4, t=t, x=x/960, y=y/720,
+                               w=26/960, h=26/720)] if k <= 0 else []
+            hints.append(check.preview(frame, t, boxes).startswith("Step back"))
+        if throw:
+            assert hints.index(True) == 5
+        else:
+            assert not any(hints)
+
+
+@pytest.mark.parametrize("peak,skip,expected", [(4, False, False), (-1, False, True), (4, True, True)])
+def test_uneven_warmup_beside_a_moving_object(peak, skip, expected):
+    import cv2
+
+    # Two earlier frames are missing, as is the frame nearest the peak.
+    # For the clipped throw the sampled tops are still 1 and 3 pixels
+    # inside the picture. Rounding makes the last three look safe.
+    h, w = 480, 640
+    check = FramingCheck()
+    for throw in range(2):
+        for k in (-5, -3, -1, 0, 1, 2, 4):
+            if skip and k == 1:
+                continue
+            t = throw + (k + 5) / 24
+            y = 8 + peak + round(2.6 * (k - 2.8)**2)
+            assert y > 8
+            frame = np.full((h, w, 3), 80, np.uint8)
+            cv2.circle(frame, (320, y), 8, (140,) * 3, -1)
+            cv2.circle(frame, (352 + k, 23), 5, (140,) * 3, -1)
+            boxes = [Detection(frame_idx=k+5, t=t, x=.5, y=y/h,
+                               w=16/w, h=16/h)] if k <= 0 else []
+            hint = check.preview(frame, t, boxes)
+            assert hint.startswith("Step back" if throw and k > 0 and expected else "Inconclusive")
+
+
+
+@pytest.mark.parametrize("fps,radius,frames,heights", [
+    (12, 10, [0, 1, 2, 3, 4, 5], [140, 75, 32, 11, 12, 35]),
+    (15, 8, [0, 1, 2, 3, 5, 6], [96, 55, 26, 9, 11, 30]),
+    (15, 16, [0, 1, 2, 3, 4, 5, 6], [253, 158, 87, 40, 17, 18, 43]),
+    (30, 22, [0, 2, 4, 5, 6, 7, 9, 10], [269, 159, 81, 54, 35, 24, 26, 39]),
+])
+def test_moving_neighbor_cannot_hide_a_clip_between_sightings(fps, radius, frames, heights):
+    import cv2
+
+    # Each parabola cuts the ball off between two visible samples.
+    # The camera can skip the highest point even at a steady cadence.
+    h, w = (800, 900) if radius == 22 else (480, 640)
+    check = FramingCheck()
+    for throw in range(2):
+        for i, (idx, y) in enumerate(zip(frames, heights)):
+            t = throw + idx / fps
+            frame = np.full((h, w, 3), 114, np.uint8)
+            # In one case the light only moves after the ball reappears.
+            shift = int(i >= 5) if radius == 8 else i - 3
+            x = w // 2 + max(24, 2 * radius + 12) + shift
+            cv2.circle(frame, (x, 14), 5, (134,) * 3, -1)
+            cv2.circle(frame, (w // 2, y), radius, (134,) * 3, -1, cv2.LINE_AA)
+            points = [Detection(frame_idx=idx, t=t, x=.5, y=y/h,
+                                w=2*radius/w, h=2*radius/h)] if i < 4 else []
+            hint = check.preview(frame, t, points)
+        assert hint.startswith("Step back" if throw else "Inconclusive")
+
+
+@pytest.mark.parametrize("shape", [(360, 640), (640, 360)])
+@pytest.mark.parametrize("case", ["clip", "clear", "static", "gap", "hidden"])
+def test_slow_rise_reaches_the_top_during_warmup(shape, case):
+    import cv2
+
+    h, w = shape
+    frame = np.empty((h, w, 3), np.uint8)
+    check = FramingCheck()
+    # At 60 fps the center travels too slowly to infer an exit. The
+    # silhouette reaches the top before the last detection disappears.
+    for throw in range(2):
+        for i, y in enumerate((9, 6, 4, 2, 1)):
+            frame.fill(70)
+            t = throw + i / 60
+            x = w // 2 + (i - 3) * 2
+            if case == "clear":
+                y += 4
+            if case == "static":
+                # A false track on a stationary spot, with a separate flash.
+                cv2.circle(frame, (w // 2, 2), 4, (90,) * 3, -1)
+                if i == 4:
+                    cv2.circle(frame, (x + 18, 1), 4, (90,) * 3, -1)
+            elif i < 4 or case != "hidden":
+                cv2.circle(frame, (x, y), 4, (90,) * 3, -1)
+            if i == 4 and case == "gap":
+                t += .08
+            points = [Detection(frame_idx=i, t=t, x=x/w, y=y/h, w=8/w, h=8/h)] if i < 4 else []
+            hint = check.preview(frame, t, points)
+            warn = throw == 1 and i == 4 and case == "clip"
+            assert hint.startswith("Step back" if warn else "Inconclusive")
+
+
 def test_another_path_cannot_push_a_pending_exit_out_of_time_order():
     import cv2
 

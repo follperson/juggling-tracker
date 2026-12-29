@@ -16,6 +16,13 @@ counts unchanged. Even below the warning thresholds a short flight can
 have too few samples. [Issue #42](https://github.com/follperson/juggling-tracker/issues/42)
 tracks recovering those flights without adding spurious catches.
 
+The [experimental sparse retry](practice-results.md#following-a-cascade-with-skipped-frames)
+now follows distinct balls in that stride-four simulation. The seven
+original reports matched no scripted trajectory. The retry matched 57
+of 60. The saved recordings showed no gain. Next, test interruptions
+and missing launch observations before relaxing the requirement for
+continuous tracks.
+
 A full-rate retry can now skip detector batches outside a selected attempt
 when the user omits `--save-intermediates`. A 90-second simulated recording
 put the 60 throws in the middle 30 seconds. With scripted detections and
@@ -386,13 +393,44 @@ It gives no extra catch credit and does not change the default matcher.
 If the juggler stops recording before either decision is final, the
 tracker can still see both balls in the same frames. It checks that one
 falls deeper while the other turns and stays level through the last
-frame. It keeps both reports if the second ball starts to fall again,
-even slightly. A slip that starts after recording stops is unknowable.
+frame. It keeps both reports if it sees the second ball start falling
+again. A slip that starts after recording stops is unknowable.
 
-Stopping the simulation just after the turn used to give two drops.
-Paired mode now reports one at 30 and 60 fps, including mirrored and
-shortened runs. At 25 fps it still reports two. A single low landing
-without a prior loss still needs separate evidence.
+At 25 fps the ball traveled far enough between frames that the tracker
+lost the descent into the hand. Paired mode now checks each long step
+against the speed and direction seen on an adjacent step of the same
+flight. This check needs one visible ball from the final approach
+through the decision. Once the hand turns back, the ball must hold
+its height within the variation measured on its earlier free flight.
+The check keeps the original report if the ball starts falling again.
+
+The simulated save, its mirror and a shorter start each went from two
+drops to one when stopped during the hold at 25 fps. If the detections
+go blank and recording continues, paired mode still reports two.
+Keeping the ball in sight gives one. The same short saves at 30 and
+60 fps still gave one. All 384 catch confirmations in 66 paired
+replays kept their fits, times and issue frames. Sampling
+the same motion at four offsets each at 24, 25, 26, 30 and 60 fps
+reduced false second drops from 12 to four in 20 holds. All 20 slips
+still counted as two losses. With small random shifts in the detected
+positions, only eight of 48 holds improved. All 48 slips retained
+both losses. A single low landing needs separate evidence. These
+simulations give no estimate of the effect on new performers.
+
+When both reports are pending at shutdown, one high estimate of the
+ball's center can make a steady grip look like another fall. After a
+fast descent, paired mode now checks that the ball has already
+reached that height during the hold. It must return to or above both
+its usual height and its height two frames earlier. The last downward
+step plus the scatter measured in flight must be smaller than a fall
+from rest over the shortest frame interval since contact. That keeps
+a camera slowdown from relaxing the check.
+
+On the same 48 simulated holds at 25 fps, false second reports fell
+from 40 to 37. All 48 slips kept both reports. All 576 catch
+confirmations kept their fits and times. A release too brief to
+distinguish from detector noise can still look like a hold. This
+result applies only to the simulation. Default matching is unchanged.
 
 ## A short fall after contact (#133)
 

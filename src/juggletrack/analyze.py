@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from collections.abc import Callable
-from functools import partial
+from functools import cache, partial
+from itertools import pairwise
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -372,7 +374,20 @@ def _recover_restarts(
     proposals: list[Arc] | None = None
     arcs = result.arcs
     additions: list[set[int]] = []
+    # A run can split in the middle of a fumble. Only a gap that no
+    # detection link can cross separates another attempt from the drop.
+    breaks: list[float] = []
+    if result.drops:
+        observed = sorted(d.t for d in dets)
+        breaks = [b for a, b in pairwise(observed) if b - a > cfg.link_max_dt]
+    drop_sections = {bisect_right(breaks, drop.t) for drop in result.drops}
     for run in result.runs:
+        if drop_sections:
+            first = bisect_right(breaks, run.start_t)
+            last = bisect_right(breaks, run.end_t)
+            if run.end_reason != "stop" or any(first <= i <= last for i in drop_sections):
+                additions.append(set())
+                continue
         ids = set(run.arc_ids)
         cohort = stable_cohort([a for a in result.arcs if a.id in ids], hand, cfg.resid_tol)
         times = [c.t for c in catches if c.arc_id in ids]
@@ -395,7 +410,7 @@ def _recover_restarts(
     if len(arcs) == len(result.arcs):
         return result
     candidate = _events_from_arcs(arcs, t_last, cfg, hand_line_override=hand)
-    if candidate.drops or len(candidate.runs) != len(result.runs):
+    if candidate.drops != result.drops or len(candidate.runs) != len(result.runs):
         return result
     for old, new, added in zip(result.runs, candidate.runs, additions, strict=True):
         if not added and old != new:
@@ -406,6 +421,103 @@ def _recover_restarts(
     return _preserve_reports(result, candidate, set().union(*additions), dets, cfg)
 
 
+def _restore_truncated_flights(
+    result: SessionResult, dets: list[Detection], t_last: float, cfg: AnalyzeConfig,
+    relink: Callable[[], list[Arc]], *, join_short_falls: bool,
+) -> SessionResult:
+    """Accept longer descents only if the existing runs, reports and fall checks agree."""
+    from juggletrack.arcs.parked_fall import mark_parked_fall
+    from juggletrack.arcs.recover import complete_descents
+
+    changes: dict[int, Arc] = {}
+    for run in result.runs:
+        changes.update(complete_descents(result, dets, run, cfg, relink))
+    if not changes:
+        return result
+
+    hand = result.hand_line_y
+    arcs = [changes.get(a.id, a) for a in result.arcs]
+    candidate = _events_from_arcs(arcs, t_last, cfg, hand_line_override=hand)
+    if candidate.drops or len(candidate.runs) != len(result.runs):
+        return result
+    for old, new in zip(result.runs, candidate.runs, strict=True):
+        added = len(changes.keys() & set(old.arc_ids))
+        if not added and old != new:
+            return result
+        if (new.arc_ids != old.arc_ids or new.throws != old.throws or new.catches != old.catches + added
+                or (new.start_t, new.end_t, new.end_reason) != (old.start_t, old.end_t, old.end_reason)):
+            return result
+
+    # New descents change which observations are still free to reveal a fall.
+    marked = mark_missed_flights(dets, arcs, hand, cfg.resid_tol, join_short_falls=join_short_falls)
+    if marked != arcs or (len(candidate.runs) == 1 and mark_parked_fall(candidate, dets, cfg) != arcs):
+        return result
+    return _preserve_reports(result, candidate, set(changes), dets, cfg)
+
+
+def _retry_sparse_cascade(
+    result: SessionResult, dets: list[Detection], t_last: float, cfg: AnalyzeConfig, join_short_falls: bool,
+) -> SessionResult:
+    from juggletrack.arcs.local_cascade import recover_sparse_cascade
+    from juggletrack.arcs.parked_fall import mark_parked_fall
+
+    group = recover_sparse_cascade(result, dets, cfg)
+    if group is None:
+        return result
+    arcs, hand = list(group.arcs), group.hand_line
+    candidate = _events_from_arcs(arcs, t_last, cfg, hand_line_override=hand)
+    if (len(candidate.runs) != 1 or candidate.drops or candidate.runs[0].catches != len(arcs)
+            or mark_missed_flights(dets, arcs, hand, cfg.resid_tol, join_short_falls=join_short_falls) != arcs
+            or mark_parked_fall(candidate, dets, cfg) != arcs):
+        return result
+    if hand == result.hand_line_y:
+        added = {a.id for a in arcs} - {a.id for a in result.arcs}
+        return _preserve_reports(result, candidate, added, dets, cfg)
+    candidate.meta["sparse_flights_recovered"] = len(arcs)
+    return candidate
+
+
+
+def _remove_split_descents(
+    result: SessionResult, dets: list[Detection], raw: list[Detection], t_last: float, cfg: AnalyzeConfig,
+    relink: Callable[[], list[Arc]], *, join_short_falls: bool,
+) -> SessionResult:
+    """Leave the apex-spanning catch and every other report intact."""
+    from juggletrack.arcs.parked_fall import mark_parked_fall
+    from juggletrack.arcs.recover import split_descents
+    from juggletrack.events.catches import reported_catches
+    from juggletrack.events.contact_motion import timed_catches
+
+    tails = split_descents(result, raw, cfg, relink)
+    if not tails:
+        return result
+    arcs = [a for a in result.arcs if a.id not in tails]
+    hand = result.hand_line_y
+    candidate = _events_from_arcs(arcs, t_last, cfg, hand_line_override=hand)
+    if len(candidate.runs) != len(result.runs) or candidate.drops:
+        return result
+    for old, new in zip(result.runs, candidate.runs, strict=True):
+        removed = len(tails.intersection(old.arc_ids))
+        if not removed:
+            if old != new:
+                return result
+            continue
+        if (new.arc_ids != [i for i in old.arc_ids if i not in tails]
+                or new.catches != old.catches - removed or new.throws != old.throws - removed
+                or (new.start_t, new.end_t, new.end_reason) != (old.start_t, old.end_t, old.end_reason)):
+            return result
+    if (mark_missed_flights(dets, arcs, hand, cfg.resid_tol, join_short_falls=join_short_falls) != arcs
+            or (len(candidate.runs) == 1 and mark_parked_fall(candidate, dets, cfg) != arcs)):
+        return result
+    if cfg.estimate_contact_times:
+        candidate.catches = timed_catches(dets, candidate)
+    if reported_catches(candidate) != [c for c in reported_catches(result) if c.arc_id not in tails]:
+        return result
+    candidate.meta.update(result.meta)
+    candidate.meta["split_descents_removed"] = len(tails)
+    return candidate
+
+
 def analyze_detections(
     dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True,
     recover_merged_flights: bool = True, rejected_parallel: list[Arc] | None = None,
@@ -413,7 +525,7 @@ def analyze_detections(
 ) -> SessionResult:
     """Count a recording, or analyze a rolling window with causal fragment recovery."""
     cfg = config or AnalyzeConfig()
-    n_raw = len(dets)
+    raw = dets
     dets = cluster_detections(dets, merge_dist=cfg.cluster_merge_dist)
     if not dets:
         return SessionResult()
@@ -438,6 +550,8 @@ def analyze_detections(
     if whole_recording:
         # Counted first without second balls, so that these can only add to the count.
         whole = partial(extract, joined_pairs=joined_pairs)
+        if revisit:
+            relink = cache(partial(whole, smooth_velocity=True))
         initial = (whole(before_stitch=before_stitch, before_gravity=before_gravity, used=used)
                    if revisit else whole(used=used))
     else:
@@ -480,14 +594,12 @@ def analyze_detections(
         if cfg.recover_stable_apexes:
             result = _supplement_stable_run(result, dets, t_last, cfg)
         # Complete ordinary recovery first so the second pass cannot replace it.
-        if cfg.recover_noisy_flights and recover_merged_flights:
-            result = _supplement_stable_run(
-                result, dets, t_last, cfg, relink=partial(whole, smooth_velocity=True),
-            )
+        if revisit:
+            result = _supplement_stable_run(result, dets, t_last, cfg, relink=relink)
     if revisit and result.runs:
         repaired = _undo_flat_stitch(result, before_stitch, dets, t_last, cfg)
         if repaired is result and len(result.runs) > 1 and not result.drops:
-            repaired = _recover_restarts(result, dets, t_last, cfg, partial(whole, smooth_velocity=True))
+            repaired = _recover_restarts(result, dets, t_last, cfg, relink)
         result = repaired
     if before_gravity:
         from juggletrack.arcs.recover import crossing_flights, witnessed_cascade
@@ -514,7 +626,7 @@ def analyze_detections(
                 result = candidate
                 event_dets = moving
                 result.meta["parked_flights_recovered"] = len(group.arcs)
-    # Last, on the final flights. The passes above skip a recording that has a drop.
+    # Check the final flights before retrying attempts separated from a drop.
     marked = mark_missed_flights(
         event_dets, result.arcs, result.hand_line_y, cfg.resid_tol, join_short_falls=join_short_falls,
     )
@@ -530,16 +642,34 @@ def analyze_detections(
         meta = result.meta
         result = _events_from_arcs(marked, t_last, cfg, hand_line_override=result.hand_line_y)
         result.meta.update(meta)
+    if revisit and result.drops and len(result.runs) > 1:
+        # Finish identifying losses first. An added flight must neither
+        # hide an existing fall nor turn another landing into a miss.
+        retry = _recover_restarts(result, dets, t_last, cfg, partial(extract, smooth_velocity=True))
+        if retry is not result and mark_missed_flights(
+            event_dets, retry.arcs, retry.hand_line_y, cfg.resid_tol, join_short_falls=join_short_falls,
+        ) == retry.arcs:
+            result = retry
+    if revisit and result.runs and not result.drops and not missed:
+        result = _restore_truncated_flights(
+            result, event_dets, t_last, cfg, relink, join_short_falls=join_short_falls,
+        )
+    if revisit and len(result.runs) == 1 and not result.drops and not missed and result.catches is None:
+        result = _retry_sparse_cascade(result, event_dets, t_last, cfg, join_short_falls)
     if whole_recording and cfg.estimate_contact_times and result.runs and result.catches is None:
         from juggletrack.events.contact_motion import timed_catches
 
         result.catches = timed_catches(event_dets, result)
+    if revisit and result.runs and not result.drops and not missed:
+        result = _remove_split_descents(
+            result, event_dets, raw, t_last, cfg, relink, join_short_falls=join_short_falls,
+        )
     # n_detections is the RAW input count (pre-clustering), matching
     # oracle_events' meaning of the same key (meschke_import.py) so the two
     # are comparable; n_detections_clustered is the post-clustering count
     # (without the boxes at confidence 0, which clustering leaves out),
     # the merge-rate diagnostic n_detections alone used to conflate with the
     # raw count when this stage briefly rebound `dets` before recording it.
-    result.meta["n_detections"] = n_raw
+    result.meta["n_detections"] = len(raw)
     result.meta["n_detections_clustered"] = len(dets)
     return result

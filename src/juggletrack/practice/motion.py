@@ -16,12 +16,34 @@ from juggletrack.types import Arc, Detection, SessionResult
 
 
 @dataclass(frozen=True)
+class _HighStep:
+    first: Detection
+    last: Detection
+    arc: Arc
+    continuous: bool
+
+    def continues_into(self, points: list[Detection], tol: float) -> bool:
+        """Check the next display frame against the fitted throw."""
+        return any(
+            p.frame_idx == self.last.frame_idx + 1
+            and abs(p.x - self.arc.x_at(p.t)) <= tol
+            and abs(p.y - self.arc.y_at(p.t)) <= tol
+            and _matches_travel(self.first, p, self.arc)
+            for p in points
+        )
+
+
+@dataclass(frozen=True)
 class MotionCue:
     start_t: float
     end_t: float
     high_right: bool
     last_high_id: int | None = None  # local to this analysis window
     pending: Arc | None = None
+    hand_y: float | None = None
+    high_step: _HighStep | None = None
+    high_y: float | None = None
+    high_speed_x: float = 0.0
 
     def visible(self, t: float, points: list[Detection], tol: float) -> bool:
         if not self.start_t <= t < self.end_t:
@@ -38,6 +60,61 @@ class MotionCue:
         return "High right, low left" if self.high_right else "High left, low right"
 
 
+@dataclass
+class MotionPreview:
+    """Keep the display responsive between fits without changing the run."""
+
+    previous_top: float = 1.0
+    paused_at: float | None = None
+    possible_hold: tuple[Detection, ...] = ()
+
+    def label(
+        self, cue: MotionCue | None, t: float, points: list[Detection], cfg: AnalyzeConfig,
+    ) -> str | None:
+        tol = cfg.resid_tol
+        previous = self.previous_top
+        self.previous_top = min((p.y for p in points), default=1.0) if cue else 1.0
+        held, self.possible_hold = self.possible_hold, ()
+        if cue is None or not cue.visible(t, points, tol):
+            return None
+        if cue.pending is None and cue.hand_y is not None:
+            # The high throw can vanish while a spare stays above hand
+            # height. Give the throw one frame to reappear. A low return
+            # moving across the screen also keeps the exchange alive.
+            top = self.previous_top
+            stopped = False
+            if cue.high_y is not None and top > cue.high_y:
+                if previous <= cue.high_y and top - previous > cfg.link_max_dist:
+                    self.possible_hold = tuple(sorted(points, key=lambda p: p.x))
+                elif held and len(held) == len(points):
+                    # Compare left to right, allowing jitter but less
+                    # travel than the high throw covers in the same time.
+                    stopped = all(
+                        _distance(a, b) <= min(tol, cue.high_speed_x * (b.t - a.t))
+                        for a, b in zip(held, sorted(points, key=lambda p: p.x))
+                    )
+            if min(previous, top) >= cue.hand_y - tol or stopped:
+                self.paused_at = t
+            # After a pause a spare held high can be in the right area.
+            # A step across the gap can bring the cue back immediately.
+            # Keep checking until we see motion entirely after the gap.
+            if self.paused_at is not None:
+                step = cue.high_step
+                if step is None or step.last.t <= self.paused_at:
+                    return None
+                if step.first.t <= self.paused_at or not step.continuous:
+                    return cue.label
+                if step.last.frame_idx == step.first.frame_idx + 1:
+                    # Jitter can mimic one step. Show it provisionally on
+                    # its own frame, then check travel across both steps.
+                    if any(p.frame_idx == step.last.frame_idx for p in points):
+                        return cue.label
+                    if not step.continues_into(points, tol):
+                        return None
+        self.paused_at = None
+        return cue.label
+
+
 def _distance(a: Detection, b: Detection) -> float:
     return hypot(a.x - b.x, a.y - b.y)
 
@@ -48,6 +125,38 @@ def _on_arc(p: Detection, arc: Arc, tol: float) -> bool:
         and abs(p.x - arc.x_at(p.t)) <= tol
         and abs(p.y - arc.y_at(p.t)) <= tol
     )
+
+
+def _matches_travel(first: Detection, last: Detection, arc: Arc) -> bool:
+    # Horizontal speed is constant through the apex. Allow less than
+    # a frame of error so a stationary ball cannot supply the step.
+    expected = arc.bx * (last.t - first.t)
+    step = expected / (last.frame_idx - first.frame_idx)
+    return abs(last.x - first.x - expected) < abs(step)
+
+
+def _high_step(
+    upper: list[Detection], arc: Arc, tol: float,
+) -> _HighStep | None:
+    """Check travel on the latest uninterrupted stretch of a high throw."""
+    hits = (p for p in upper if _on_arc(p, arc, tol))  # newest first
+    last = next(hits, None)
+    if last is None or last.t != upper[0].t:
+        return None
+    first = last
+    continuous = True
+    for p in hits:
+        gap = first.frame_idx - p.frame_idx
+        if gap == 1:
+            first = p
+        elif gap > 1:
+            if first is last:  # Only one sighting so far after a gap.
+                first = p
+                continuous = False
+            break
+    if first is not last and _matches_travel(first, last, arc):
+        return _HighStep(first, last, arc, continuous)
+    return None
 
 
 def _separate(
@@ -310,9 +419,28 @@ def recent_motion(
     # Require a recent sighting in the upper half of the throw.
     left, right = sorted((flight.launch_x, flight.landing_x))
     high = (pattern.hand_line_y + arc.apex_y()) / 2
-    seen = max((d.t for d in points if left <= d.x <= right and d.y <= high), default=None)
-    if seen is None:
+    upper = [d for d in points if d.t >= now - cfg.link_max_dt
+             and left <= d.x <= right and d.y <= high]
+    if not upper:
         return None
+    seen = max(d.t for d in upper)
     # Give the next exchange at most one beat after this landing.
     end = min(flight.landing_t + run.period_s, run.end_t + cfg.link_max_dt, seen + cfg.link_max_dt)
-    return MotionCue(now, end, cue.high_right, cue.last_high_id, pending) if now < end else None
+    if now >= end:
+        return None
+    paths = [a for a in session.arcs if a.id in run.arc_ids]
+    upper.sort(key=lambda d: d.t, reverse=True)
+    # After a gap a different high throw can be in view. A high ball
+    # going the other way cannot confirm the previous screen direction.
+    steps = (_high_step(upper, a, cfg.resid_tol) for a in paths
+             if (a.bx > 0) == cue.high_right)
+    latest = max(
+        (s for s in steps if s is not None),
+        key=lambda s: (s.first.t, s.last.t),
+        default=None,
+    )
+    return MotionCue(
+        now, end, cue.high_right, cue.last_high_id, pending,
+        hand_y=pattern.hand_line_y, high_step=latest,
+        high_y=high, high_speed_x=abs(arc.bx),
+    )

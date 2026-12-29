@@ -49,6 +49,46 @@ def test_noisy_recovery_keeps_both_attempts_when_recording_continues_through_a_p
         assert analyze_detections(dets, RECOVERY, **options) == analyze_detections(dets, **options)
 
 
+@pytest.mark.parametrize("drop_first", [True, False])
+def test_recover_a_separate_attempt_without_changing_the_drop(drop_first):
+    steady = simulate_cascade(n_throws=60, noise=.008, seed=2)
+    slip = simulate_cascade(n_throws=60, noise=0, drop_at_throw=59, seed=90)
+    first, second = (slip, steady) if drop_first else (steady, slip)
+    dets = first.detections + [
+        d.model_copy(update={"t": d.t + 30, "frame_idx": d.frame_idx + 900})
+        for d in second.detections
+    ]
+    ordinary = analyze_detections(dets)
+    recovered = analyze_detections(dets, RECOVERY)
+    lost = 0 if drop_first else 1
+    assert ordinary.runs[1 - lost].catches == 55
+    assert recovered.runs[1 - lost].catches == 59
+    assert recovered.runs[lost] == ordinary.runs[lost]
+    assert len(recovered.drops) == 1 and recovered.drops == ordinary.drops
+    assert recovered.arcs[:len(ordinary.arcs)] == ordinary.arcs
+    events = reported_catches(recovered)
+    assert all(c in events for c in reported_catches(ordinary))
+    expected = first.catch_times + [t + 30 for t in second.catch_times]
+    # One landing in the steady run still lacks sufficient evidence.
+    expected.pop(9 + (len(first.catch_times) if drop_first else 0))
+    assert sorted(c.t for c in events) == pytest.approx(expected, abs=.14)
+
+
+def test_continuous_detections_across_a_run_break_do_not_isolate_a_drop():
+    slip = simulate_cascade(n_throws=60, noise=0, drop_at_throw=59, seed=90)
+    steady = simulate_cascade(n_throws=60, noise=.008, seed=2)
+    dets = slip.detections + [
+        Detection(t=i / 30, frame_idx=i, x=.15, y=.7)
+        for i in range(slip.detections[-1].frame_idx + 1, 900 + steady.detections[0].frame_idx)
+    ] + [
+        d.model_copy(update={"t": d.t + 30, "frame_idx": d.frame_idx + 900})
+        for d in steady.detections
+    ]
+    ordinary = analyze_detections(dets)
+    assert len(ordinary.drops) == 1 and len(ordinary.runs) == 2
+    assert analyze_detections(dets, RECOVERY) == ordinary
+
+
 @pytest.mark.parametrize("substitute", ["hold", "offset_throw", "visible_drop"])
 def test_recovery_in_a_split_run_rejects_nearby_motion_at_a_missed_catch(substitute):
     sim = simulate_cascade(n_throws=60, noise=.008, seed=0)
@@ -258,6 +298,116 @@ def test_flat_flight_requires_evidence_at_both_receptions(options):
 def test_no_stitch_review_for_streaming_or_calibration(options):
     dets = _separate_throws()
     assert analyze_detections(dets, RECOVERY, **options) == analyze_detections(dets, **options)
+
+
+@pytest.mark.parametrize("phase", range(4))
+def test_sparse_cascade_replaces_only_spliced_paths_and_keeps_supported_catches(phase):
+    sim = simulate_cascade(n_throws=60)
+    rows = [d for d in sim.detections if d.frame_idx % 4 == phase]
+    ordinary = analyze_detections(rows)
+    before = reported_catches(ordinary)
+    assert len(before) == (7 if phase == 0 else 16)
+    retry = analyze_detections(rows, RECOVERY)
+    after = reported_catches(retry)
+    assert len(retry.runs) == 1 and not retry.drops
+    arcs = {a.id: a for a in retry.arcs}
+    if phase == 0:
+        assert ordinary.hand_line_y < .42
+        assert retry.hand_line_y == pytest.approx(sim.params.hand_y)
+        assert retry.meta["sparse_flights_recovered"] == 57
+    else:
+        assert all(arcs[a.id] == a for a in ordinary.arcs)
+        assert all(c in after for c in before)
+    # The last three balls cannot corroborate their own landings.
+    # Existing catches on those flights can stay, with their old clock.
+    expected = set(range(57))
+    if phase:
+        expected.update(i for i, t in enumerate(sim.catch_times) if any(abs(c.t - t) < .14 for c in before))
+    assert len(after) == len(expected)
+    for i, event in zip(sorted(expected), after, strict=True):
+        assert event.t == pytest.approx(sim.catch_times[i], abs=.14)
+        if phase and event in before:
+            continue
+        a = arcs[event.arc_id]
+        flight = scheduled_flight(sim.params, i, sim.throw_times[i], caught=True)
+        for t in (a.t_start, a.apex_t(), a.t_end):
+            assert (a.x_at(t), a.y_at(t)) == pytest.approx(flight.pos(t, sim.params))
+
+
+def test_sparse_crossings_with_jitter_keep_the_original_contact_times():
+    sim = simulate_cascade(n_throws=60, noise=.002, seed=218)
+    rows = [d for d in sim.detections if d.frame_idx % 4 == 3]
+    before = reported_catches(analyze_detections(rows))
+    retry = analyze_detections(rows, RECOVERY)
+    after = reported_catches(retry)
+    assert len(after) > len(before)
+    assert all(c in after for c in before)
+    assert [c.t for c in after] == pytest.approx(sim.catch_times[:len(after)], abs=.14)
+
+
+@pytest.mark.parametrize("case", ["slip", "raised", "inside", "spare", "stray", "pause", "cut"])
+def test_sparse_retry_leaves_uncertain_cascades_alone(case):
+    sim = simulate_cascade(n_throws=60)
+    rows = [d for d in sim.detections if d.frame_idx % 4 == 0]
+    if case in ("slip", "raised", "inside"):
+        # The sixth throw falls just below the hand. A spare takes its
+        # place on schedule, so a matching rethrow alone is insufficient.
+        flight = scheduled_flight(sim.params, 5, sim.throw_times[5], caught=False)
+        x, y = flight.pos(116 / 30, sim.params)
+        assert y > sim.params.hand_y
+        if case in ("raised", "inside"):
+            # A faster launch reaches a higher receiving hand. The
+            # fall goes past it sideways before reaching normal depth.
+            for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+                if ball == 3 and flight.t0 <= d.t <= sim.catch_times[5]:
+                    d.y -= .04 * (d.t - flight.t0)
+            y -= .04 * (116 / 30 - flight.t0)
+            assert y < sim.params.hand_y
+            if case == "inside":
+                # The ball deflects inwards as it slips. Its last box
+                # is still within the ordinary lateral reach.
+                x += .01
+                assert x > sim.params.hand_x(0)
+        rows.append(Detection(frame_idx=116, t=116 / 30, x=x, y=y))
+    elif case == "spare":
+        # Another prop of equal box area takes over after the sixth throw.
+        rows = []
+        for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+            if d.frame_idx % 4:
+                continue
+            w, h = .024, .024
+            if ball == 3:
+                w, h = (.012, .048) if d.t < sim.throw_times[8] else (.048, .012)
+            rows.append(d.model_copy(update={"w": w, "h": h}))
+    elif case == "stray":
+        d = rows[len(rows) // 2]
+        rows.append(Detection(frame_idx=d.frame_idx, t=d.t, x=.8, y=.8))
+    elif case == "pause":
+        rows = [d for d in rows if not 12 < d.t < 13]
+    else:
+        rows = [d for d in rows if d.t < sim.catch_times[35] - .15]
+    assert analyze_detections(rows, RECOVERY) == analyze_detections(rows)
+
+
+def test_sparse_retry_requires_an_opted_in_whole_recording(tmp_path):
+    from juggletrack.cli import app
+
+    sim = simulate_cascade(n_throws=60)
+    rows = [d for d in sim.detections if d.frame_idx % 4 == 0]
+    for mode in ({"whole_recording": False}, {"recover_merged_flights": False}):
+        assert analyze_detections(rows, RECOVERY, **mode) == analyze_detections(rows, **mode)
+
+    video, stream, out = tmp_path / "run.mp4", tmp_path / "run.jsonl", tmp_path / "retry"
+    write_test_video(video, n_frames=30 * 30, size=(64, 48))
+    save_detections_jsonl(sim.detections, stream)
+    result = CliRunner().invoke(app, [
+        "analyze", str(video), "--detections", str(stream), "--stride", "4",
+        "--recover-noisy-flights", "--no-overlay", "--out", str(out),
+    ])
+    assert result.exit_code == 0, result.output
+    assert "replaced mixed paths" in result.output
+    replay = SessionResult.model_validate_json((out / "analysis.json").read_bytes())
+    assert [r.catches for r in replay.runs] == [57]
 
 
 def _after_setup(sim, stride=3, phase=0):
@@ -542,3 +692,128 @@ def test_parked_fall_needs_one_unambiguous_path_from_hand_to_bounce(case):
         assert [d.t for d in result.drops] == pytest.approx([sim.missed_catch_t], abs=.14)
     else:
         assert result == ordinary
+
+
+def test_noisy_recovery_completes_an_unreported_truncated_descent():
+    sim = simulate_cascade(n_throws=60, noise=.006, seed=3)
+    before = analyze_detections(sim.detections)
+    after = analyze_detections(sim.detections, RECOVERY)
+
+    original = reported_catches(before)
+    recovered = reported_catches(after)
+    assert len(original) == 59
+    assert len(recovered) == 60
+    assert after.meta["noisy_flights_recovered"] == 1
+    assert all(c in recovered for c in original)
+    added, = [c for c in recovered if c not in original]
+    assert added.t == pytest.approx(sim.catch_times[32], abs=.05)
+    assert before.drops == after.drops == []
+    old_run, = before.runs
+    new_run, = after.runs
+    assert (old_run.start_t, old_run.end_t, old_run.end_reason, old_run.throws, old_run.arc_ids) == (
+        new_run.start_t, new_run.end_t, new_run.end_reason, new_run.throws, new_run.arc_ids,
+    )
+    for old, new in zip(before.arcs, after.arcs, strict=True):
+        assert old.id == new.id
+        if old.id == added.arc_id:
+            assert old.t_end < new.t_end
+        else:
+            assert old == new
+
+
+@pytest.mark.parametrize("substitute", ["hidden", "shifted", "visible"])
+def test_noisy_recovery_requires_the_rethrow_after_a_truncated_descent(substitute):
+    sim = simulate_cascade(n_throws=60, noise=.006, seed=3)
+    target = 32
+    t = sim.catch_times[target]
+    flight = scheduled_flight(sim.params, target, sim.throw_times[target], caught=False)
+    rethrow = sim.throw_times[target + sim.params.n_balls]
+    detections = []
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if ball == flight.ball_id and rethrow <= d.t <= rethrow + flight.dur:
+            if substitute != "shifted":
+                continue
+            d = d.model_copy(update={"x": d.x + .06})
+        detections.append(d)
+    if substitute == "visible":
+        for i in range(1, 7):
+            time = t + i / 30
+            x, y = flight.pos(time, sim.params)
+            detections.append(Detection(t=time, frame_idx=round(time * 30), x=x, y=y))
+    detections.sort(key=lambda d: d.t)
+
+    result = analyze_detections(detections, RECOVERY)
+    assert all(abs(c.t - t) > .14 for c in reported_catches(result))
+    if substitute == "visible":
+        assert result.drops
+
+
+def test_noisy_recovery_abstains_when_truncated_flights_share_a_rethrow(monkeypatch):
+    from juggletrack.arcs import recover
+
+    original = recover._relink
+
+    def shared_witness(*args, **kwargs):
+        accepted, launches = original(*args, **kwargs)
+        return accepted, {0} if launches else launches
+
+    sim = simulate_cascade(n_throws=60, noise=.006, seed=1)
+    assert len(reported_catches(analyze_detections(sim.detections, RECOVERY))) == 60
+    monkeypatch.setattr(recover, "_relink", shared_witness)
+    result = analyze_detections(sim.detections, RECOVERY)
+    assert len(reported_catches(result)) == 58
+    assert all(abs(c.t - sim.catch_times[i]) > .14 for i in (8, 46) for c in reported_catches(result))
+
+
+@pytest.mark.parametrize("motion", [True, False])
+def test_split_descent_keeps_the_apex_spanning_catch(motion):
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=31092)
+    cfg = AnalyzeConfig(estimate_contact_times=motion)
+    ordinary = analyze_detections(sim.detections, cfg)
+    result = analyze_detections(sim.detections, cfg.model_copy(update={"recover_noisy_flights": True}))
+    # The shorter fit only sees the descent. Two other legitimate
+    # landings were missing from the original count of 59.
+    landing = sim.catch_times[43]
+    original = reported_catches(ordinary)
+    first, second = [c for c in original if abs(c.t - landing) < .1]
+    by_id = {a.id: a for a in ordinary.arcs}
+    assert by_id[first.arc_id].apex_t() > by_id[first.arc_id].t_start
+    assert by_id[second.arc_id].apex_t() < by_id[second.arc_id].t_start
+    assert ordinary.runs[0].catches == 59
+    assert result.runs[0].catches == 60
+    assert result.meta["noisy_flights_recovered"] == 2
+    assert result.meta["split_descents_removed"] == 1
+    assert ordinary.drops == result.drops == []
+    reports = reported_catches(result)
+    assert [c for c in original if c not in reports] == [second]
+    assert [c.t for c in reports] == pytest.approx(sim.catch_times, abs=.05)
+    assert by_id[first.arc_id] in result.arcs
+    assert reported_catches(SessionResult.model_validate_json(result.model_dump_json())) == reports
+
+
+def test_split_descent_checks_for_a_second_ball_before_clustering():
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=31092)
+    flight = scheduled_flight(sim.params, 43, sim.throw_times[43], caught=True)
+    # Another ball follows 10 ms later, so closely that clustering
+    # combines their boxes. Keep both reports when the paths overlap.
+    extra = []
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if ball == flight.ball_id and 615 <= d.frame_idx <= 628:
+            x, y = flight.pos(d.t, sim.params)
+            u, v = flight.pos(d.t - .01, sim.params)
+            extra.append(d.model_copy(update={"x": d.x + u - x + .004, "y": d.y + v - y, "confidence": .1}))
+    assert len(extra) == 14
+    dets = sorted(sim.detections + extra, key=lambda d: d.frame_idx)
+    result = analyze_detections(dets, RECOVERY)
+    assert result.meta["n_detections_clustered"] == len(sim.detections)
+    assert len([c for c in reported_catches(result) if abs(c.t - sim.catch_times[43]) < .1]) == 2
+    assert "split_descents_removed" not in result.meta
+
+
+def test_split_descent_counts_once_in_each_attempt_after_a_pause():
+    dets = simulate_cascade(n_throws=60, noise=.008, seed=31092).detections
+    repeat = [d.model_copy(update={"t": d.t + 32, "frame_idx": d.frame_idx + 960}) for d in dets]
+    result = analyze_detections(dets + repeat, RECOVERY)
+    assert [r.catches for r in result.runs] == [60, 60]
+    assert result.meta["split_descents_removed"] == 2
+    assert not result.drops
