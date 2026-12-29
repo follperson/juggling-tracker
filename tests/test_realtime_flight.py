@@ -653,6 +653,38 @@ def test_paired_preserves_a_second_arrival_just_after_a_crossing():
     assert reports == [(473, extra), (473, set())]
 
 
+@pytest.mark.parametrize("early", [633, 638])
+def test_paired_keeps_an_early_second_center_absorbed_into_the_long_fit(early):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    # A second ball is briefly visible before the crossing. The long
+    # fit takes that center too. The fragment alone fits its final descent.
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=62814)
+    t = early / 30
+    end = 21.84666171625887
+    apex = 21.22738918686554
+    x = .4161799316760977 - .177399110998362 * (t - end)
+    y = .635614851144718 + .7878691661964669 * ((t - apex)**2 - (end - apex)**2)
+    frames = defaultdict(list)
+    frames[early].append(Detection(frame_idx=early, t=t, x=x, y=y))
+    for d in sim.detections:
+        frames[d.frame_idx].append(d)
+
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    reports = []
+
+    def record(event, arc, hand):
+        if abs(event.t - end) < .14:
+            reports.append((frame, (t, x, y) in arc._members))
+
+    tracker.on_catch_confirmed = record
+    for frame in range(714):
+        tracker.feed(frames[frame], frame / 30)
+    assert reports == [(701, True), (701, False)]
+
+
 def test_paired_traces_each_late_landing_back_to_its_own_ball():
     from collections import defaultdict
 
