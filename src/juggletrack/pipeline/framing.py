@@ -252,6 +252,32 @@ def _on_the_way(path: deque[Detection], t: float, boxes: list[Detection]) -> boo
     return False
 
 
+class _UnevenRise(NamedTuple):
+    shortest_gap: float
+    first_gap: float
+    remaining_time: float
+    first_rise: float
+    second_top: float
+
+    def clears_top(self, elapsed: float, top: int) -> bool:
+        """Check the peak using the first two boxes and the latest visible outline."""
+        if self.shortest_gap <= 0:
+            return False
+        duration = self.remaining_time + elapsed
+        # A skipped frame can hide the peak. Allow half a pixel of
+        # rounding per position. The highest possible arc uses a higher
+        # middle box before this sighting and a lower one after it.
+        rise = self.second_top - top
+        for early, late in ((self.first_rise + 1, rise), (self.first_rise - 1, rise + 1)):
+            before = early / self.first_gap
+            after = late / duration
+            acceleration = 2 * (before - after) / (self.first_gap + duration)
+            speed = after - acceleration * duration / 2
+            if acceleration <= 0 or speed**2 >= 2 * acceleration * (top - .5):
+                return False
+        return True
+
+
 def _apex_patch(frame, path: deque[Detection]):
     """Save only the last sighting near the top. Cameras may reuse buffers."""
     point = path[-1]
@@ -268,12 +294,17 @@ def _apex_patch(frame, path: deque[Detection]):
         return None
     vx = w * (point.x - path[0].x) / elapsed
     vy = h * (point.y - path[0].y) / elapsed
-    # Earlier dropped frames can inflate the average camera interval.
-    # Only use the box to separate moving shapes at a steady cadence.
     gaps = [b.t - a.t for a, b in pairwise(path)]
-    diameter = point.w * w if max(gaps) < 1.5 * min(gaps) else 0.
+    irregular = None
+    if max(gaps) >= 1.5 * min(gaps):
+        # Use the same radius for both centers and compare directly
+        # to the top of the ball in the current picture.
+        irregular = _UnevenRise(
+            min(gaps), gaps[0], point.t - path[1].t,
+            h * (path[0].y - path[1].y), h * path[1].y - point.w * w / 2,
+        )
     return (frame.shape, region, y, frame[region].copy(), point.t, elapsed / (len(path) - 1),
-            vx, vy, h * (path[-2].y - point.y), point.t - path[-2].t, diameter)
+            vx, vy, h * (path[-2].y - point.y), point.t - path[-2].t, point.w * w, irregular)
 
 
 class _ApexStep(NamedTuple):
@@ -368,7 +399,7 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
         return None
     old, new = masks
     x = old.shape[1] // 2
-    _, _, y, _, seen, interval, vx, vy, last_rise, last_gap, diameter = patch
+    _, _, y, _, seen, interval, vx, vy, last_rise, last_gap, diameter, irregular = patch
 
     # A fixed light or mark on the wall can match the ball's color.
     # Subtracting frames directly would cut holes in the moving ball.
@@ -427,6 +458,14 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
         rise = upper - top
         acceleration = 2 * (last_rise / last_gap - rise / elapsed) / (last_gap + elapsed)
         if separated:
+            if irregular is not None:
+                # Earlier dropped frames inflate the average interval.
+                # Require a prompt first sighting and agreement with the
+                # longer rise before ignoring another moving object.
+                if previous is None and gap >= 1.5 * irregular.shortest_gap:
+                    return None
+                if not irregular.clears_top(elapsed, top):
+                    return None
             speed = rise / elapsed + acceleration * elapsed / 2
             if acceleration <= 0 or speed**2 >= 2 * acceleration * upper:
                 return None
