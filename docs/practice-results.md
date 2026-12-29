@@ -1063,6 +1063,20 @@ rethrows and low saves still counted. The slowest deflection left the
 picture before the ball fell far enough below the hand. It still earned
 a catch.
 
+A second ball near the edge can look like the first ball returning.
+If it only brushes the cleared strip at the end of the check, paired
+mode traces it back through the video. It needs three frames showing
+both balls separately before it will withhold the catch. A gap in the
+second path, two plausible matches or a possible quick save leaves
+the catch in place.
+
+In one simulated 30 fps miss beside a spare, the count fell from 14 to
+13. The other catches kept their exact trajectories and confirmation
+times. All six scripted saves in the same test kept their catches,
+including a save while the other ball left the picture. These tests
+do not establish how often two similar balls can be distinguished
+in real practice.
+
 Keep recording after a miss. In the corrected replays, the tracker
 would have credited the miss 1.52 to 1.61 seconds after contact. A shorter
 clip, a slower descent or a wall without visible detail can leave the

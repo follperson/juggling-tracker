@@ -77,6 +77,20 @@ def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False, *, faint=
                 cv2.circle(image, (400 if faint else 420, 184), 8, (30, 30, 30), -1)
             if scene != "missing" or dt <= 0:
                 cv2.circle(image, (round(x), round(y)), 8, (30, 30, 30), -1)
+        # The falling ball clips the right border at frame 82. A second
+        # ball approaches the same border from inside.
+        if scene.startswith("neighbor") and 80 <= i <= 85:
+            if not (scene == "neighbor-gap" and i == 81):
+                x = 412 + 9 * (i - 80)
+                if scene == "neighbor-close":
+                    x = 427 + 6 * (i - 80)
+                cv2.circle(image, (x, 275 + 8 * (i - 80)), 8, (35, 35, 35), -1)
+            if scene == "neighbor-save" and i == 83:
+                cv2.circle(image, (471, 304), 8, (30, 30, 30), -1)
+            if scene == "neighbor-two" and i == 84:
+                cv2.circle(image, (430, 323), 8, (30, 30, 30), -1)
+            if scene == "neighbor-pan" and i == 83:
+                image[:150] = 210
         if scene == "pan" and t > 2.5:
             image[:, 40:] = 210
         if scene == "pan":
@@ -189,3 +203,19 @@ def test_deflection_needs_one_accelerating_ball_leaving_the_view(monkeypatch, sc
     events, _ = _practice(monkeypatch, scene, faint=True)
     assert len(original) == 6
     assert events == original
+
+
+@pytest.mark.parametrize("scene,mirror", [
+    ("neighbor", False), ("neighbor", True), ("neighbor-gap", False),
+    ("neighbor-save", False), ("neighbor-two", False), ("neighbor-close", False),
+    ("neighbor-pan", False),
+])
+def test_only_an_independently_visible_neighbor_can_enter_the_exit_strip(monkeypatch, scene, mirror):
+    original, prior = _practice(monkeypatch, scene, mode="flight", mirror=mirror, faint=True)
+    events, state = _practice(monkeypatch, scene, mirror=mirror, faint=True)
+    assert len(original) == 6
+    expected = original[:3] + original[4:] if scene == "neighbor" else original
+    assert events == expected
+    assert state.catches_total == len(expected)
+    assert state.throws_total == prior.throws_total
+    assert state.drops_total == prior.drops_total == 0
