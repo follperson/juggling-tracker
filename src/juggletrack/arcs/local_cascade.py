@@ -286,6 +286,7 @@ def recover_sparse_cascade(
     if not tracks:
         return None
     flights = []
+    vertical_error = 0.
     shape = picture_shape(dets)
     for i, track in tracks.items():
         rows = points_array(track)
@@ -295,7 +296,14 @@ def recover_sparse_cascade(
                 or np.max(np.hypot(x_residuals(a, rows), y_residuals(a, rows))) > cfg.resid_tol
                 or _different_sizes(track[:3], track[-3:])):
             return None
+        vertical_error = max(vertical_error, float(np.max(y_residuals(a, rows))))
         flights.append(a)
+    # A change in throw height can put a raised hand above the line
+    # inferred from its neighbors. A miss then looks like a rethrow
+    # even inside the usual reach. Require level tops within the
+    # observed vertical fit error before sharing a hand line.
+    if np.ptp([a.apex_y() for a in flights]) > vertical_error + 1e-9:
+        return None
     if any(a.t_start >= b.t_start or a.bx * b.bx >= 0 for a, b in pairwise(flights)):
         return None
     group = _verify(flights, cfg.resid_tol, allow_terminal_launch=True)

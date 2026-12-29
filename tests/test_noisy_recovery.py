@@ -345,17 +345,17 @@ def test_sparse_crossings_with_jitter_keep_the_original_contact_times():
     assert [c.t for c in after] == pytest.approx(sim.catch_times[:len(after)], abs=.14)
 
 
-@pytest.mark.parametrize("case", ["slip", "raised", "spare", "stray", "pause", "cut"])
+@pytest.mark.parametrize("case", ["slip", "raised", "inside", "spare", "stray", "pause", "cut"])
 def test_sparse_retry_leaves_uncertain_cascades_alone(case):
     sim = simulate_cascade(n_throws=60)
     rows = [d for d in sim.detections if d.frame_idx % 4 == 0]
-    if case in ("slip", "raised"):
+    if case in ("slip", "raised", "inside"):
         # The sixth throw falls just below the hand. A spare takes its
         # place on schedule, so a matching rethrow alone is insufficient.
         flight = scheduled_flight(sim.params, 5, sim.throw_times[5], caught=False)
         x, y = flight.pos(116 / 30, sim.params)
         assert y > sim.params.hand_y
-        if case == "raised":
+        if case in ("raised", "inside"):
             # A faster launch reaches a higher receiving hand. The
             # fall goes past it sideways before reaching normal depth.
             for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
@@ -363,6 +363,11 @@ def test_sparse_retry_leaves_uncertain_cascades_alone(case):
                     d.y -= .04 * (d.t - flight.t0)
             y -= .04 * (116 / 30 - flight.t0)
             assert y < sim.params.hand_y
+            if case == "inside":
+                # The ball deflects inwards as it slips. Its last box
+                # is still within the ordinary lateral reach.
+                x += .01
+                assert x > sim.params.hand_x(0)
         rows.append(Detection(frame_idx=116, t=116 / 30, x=x, y=y))
     elif case == "spare":
         # Another prop of equal box area takes over after the sixth throw.

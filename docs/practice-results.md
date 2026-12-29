@@ -664,6 +664,8 @@ throws lack rethrows, so only existing catches can count there. The
 tracker can still mistake an indistinguishable replacement ball for
 a catch. The first version credited a slip past a raised hand. The
 retry now checks sideways reach and both box dimensions at contact.
+A ball can also fall inside that reach after a higher throw. When the
+tops vary more than the vertical fit error, the retry abstains.
 
 Only five of 48 repeats with position noise improved across four
 noise levels, three seeds and four sampling offsets. Neither familiar
