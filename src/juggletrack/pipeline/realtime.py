@@ -35,6 +35,7 @@ from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import EVENT_RULES, FLOOR_MARGIN
 from juggletrack.events.carry import held_after_loss
 from juggletrack.events.catches import derive_events, hand_line_crossings
+from juggletrack.events.missed import mark_missed_flights
 from juggletrack.pipeline.crossed_descent import refit_crossed_descent
 from juggletrack.practice.motion import MotionCue, recent_motion
 from juggletrack.step_memory import StepMemory, step_memory
@@ -600,10 +601,7 @@ class RealtimeAnalyzer:
                     self._same_members(a, o.arc) for a in self._paired_decisions
                 )]
             self._confirm_flights("throw", thrown, self._now - freeze)
-            horizon = self._now - freeze
-            if self.cfg.catch_matching == "paired":
-                caught = self._separate_crossed_catches(caught, horizon)
-            accepted = self._confirm_flights("catch", caught, horizon)
+            accepted = self._confirm_flights("catch", caught, self._now - freeze)
             if self.preview_catches:
                 pending = [
                     o for o in caught if o.event.t > self._now - freeze + _CLOCK_EPS_S
@@ -1328,8 +1326,10 @@ class RealtimeAnalyzer:
         return keep
 
     def _separate_crossed_catches(
-        self, caught: list[_CatchObservation], horizon: float,
-    ) -> list[_CatchObservation]:
+        self, caught: list[_CatchObservation], accepted: list[int], horizon: float,
+        falls: list[_CatchObservation],
+    ) -> None:
+        """Refine only confirmed landings, keeping the original fits for matching."""
         # As old flights leave the window, a group of spliced fits can
         # agree on the wrong gravity. Use confirmed flights bracketing
         # the suspect fit in the current window.
@@ -1338,19 +1338,17 @@ class RealtimeAnalyzer:
         reference = [o.arc for o in prior if o.arc.t_start >= start
                      and o.arc.t_start < o.arc.apex_t() < o.arc.t_end]
         if len(reference) < 4:
-            return caught
+            return
         gravity = median(a.ay for a in reference)
         if gravity <= 0 or any(abs(a.ay - gravity) > _GRAVITY_BAND * gravity for a in reference):
-            return caught
+            return
 
         starts = [a.t_start for a in reference]
         first, last = min(starts), max(starts)
-        result = list(caught)
-        for i, obs in enumerate(caught):
+        for i in accepted:
+            obs = caught[i]
             if (not first <= obs.arc.t_start < last
-                    or obs.arc.ay <= (1 + _GRAVITY_BAND) * gravity
-                    or obs.event.t > horizon + _CLOCK_EPS_S
-                    or any(self._same_event(obs, old) for old in prior)):
+                    or obs.arc.ay <= (1 + _GRAVITY_BAND) * gravity):
                 continue
             recovered = refit_crossed_descent(
                 obs.arc, obs.hand_line, gravity, self._buffer, start + self.cfg.edge_pad,
@@ -1364,10 +1362,22 @@ class RealtimeAnalyzer:
                     or abs(event.t - obs.event.t) > self.cfg.event_match_tol
                     or any(self._same_event(replacement, old) for old in prior)
                     or any(i != j and self._same_event(replacement, o)
-                           for j, o in enumerate(result))):
+                           for j, o in enumerate(caught))
+                    or any(self._same_flight(replacement, drop) for drop in falls)
+                    or any(self._same_members(a, arc) for a in self._paired_decisions)
+                    or (self.check_fall is not None and self.check_fall(arc, event.t))):
                 continue
-            result[i] = replacement
-        return result
+            if self._run_start is not None and min(obs.event.t, event.t) < self._run_start:
+                continue
+            # Earlier windows reuse arc IDs. Give each reference a fresh ID
+            # before checking for a ball that kept falling below the hand.
+            flights = [a.model_copy(update={"id": j}) for j, a in enumerate([arc, *reference])]
+            checked = mark_missed_flights(
+                self._buffer, flights, obs.hand_line, self.cfg.analyze.resid_tol,
+                join_short_falls=True,
+            )
+            if any(a.id == 0 and a.missed_fall_t is None for a in checked):
+                caught[i] = replacement
 
     def _confirm_flights(self, kind: str, observations: list[_CatchObservation],
                          horizon: float) -> list[int]:
@@ -1400,11 +1410,16 @@ class RealtimeAnalyzer:
             # A rejected landing must never suppress a surviving one.
             accepted = self._paired_indices(observations, accepted)
         accepted.sort(key=lambda i: observations[i].event.t)
-        self._confirmed[kind].extend(observations[i].event.t for i in accepted)
-        # Callbacks and returned state may expose mutable events and fits.
-        self._issued_flights[kind] = prior + [
+        # Remember the original fits for the next window. A corrected
+        # landing can have a different apex and still be the same catch.
+        identities = [
             o._replace(event=o.event.model_copy(), arc=o.arc.model_copy())
             for o in (observations[i] for i in accepted)]
+        if accepted and kind == "catch" and self.cfg.catch_matching == "paired":
+            self._separate_crossed_catches(observations, accepted, horizon, falls)
+            accepted.sort(key=lambda i: observations[i].event.t)
+        self._confirmed[kind].extend(observations[i].event.t for i in accepted)
+        self._issued_flights[kind] = prior + identities
         return accepted
 
     def _same_event(self, a: _CatchObservation, b: _CatchObservation) -> bool:
