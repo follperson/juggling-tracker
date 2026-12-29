@@ -358,7 +358,7 @@ def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, e
         assert arc.t_start < arc.apex_t() < arc.t_end < t
 
 
-@pytest.mark.parametrize("case", ["early-center", "hidden-return"])
+@pytest.mark.parametrize("case", ["early-center", "hidden-return", "shifted-return"])
 def test_split_crossing_needs_one_approach_and_a_visible_return(case):
     from collections import defaultdict
 
@@ -371,8 +371,13 @@ def test_split_crossing_needs_one_approach_and_a_visible_return(case):
         # before the crossing. The two terminal fits do not change.
         frames[316].append(Detection(frame_idx=316, t=316 / 30, x=.39959, y=.58646))
     for d in sim.detections:
-        if case == "hidden-return" and d.frame_idx in (353, 354) and d.x > .5:
-            continue
+        if d.frame_idx in (353, 354) and d.x > .5:
+            if case == "hidden-return":
+                continue
+            if case == "shifted-return":
+                # Close to the extrapolation but too far from the
+                # observed hand crossing to identify this as a rethrow.
+                d = d.model_copy(update={"x": d.x - .022})
         frames[d.frame_idx].append(d)
 
     tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))

@@ -1093,8 +1093,9 @@ to each of two fits. The fits kept trading the same descent. At frame
 The tracker now checks both paths through that frame. It can follow
 one small wobble if the ball keeps descending over two frames. If the
 last sighting is already below the hand, both predicted catches must
-agree with the observed crossing between frames. A separate approach
-or a hidden rethrow kept both reports in the controls.
+agree with the observed crossing between frames. A separate approach, a hidden
+rethrow or a release away from the observed landing kept both reports
+in the controls.
 
 With 60 throws, noise 0.008 and seed 208007, the paired live replay
 went from 59 to 58 catches. All 57 matched flights kept their original

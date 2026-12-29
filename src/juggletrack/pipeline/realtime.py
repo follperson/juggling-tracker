@@ -1406,6 +1406,7 @@ class RealtimeAnalyzer:
         self, fragment: _CatchObservation, full: _CatchObservation,
         flights: list[_CatchObservation], last: tuple[float, float, float],
         beat: float, crossed: bool, throws: list[_CatchObservation] | None = None,
+        landing_x: float | None = None,
     ) -> bool:
         cfg = self.cfg.analyze
         whole = full.arc
@@ -1427,7 +1428,8 @@ class RealtimeAnalyzer:
             if b.y >= full.hand_line:
                 return False
             release_x = a.x + (b.x - a.x) * (a.y - full.hand_line) / (a.y - b.y)
-            if abs(release_x - x) > cfg.resid_tol:
+            if (abs(release_x - x) > cfg.resid_tol
+                    or (landing_x is not None and abs(release_x - landing_x) > cfg.resid_tol)):
                 return False
             t = a.t + (b.t - a.t) * (a.y - full.hand_line) / (a.y - b.y)
             release = (t, release_x)
@@ -1496,21 +1498,24 @@ class RealtimeAnalyzer:
                 and not first_t <= last.t < last_t
                 and all(abs(last.x - o.event.x) <= cfg.resid_tol for o in (full, fragment))):
             return False
-        if abs(last.y - full.hand_line) > cfg.resid_tol:
-            # A fast descent can cross the hand between frames. Require
-            # both predictions inside that interval and at the crossing.
-            if not (last_t <= last.t and before.y < full.hand_line < last.y):
-                return False
+        # A fast descent can cross the hand between frames. Both fits
+        # and the next release must agree with that observed crossing.
+        landing_x = None
+        if last_t <= last.t and before.y < full.hand_line <= last.y:
             fraction = (full.hand_line - before.y) / (last.y - before.y)
-            x = before.x + fraction * (last.x - before.x)
-            if any(abs(x - o.event.x) > cfg.resid_tol for o in (full, fragment)):
+            landing_x = before.x + fraction * (last.x - before.x)
+            if any(abs(landing_x - o.event.x) > cfg.resid_tol for o in (full, fragment)):
                 return False
+        elif abs(last.y - full.hand_line) > cfg.resid_tol:
+            return False
         if any(last.t < d.t <= last.t + cfg.link_max_dt and d.confidence > 0
                and hypot(d.x - last.x, d.y - last.y) <= cfg.link_max_dist for d in self._buffer):
             return False
 
         contact = (last.t, full.event.x, full.hand_line)
-        return self._single_return(fragment, full, flights, contact, beat, crossed=True, throws=throws)
+        return self._single_return(
+            fragment, full, flights, contact, beat, crossed=True, throws=throws, landing_x=landing_x,
+        )
 
     def _descent_past_throw(
         self, whole: SupportedArc, tail: SupportedArc, rise: SupportedArc,
