@@ -1083,6 +1083,24 @@ seeds `31138`, `41208`, `41216`, `51709`, `73916`, `85701`, `85703`,
 reports duplicates. These simulations do not establish an
 improvement on new jugglers.
 
+### A crossing split between two fits
+
+In a simulated cascade, a rising ball crossed a descending one. For
+one frame the tracker assigned both centers to the incoming ball, one
+to each of two fits. The fits kept trading the same descent. At frame
+392 the optional live paired mode counted two catches, 13 ms apart.
+
+The tracker now checks both paths through that frame. It can follow
+one small wobble if the ball keeps descending over two frames. If the
+last sighting is already below the hand, both predicted catches must
+agree with the observed crossing between frames. A separate approach
+or a hidden rethrow kept both reports in the controls.
+
+With 60 throws, noise 0.008 and seed 208007, the paired live replay
+went from 59 to 58 catches. All 57 matched flights kept their original
+fits and timing. Three misses and a different duplicate remained.
+These results describe a simulation. The default mode did not change.
+
 ### When two different colors land close together
 
 If the last throw of a streak disappears into a neighboring flight, try
