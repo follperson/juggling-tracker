@@ -288,6 +288,14 @@ def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: flo
             early = [(t, im) for t, im in history if t <= crossing]
             if len(early) < 2 or not _fixed_texture(early):
                 return False
+            # A light palm can hide the prop while carrying it back.
+            # Require the first clear frame to match even faint detail.
+            contact = next(j for j, (when, _) in enumerate(history) if when == exit_t)
+            clear_at = contact + (1 if obstructed else 2)
+            strip = np.s_[top:row + bottom, side]
+            change = cv2.absdiff(before[strip], history[clear_at][1][strip])
+            if np.count_nonzero(change >= _CONTRAST / 4) >= _MIN_AREA:
+                return False
             border = slice(0, r) if arc.bx < 0 else slice(-r, None)
             return _stays_out(samples, i, border, 2 * wait, max_gap)
     return False

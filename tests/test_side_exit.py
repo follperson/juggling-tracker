@@ -88,6 +88,8 @@ def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False, *, faint=
                 image[:150] = 210
             if scene == "crescent-hold" and i == 164:
                 cv2.circle(image, (475, 294), 8, (35, 35, 35), -1)
+            if scene == "crescent-palm" and i == 165:
+                cv2.ellipse(image, (472, 304), (14, 9), 0, 0, 360, (195, 196, 203), -1)
             if scene == "crescent-two" and i == 165:
                 cv2.circle(image, (454, 310), 6, (35, 35, 35), -1)
         # A save just outside the frame comes back after the strip clears.
@@ -241,6 +243,7 @@ def test_only_an_independently_visible_neighbor_can_enter_the_exit_strip(monkeyp
 @pytest.mark.parametrize("scene,mirror", [
     ("crescent", False), ("crescent", True), ("crescent-gap", False),
     ("crescent-pan", False), ("crescent-hold", False), ("crescent-two", False),
+    ("crescent-palm", False),
     ("crescent-return", False), ("crescent-return", True), ("crescent-high", False),
 ])
 def test_spare_beside_a_clipped_ball_at_high_frame_rate(monkeypatch, scene, mirror):

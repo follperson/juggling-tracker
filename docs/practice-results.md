@@ -1190,8 +1190,9 @@ The spare can also hide detail in the corner before the first three
 shared sightings. Paired mode can now use the earlier view of that
 corner if the other three stay fixed. When a sliver of the falling
 ball remains, it must shrink and keep moving down and out. In these
-new cases the tracker also checks for a return at the border before
-withholding the catch.
+new cases even a faint change where the ball disappeared can indicate
+a hand covering it. The tracker checks for that and for a later return
+at the border before withholding the catch.
 
 Across two backgrounds and both directions, the same simulated miss
 earned 23 false catches in 24 replays before this change and eight
