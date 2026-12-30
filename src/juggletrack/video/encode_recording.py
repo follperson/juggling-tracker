@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import csv
 import os
+import shutil
 import struct
 import sys
 from contextlib import ExitStack
@@ -17,6 +18,9 @@ import numpy as np
 # Width, height, index, time in ticks, time in seconds. The BGR picture follows.
 _HEADER = struct.Struct("!IIIqd")
 _TICK = Fraction(1, 90_000)
+_PER_PIECE = 30
+# The session file still has to fit on the disk.
+_KEEP_FREE = 10**9
 
 
 def encode(source, folder: Path) -> None:
@@ -25,8 +29,10 @@ def encode(source, folder: Path) -> None:
     It also ends in the middle of a picture, when `live` was killed. If this process is
     killed as well, the video still plays up to about the last second.
     """
+    disk_full = False
     with ExitStack() as files:
         container = stream = rows = None
+        count = 0
         while len(head := source.read(_HEADER.size)) == _HEADER.size:
             width, height, idx, ticks, t = _HEADER.unpack(head)
             size = width * height * 3
@@ -48,7 +54,7 @@ def encode(source, folder: Path) -> None:
                 stream.width, stream.height = width, height
                 stream.pix_fmt = "yuv420p" if width % 2 == height % 2 == 0 else "yuv444p"
                 stream.time_base = stream.codec_context.time_base = _TICK
-                stream.codec_context.gop_size = 30
+                stream.codec_context.gop_size = _PER_PIECE
                 stream.codec_context.max_b_frames = 0
                 stream.codec_context.thread_count = 2
                 stream.options = {"preset": "veryfast", "crf": "18"}
@@ -60,13 +66,20 @@ def encode(source, folder: Path) -> None:
             container.mux(stream.encode(frame))
             rows.writerow((idx, f"{t:.6f}", ticks))
             log.flush()
+            count += 1
+            if count % _PER_PIECE == 0 and shutil.disk_usage(folder).free < _KEEP_FREE:
+                disk_full = True
+                break
         if stream is not None:
             container.mux(stream.encode(None))
+    if disk_full:
+        raise OSError("the disk is almost full")
 
 
 def main() -> None:
-    # The counter comes first when the computer is busy.
-    os.nice(10)
+    if hasattr(os, "nice"):  # Not on Windows.
+        # The counter comes first when the computer is busy.
+        os.nice(10)
     try:
         encode(sys.stdin.buffer, Path(sys.argv[1]))
     except (OSError, ValueError) as exc:

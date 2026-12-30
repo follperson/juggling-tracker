@@ -195,6 +195,15 @@ Ctrl-C, a stop request (SIGTERM), and closing the terminal window also save the
 session. If the detector fails, `live` saves what it counted, then shows the
 error and exits with a failure code.
 
+Add `--record` to keep the video as well: `live 0 --out DIR --record` saves
+`raw.mp4` without drawings or sound, and `frames.csv` with the counter's time of
+each picture. A minute takes about SIZE720 MB at 1280x720 and SIZE1080 MB at 1920x1080. The
+window shows `REC`. An earlier video keeps the number of its session, such as
+`raw-1.mp4`. The counter never waits for the recording. If the computer is too
+busy, the video loses pictures, and `live` says how many at the end. The recording
+stops when less than 1 GB of disk space is left. The count then goes on. Run
+`analyze DIR/raw.mp4` to count the practice again.
+
 With `live --out DIR`, sessions with completed runs include
 `primary_runs` in `live_session.json`. Version 1 records when each streak
 started, when its last catch landed (`last_catch_t`, empty without a catch),
@@ -803,6 +812,7 @@ schema of record.
 | `detections.jsonl` | `analyze --save-intermediates` | One detection per line: `frame_idx`, `t`, `x`, `y`, `w`, `h`, `confidence` |
 | `drop-timeline.json` | `live --drop-timeline FILE` | Confirmation estimates, surfaced frames/source times, HUD changes, clock modes, finalization and stop reason |
 | `live_session.json` | `live --out DIR` | The final live state, including the run, catch, and drop counters. Earlier sessions keep a number, such as `live_session-1.json` |
+| `raw.mp4`, `frames.csv` | `live --out DIR --record` | The pictures that `live` counted, without drawings, and the time of each one in seconds. Earlier ones keep the number of their session |
 
 Each run in `analysis.json` has `start_t`, `end_t`, `catches`, `throws`,
 `end_reason` (`drop`, `stop`, or `video_end`), `period_s`, and the ids of its

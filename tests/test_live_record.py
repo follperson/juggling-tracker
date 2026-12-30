@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from juggletrack import cli
 from juggletrack.pipeline import live
 from juggletrack.pipeline.offline import save_detections_jsonl
-from juggletrack.video.recording import LiveRecording
+from juggletrack.video.recording import _HEADER, LiveRecording
 from tests.helpers import write_test_video
 from tests.test_live_stop import at_picture, saved, streaks
 from tests.test_realtime import _two_run_stream
@@ -115,7 +115,7 @@ def test_the_video_plays_after_kill_9(tmp_path):
         import os, signal, sys
         from pathlib import Path
         import numpy as np
-        from juggletrack.video.recording import LiveRecording
+        from juggletrack.video.recording import _HEADER, LiveRecording
         recording = LiveRecording(Path(sys.argv[1]))
         for i in range(100):
             recording.add(np.full((64, 80, 3), i, np.uint8), i, i / 30, wait=True)
@@ -131,6 +131,21 @@ def test_the_video_plays_after_kill_9(tmp_path):
                                                       stdout=subprocess.DEVNULL).returncode == 0:
         time.sleep(.05)
     assert len(played(tmp_path / "raw.mp4")[0]) == len(clock(tmp_path)) == PICTURES
+
+
+def test_the_recording_stops_before_the_disk_is_full(tmp_path):
+    script = textwrap.dedent("""
+        import shutil
+        from types import SimpleNamespace
+        from juggletrack.video import encode_recording
+        free = iter([10**10, 10**6])
+        shutil.disk_usage = lambda _: SimpleNamespace(free=next(free))
+        encode_recording.main()
+    """)
+    sent = b"".join(_HEADER.pack(80, 64, i, 3000 * i, i / 30) + picture(i).tobytes() for i in range(PICTURES))
+    ended = subprocess.run([sys.executable, "-c", script, str(tmp_path)], input=sent, capture_output=True)
+    assert (ended.returncode, ended.stderr.decode().strip()) == (1, "the disk is almost full")
+    assert len(played(tmp_path / "raw.mp4")[0]) == len(clock(tmp_path)) == 60
 
 
 @pytest.fixture(scope="module")
