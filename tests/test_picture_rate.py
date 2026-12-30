@@ -47,6 +47,12 @@ def test_pictures_that_come_in_pairs_are_judged_by_their_average():
     assert not answers[-1].computer_busy
 
 
+def test_pictures_with_the_same_time_do_not_end_the_session():
+    rate = PictureRate()
+    answers = [rate.feed(t, worked) for step in range(100) for t, worked in [(step * .12, .05), (step * .12, .001)]]
+    assert answers[-1].computer_busy
+
+
 def test_the_answer_ends_with_the_slow_time_and_the_slowest_rate_stays():
     rate, answers = _feed([1 / 10] * 120 + [1 / 30] * 330)
     assert answers[120] and not answers[-1]

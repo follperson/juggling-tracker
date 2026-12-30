@@ -20,8 +20,8 @@ _REST_S = 1.5
 # below the hands, nearly as many are seen as with more room.
 _LOW_HANDS_Y = .85
 # With a newer detector the counter got 8 of 23 streaks right at 30 pictures a second, 5
-# or 6 at 20 and 0 to 5 at 15. See docs/phone-plan.md.
-_FEW_PICTURES = 20
+# or 6 at 20 and 0 to 5 at 15. See docs/phone-plan.md. From 19.5 the hint would say 20.
+_FEW_PICTURES = 19.5
 _RATE_WINDOW_S = 10.
 # How long a picture of a 30 fps camera lasts. Work that takes longer can cost the next one.
 _BUSY_S = 1 / 30
@@ -225,11 +225,12 @@ class PictureRate:
             return None
         rate = len(steps) / span
         self.slowest = rate if self.slowest is None else min(self.slowest, rate)
-        if round(rate) >= _FEW_PICTURES:
+        if rate >= _FEW_PICTURES:
             return None
-        # What the camera can send shows only where the computer was ready in time.
+        # What the camera can send shows only where the computer was ready in time. If it
+        # never was, the computer is the cause.
         ready = [gap for gap, work in steps if work <= _BUSY_S]
-        return FewPictures(rate, not ready or round(len(ready) / sum(ready)) >= _FEW_PICTURES)
+        return FewPictures(rate, len(ready) >= _FEW_PICTURES * sum(ready))
 
 
 def first_leaving_throws(detections: list[Detection]) -> dict[str, float]:
