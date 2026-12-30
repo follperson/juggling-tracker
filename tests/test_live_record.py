@@ -236,7 +236,7 @@ def test_every_recording_keeps_the_number_of_its_session(tmp_path, practice):
 
 
 def test_a_replay_into_the_same_folder_leaves_its_source(tmp_path, practice):
-    assert practice(tmp_path, "--record", "--max-frames", "60").exit_code == 0
+    assert practice(tmp_path, "--record").exit_code == 0
     video, rows = (tmp_path / "raw.mp4").read_bytes(), (tmp_path / "frames.csv").read_bytes()
     assert practice(tmp_path, video=tmp_path / "raw.mp4").exit_code == 0
     assert {p.name for p in tmp_path.iterdir()} == {
