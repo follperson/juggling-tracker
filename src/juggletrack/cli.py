@@ -1845,8 +1845,6 @@ def live(
         raise typer.BadParameter("requires --out", param_hint="--catch-events")
     if record and out is None:
         raise typer.BadParameter("requires --out", param_hint="--record")
-    if record and (out / "raw.mp4").exists() and not (out / "frames.csv").exists():
-        raise typer.BadParameter(f"{out / 'raw.mp4'} is not from live. Choose another folder", param_hint="--out")
     if check_floor_y is not None and not 0 < check_floor_y < 1:
         raise typer.BadParameter("use a fraction strictly between 0 and 1", param_hint="--check-floor-y")
     if provisional_drops and drop_timeline is None:
@@ -1866,17 +1864,17 @@ def live(
         try:
             if drop_timeline is not None:
                 _check_report_output(drop_timeline, protected + (
-                    [out / "live_session.json", *out.glob("live_session-*.json")] if out is not None else []
+                    [out / "live_session.json", out / "raw.mp4", out / "frames.csv",
+                     *out.glob("live_session-*.json")] if out is not None else []
                 ))
                 if out is not None and (out.resolve().is_relative_to(drop_timeline.resolve()) or
                         (out / "live_session.json").resolve() in drop_timeline.resolve().parents):
                     raise ValueError("drop timeline and live session need distinct writable file paths")
                 _check_out_dir(drop_timeline.parent)
             if out is not None:
-                for name in ("live_session.json", *(("raw.mp4", "frames.csv") if record else ())):
-                    _check_report_output(out / name, protected + (
-                        [drop_timeline] if drop_timeline is not None else []
-                    ))
+                _check_report_output(out / "live_session.json", protected + (
+                    [drop_timeline] if drop_timeline is not None else []
+                ))
         except (ValueError, OSError) as exc:
             raise typer.BadParameter(str(exc), param_hint="--drop-timeline" if drop_timeline else "--out") from exc
     trace_catches = catch_events or learn_colors_for is not None or preview_color_catches
@@ -1984,6 +1982,9 @@ def live(
             message = f"could not open source {src}"
         raise typer.BadParameter(message, param_hint="source") from exc
     practice_runs = practice.primary_run_catches
+    practice_total = final.catches_total - practice.removed
+    practice_drops = practice.drop_total(final)
+    unsaved = None
     # Save before printing: the program that reads the output can be gone by now.
     try:
         if (timeline is not None or trace_catches) and local and sha256_file(src) != provenance["source_sha256"]:
@@ -1995,8 +1996,6 @@ def live(
             timeline.report.update(provenance)
             with _atomic_report(drop_timeline) as temporary:
                 temporary.write_text(json.dumps(timeline.report, indent=2) + "\n")
-        practice_total = final.catches_total - practice.removed
-        practice_drops = practice.drop_total(final)
         if calibration_info is not None:
             enrollment["calibration_detector"] = calibration_info
         if out is not None:
@@ -2064,18 +2063,22 @@ def live(
                 # A practice session cannot be repeated, so never replace one.
                 own = [out / "raw.mp4", out / "frames.csv"] if record else []
                 earlier += _set_aside(out, protected + own)
+    except OSError as exc:
+        unsaved = exc.strerror or str(exc)
     finally:
         _print_streaks(practice)
-    if out is not None:
+    if unsaved is not None:
+        typer.echo(f"this session could not be saved: {unsaved}", err=True)
+    elif out is not None:
         typer.echo(f"results in {out / 'live_session.json'}")
     if recording is not None:
         recording.close()
-        if recording.error is not None:
-            typer.echo(f"the recording stopped early: {recording.error}")
-        elif recording.lost:
-            typer.echo(f"the recording lacks {recording.lost} of {recording.added} pictures, because the computer was too busy")
-        if recording.video.exists():
+        if recording.saved:
             typer.echo(f"video in {recording.video}")
+        if recording.error is not None:
+            typer.echo(f"{'the video ends early' if recording.saved else 'no video was saved'}: {recording.error}")
+        elif recording.lost:
+            typer.echo(f"the video lacks {recording.lost} of {recording.added} pictures, because the computer was too busy")
     if earlier:
         typer.echo(f"earlier session kept as {', '.join(map(str, earlier))}")
     typer.echo(
@@ -2100,6 +2103,8 @@ def live(
         if practice_runs:
             typer.echo(f"Practice runs: last {practice_runs[-1]} catches, best {max(practice_runs)} catches")
     stop.raise_error()
+    if unsaved is not None:
+        raise typer.Exit(1)
 
 
 

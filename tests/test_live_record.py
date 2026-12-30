@@ -22,7 +22,7 @@ from tests.test_realtime import _two_run_stream
 
 pytestmark = pytest.mark.usefixtures("unhandled_signals_fail_the_test")
 PICTURES = 100
-HINT = "the recording has stopped"
+HINT = "the video is not being saved"
 
 
 def picture(number, size=(80, 64)):
@@ -89,7 +89,7 @@ def test_an_encoder_that_never_answers_is_given_up(tmp_path, monkeypatch):
     for i in range(40):
         # A file waits for the encoder, but not forever.
         recording.add(picture(i, (1280, 720)), i, i / 30, wait=True)
-    assert recording.error == "the encoder took no picture for 0 seconds"
+    assert recording.error == "the program that writes it does not answer"
     recording.close()
     assert recording._encoder.wait(5) == -signal.SIGKILL
 
@@ -106,8 +106,8 @@ def test_a_file_that_is_already_there_is_never_replaced(tmp_path, name):
     (tmp_path / name).write_text("precious")
     with LiveRecording(tmp_path) as recording:
         recording.add(picture(0), 0, 0)
-    assert recording.error == "File exists"
-    assert (tmp_path / name).read_text() == "precious"
+    assert (recording.error, recording.saved) == (f"{tmp_path / name} is already there", False)
+    assert [(p.name, p.read_text()) for p in tmp_path.iterdir()] == [(name, "precious")]
 
 
 def test_the_video_plays_after_kill_9(tmp_path):
@@ -222,8 +222,8 @@ def test_the_count_goes_on_when_the_recording_fails(tmp_path, practice, monkeypa
     assert saved(tmp_path / "recorded") == saved(tmp_path / "plain")
     assert streaks(result) == streaks(plain)
     assert result.output.count(HINT) == 1
-    assert "the recording stopped early: the encoder ended with -9" in result.output
-    assert "Recording stopped, still counting" in shown
+    assert "the video ends early: the program that writes it has ended (-9)" in result.output
+    assert "Not recording, still counting" in shown
 
 
 def test_every_recording_keeps_the_number_of_its_session(tmp_path, practice):
@@ -257,16 +257,46 @@ def test_a_replay_into_the_same_folder_leaves_its_source(tmp_path, practice):
     assert {p.name for p in tmp_path.iterdir()} == {
         "live_session.json", "live_session-1.json", "raw.mp4", "frames.csv"}
     assert ((tmp_path / "raw.mp4").read_bytes(), (tmp_path / "frames.csv").read_bytes()) == (video, rows)
-    assert practice(tmp_path, "--record", video=tmp_path / "raw.mp4").exit_code == 2
-    assert (tmp_path / "raw.mp4").read_bytes() == video
+    assert practice(tmp_path, "--record", video=tmp_path / "raw.mp4").exit_code == 0
+    assert ((tmp_path / "raw.mp4").read_bytes(), (tmp_path / "frames.csv").read_bytes()) == (video, rows)
 
 
-def test_record_refuses_what_it_cannot_keep(tmp_path, practice):
+def test_record_needs_a_folder(practice):
     assert practice(None, "--record").exit_code == 2
-    (tmp_path / "raw.mp4").write_text("from another program")
-    assert practice(tmp_path, "--record").exit_code == 2
-    assert practice(tmp_path).exit_code == 0
-    assert (tmp_path / "raw.mp4").read_text() == "from another program"
+
+
+@pytest.mark.parametrize("make", [
+    lambda path: path.write_text("from another program"), lambda path: path.mkdir()], ids=["file", "folder"])
+def test_the_count_runs_when_the_recording_cannot_start(tmp_path, practice, make):
+    expected = practice(tmp_path / "plain")
+    out = tmp_path / "recorded"
+    out.mkdir()
+    make(out / "raw.mp4")
+    result = practice(out, "--record")
+    assert result.exit_code == 0, result.output
+    assert saved(out) == saved(tmp_path / "plain")
+    assert streaks(result) == streaks(expected)
+    lines = result.output.splitlines()
+    assert f"no video was saved: {out / 'raw.mp4'} is already there" in lines
+    assert not any(line.startswith("video in") for line in lines)
+    assert result.output.count(HINT) == 1
+    assert {p.name for p in out.iterdir()} == {"raw.mp4", "live_session.json"}
+
+
+def test_a_full_disk_costs_the_file_and_not_the_result(tmp_path, practice, monkeypatch):
+    def disk_full(_out):
+        raise OSError(28, "No space left on device")
+
+    expected = practice(tmp_path / "plain")
+    monkeypatch.setattr(cli, "_atomic_report", disk_full)
+    result = practice(tmp_path / "recorded", "--record")
+    assert (result.exit_code, type(result.exception)) == (1, SystemExit)
+    lines = result.output.splitlines()
+    assert "this session could not be saved: No space left on device" in lines
+    assert f"video in {tmp_path / 'recorded' / 'raw.mp4'}" in lines
+    assert not any(line.startswith("results in") for line in lines)
+    assert streaks(result) == streaks(expected)
+    assert expected.output.splitlines()[-1] == lines[-1] != ""
 
 
 def test_one_picture_is_a_session_too(tmp_path, practice):

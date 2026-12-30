@@ -844,10 +844,10 @@ def run_live(
                 if recording.error is None:
                     hud[0] = f"REC  {hud[0]}"
                 else:
-                    hud.append("Recording stopped, still counting")
+                    hud.append("Not recording, still counting")
                     if "recording" not in printed_hints:
                         printed_hints.add("recording")
-                        _print_hint(f"the recording has stopped ({recording.error}). The count goes on")
+                        _print_hint(f"the video is not being saved: {recording.error}. The count goes on")
             if preview_catches:
                 label = "Pending primary catches" if color is not None else "Pending catches"
                 hud.insert(1, f"{label}: {len(analyzer.pending_catch_times)}")

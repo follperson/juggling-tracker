@@ -1,6 +1,7 @@
 """Save the pictures of a live session while they are counted."""
 from __future__ import annotations
 
+import os
 import struct
 import subprocess
 import sys
@@ -18,7 +19,8 @@ _HEADER = struct.Struct("!IIIqd")
 _TICKS_PER_S = 90_000
 # About a second of pictures. At 1920x1080 that is 190 MB.
 _WAITING = 30
-_FINISH_S = 10.0
+_FINISH_S = 8.0
+_NO_ANSWER = "the program that writes it does not answer"
 
 
 class LiveRecording:
@@ -32,7 +34,7 @@ class LiveRecording:
     """
 
     def __init__(self, folder: Path, before_first: Callable[[], object] = lambda: None) -> None:
-        self.video = folder / "raw.mp4"
+        self.video, self._clock = folder / "raw.mp4", folder / "frames.csv"
         self.error: str | None = None
         self.added = 0
         self._sent = 0
@@ -54,15 +56,17 @@ class LiveRecording:
         """How many pictures the video lacks. Final after ``close``."""
         return self.added - self._sent
 
+    @property
+    def saved(self) -> bool:
+        """Whether there is a video. A file that was there before does not count."""
+        return self._sent > 0 and self.video.exists()
+
     def add(self, picture: np.ndarray, idx: int, t: float, *, wait: bool = False) -> None:
         """Take a copy of the picture. The video loses it when the encoder is a second
         behind, unless ``wait``."""
         self.added += 1
         if self.added == 1:
-            try:
-                self._before_first()
-            except OSError as exc:
-                self.error = exc.strerror or str(exc)
+            self._make_room()
         ticks = round(t * _TICKS_PER_S)
         if self.error is not None or ticks <= self._last_ticks or (self._queue.full() and not wait):
             return
@@ -71,9 +75,18 @@ class LiveRecording:
         try:
             self._queue.put(item, timeout=_FINISH_S)
         except Full:
-            self.error = f"the encoder took no picture for {_FINISH_S:.0f} seconds"
+            self.error = _NO_ANSWER
         else:
             self._last_ticks = ticks
+
+    def _make_room(self) -> None:
+        try:
+            self._before_first()
+            for path in (self.video, self._clock):
+                if os.path.lexists(path):
+                    self.error = f"{path} is already there"
+        except OSError as exc:
+            self.error = exc.strerror or str(exc)
 
     def _send(self) -> None:
         while (item := self._queue.get()) is not None:
@@ -97,7 +110,7 @@ class LiveRecording:
         code = self._encoder.wait()
         self._messages.seek(0)
         lines = self._messages.read().decode(errors="replace").strip().splitlines()
-        return lines[-1] if lines else f"the encoder ended with {code}"
+        return lines[-1] if lines else f"the program that writes it has ended ({code})"
 
     def close(self) -> None:
         """Finish the video with what is still in the queue."""
@@ -110,7 +123,7 @@ class LiveRecording:
             self._sender.join(max(0, deadline - time.monotonic()))
             code = self._encoder.wait(max(0, deadline - time.monotonic()))
         except (Full, subprocess.TimeoutExpired):
-            self.error = self.error or f"the encoder did not finish within {_FINISH_S:.0f} seconds"
+            self.error = self.error or _NO_ANSWER
             self._encoder.kill()
         else:
             if code and self.error is None:
