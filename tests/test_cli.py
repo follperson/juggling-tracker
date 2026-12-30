@@ -402,6 +402,25 @@ def test_out_help_says_it_is_a_directory(command, help_text):
     assert help_text in flat(result.output)
 
 
+def test_analyze_prints_the_count_before_it_makes_the_marked_video(workspace, monkeypatch):
+    import juggletrack.cli as cli
+    from juggletrack.pipeline import overlay
+
+    def disk_full(video, session, out_path, **kwargs):
+        cli.typer.echo("rendering")
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(overlay, "render_overlay", disk_full)
+    _, video, dets, tmp = workspace
+    out = tmp / "out"
+    result = runner.invoke(cli.app, ["analyze", str(video), "--detections", str(dets), "--out", str(out)])
+    assert result.exit_code == 1 and (out / "analysis.json").exists()
+    *_, run, throws, total, summary, making, rendering = result.output.splitlines()
+    assert run.startswith("run 1: ") and "catches 12" in run and throws.startswith("  throws: ")
+    assert total.startswith("total: 12 catches") and summary.endswith(f"results in {out}")
+    assert making == f"making the marked video {out / 'overlay.mp4'}" and rendering == "rendering"
+
+
 def test_analyze_no_overlay(workspace):
     from juggletrack.cli import app
 
