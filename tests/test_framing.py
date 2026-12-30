@@ -274,7 +274,9 @@ def test_faint_outer_rim_above_an_undersized_box():
             assert not any(hints)
 
 
-@pytest.mark.parametrize("obscured,rim", [(None, False), (-3, False), (-1, False), (None, True)])
+@pytest.mark.parametrize("obscured,rim", [
+    (None, None), (-3, None), (-1, None), (None, "strip"), (None, "shaded"),
+])
 def test_warmup_uses_visible_outlines_beside_a_moving_object(obscured, rim):
     import cv2
 
@@ -284,13 +286,23 @@ def test_warmup_uses_visible_outlines_beside_a_moving_object(obscured, rim):
     check = FramingCheck()
     frame = np.empty((360, 640, 3), np.uint8)
     ink = (134,) * 3
+    background = np.full_like(frame, 114)
+    if rim == "shaded":
+        # A smooth lighting gradient can disguise a faint rim even
+        # when we compare it to both sides at the same height.
+        rows, cols = np.indices(frame.shape[:2])
+        wall = 114 + np.clip(.15 * (cols - 334), -15, 15) + 2 * np.cos(rows * 2 * np.pi / 22)
+        background[:] = np.round(wall)[:, :, None]
     for throw in range(2):
         for k in range(-7, 8):
             t = throw + (k + 7) / 24
             offset = (k - 2.25) / 24
-            x, y = 320 - round(100 * offset), 7 + round(990 * offset**2)
-            frame.fill(114)
-            if rim:
+            x = 320 - round(100 * offset)
+            y = (6 if rim == "shaded" else 7) + round(990 * offset**2)
+            frame[:] = background
+            if rim == "shaded":
+                cv2.circle(frame, (x, y), 7, (116,) * 3, -1, cv2.LINE_AA)
+            elif rim == "strip":
                 # The bright core fits, but its dim rim covers a light
                 # strip at the top and blends into the average background.
                 frame[0], frame[1], frame[2] = 121, 119, 116

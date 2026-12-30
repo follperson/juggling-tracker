@@ -345,6 +345,7 @@ def _on_the_way(path: deque[Detection], t: float, boxes: list[Detection]) -> boo
 class _BallView(NamedTuple):
     shape: tuple[int, ...]
     offset: int
+    x: int
     image: ndarray
 
 
@@ -361,7 +362,7 @@ class _Rise(NamedTuple):
     earlier_views: tuple[_BallView | None, _BallView | None]
 
     def clears_top(self, elapsed: float, top: int, width: int,
-                   shape: tuple[int, ...], color: ndarray, contrast: float) -> bool:
+                   frame: ndarray, color: ndarray, contrast: float) -> bool:
         """Check the peak using the first two boxes and the latest visible outline."""
         if self.shortest_gap <= 0:
             return False
@@ -375,7 +376,7 @@ class _Rise(NamedTuple):
             return False
         duration = self.midpoint_to_last + elapsed
         first_top, middle_top = (
-            _outline_top(view, shape, width, color, contrast) for view in self.earlier_views
+            _outline_top(view, frame, width, color, contrast) for view in self.earlier_views
         )
         if first_top is None or middle_top is None:
             return False
@@ -411,17 +412,17 @@ def _ball_view(frame, point: Detection) -> _BallView | None:
     margin = round(size) + 2
     if not (margin <= x < w - margin and margin <= y < h - margin):
         return None
-    return _BallView(frame.shape, y - margin,
+    return _BallView(frame.shape, y - margin, x,
                      frame[y - margin:y + margin + 1, x - margin:x + margin + 1].copy())
 
 
-def _outline_top(view: _BallView | None, shape: tuple[int, ...], width: int,
+def _outline_top(view: _BallView | None, frame: ndarray, width: int,
                  color: ndarray, contrast: float) -> int | None:
     """Confirm an earlier full outline against the color and size of the tracked ball."""
     import cv2
     import numpy as np
 
-    if view is None or view.shape != shape:
+    if view is None or view.shape != frame.shape:
         return None
     image = view.image
     center = image.shape[0] // 2
@@ -438,12 +439,12 @@ def _outline_top(view: _BallView | None, shape: tuple[int, ...], width: int,
             or left == 0 or left + w == image.shape[1] or top + h == image.shape[0]
             or not _clear_above(image, centroid, top, background, local_contrast)):
         return None
-    # A faint rim can darken a bright strip and still look closer to
-    # the average background. Compare to the sides on each row too.
-    above = image[:top - 1]
-    edges = above[:, [0, -1]]
-    column = above[:, round(centroid[0])]
-    if np.any((column < edges.min(axis=1)) | (column > edges.max(axis=1))):
+    # A faint rim can blend into a patterned wall. Check the same
+    # pixels again after the ball has moved on. Only trust the earlier
+    # outline if the background above it stayed visible and unchanged.
+    above = image[:top - 1, center - 1:center + 2]
+    current = frame[view.offset:view.offset + top - 1, view.x - 1:view.x + 2]
+    if not np.array_equal(above, current):
         return None
     return view.offset + int(top)
 
@@ -676,7 +677,7 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
             if approach.uneven and previous is None and gap >= 1.5 * approach.shortest_gap:
                 return None
             if (approach.uneven or check_peak) and not approach.clears_top(
-                    elapsed, top, w, frame.shape, color, contrast):
+                    elapsed, top, w, frame, color, contrast):
                 return None
             speed = rise / elapsed + acceleration * elapsed / 2
             if acceleration <= 0 or speed**2 >= 2 * acceleration * upper:

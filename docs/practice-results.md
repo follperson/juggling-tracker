@@ -336,9 +336,10 @@ With a nearby moving object, rounding two consecutive ball positions
 to pixels can make a clear throw look too high. If that estimate is
 uncertain and the camera cadence is steady, the warm-up now checks
 two earlier outlines spaced farther apart. Both must match the ball’s
-color and size. The check also compares the area above each outline
-with the background at the same height. A dim outer rim can otherwise
-blend into a light strip at the top of the picture.
+color and size. A dim outer rim can blend into a patterned wall, so
+the check only uses an earlier outline if the pixels just above it
+stay unchanged as the ball moves away. Camera noise can prevent this
+second check from helping.
 
 In the same eight six-throw simulations, one still prompted, down
 from two. In eight more with a single high throw, unnecessary prompts
