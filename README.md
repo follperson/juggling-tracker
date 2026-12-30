@@ -37,6 +37,8 @@ Live webcam demo (press `q` to quit; prints the session summary):
 uv run juggletrack live 0 --model models/juggletrack-v3/best.pt --display
 ```
 
+On a Mac, the screen stays on while the live window shows the webcam.
+
 To see an early estimate while you juggle, add `--preview-catches`.
 The live window shows **Pending catches** separately while the tracker
 checks recent landings. The number can fall when a catch confirms or
