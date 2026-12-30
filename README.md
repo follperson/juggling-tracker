@@ -817,6 +817,11 @@ supply the original video and add `--recover-color-runs`. The saved detection
 file holds the original detector proposals. Recovered runs carry their local
 `hand_line_y` in `analysis.json`.
 
+If the camera or the juggler moves between two streaks, the throws of one streak
+can be missing from the count. `analyze` then names the time and the options that
+count this part alone. `uncounted` in `analysis.json` holds the start and end of
+each such part in seconds.
+
 After a complete source pass, `meta.frames_decoded` and `meta.decoded_last_t`
 give the frame count and last timestamp actually read. The video header supplies
 `meta.frame_count` and `meta.duration_s`. These values can disagree on phone

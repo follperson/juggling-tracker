@@ -214,14 +214,17 @@ class SessionResult(BaseModel):
     catches: list[TimedCatch] | None = None
     # The streaks with enough throws to measure. None when nobody measured them.
     streak_stats: list[StreakStats] | None = None
+    # Start and end in seconds of each stretch whose throws the count lacks. None without any.
+    uncounted: list[tuple[float, float]] | None = None
     meta: dict[str, float | int | str] = Field(default_factory=dict)
 
     @model_serializer(mode="wrap")
     def _serialize_session(self, handler: SerializerFunctionWrapHandler) -> dict:
-        """Leave absent streak stats out, so a result without them is saved as before."""
+        """Leave absent streak stats and stretches out, so a result without them is saved as before."""
         data = handler(self)
-        if data.get("streak_stats", 0) is None:
-            del data["streak_stats"]
+        for name in ("streak_stats", "uncounted"):
+            if data.get(name, 0) is None:
+                del data[name]
         return data
 
 

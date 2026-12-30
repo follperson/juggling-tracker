@@ -21,6 +21,7 @@ from juggletrack.arcs.extract import (
     without_repeats,
     without_shadows,
 )
+from juggletrack.arcs.uncounted import uncounted_stretches
 from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, catch_witness_margin
 from juggletrack.events.catches import derive_events, hand_line_crossings
@@ -552,8 +553,7 @@ def analyze_detections(
         whole = partial(extract, joined_pairs=joined_pairs)
         if revisit:
             relink = cache(partial(whole, smooth_velocity=True))
-        initial = (whole(before_stitch=before_stitch, before_gravity=before_gravity, used=used)
-                   if revisit else whole(used=used))
+        initial = whole(before_stitch=before_stitch, before_gravity=before_gravity, used=used)
     else:
         initial = extract(used=used)
     dedup = partial(dedup_parallel_arcs, overlap_frac=cfg.arc_dedup_overlap_frac,
@@ -601,7 +601,7 @@ def analyze_detections(
         if repaired is result and len(result.runs) > 1 and not result.drops:
             repaired = _recover_restarts(result, dets, t_last, cfg, relink)
         result = repaired
-    if before_gravity:
+    if revisit and before_gravity:
         from juggletrack.arcs.recover import crossing_flights, witnessed_cascade
 
         flights = crossing_flights(before_gravity, result, cfg)
@@ -672,4 +672,6 @@ def analyze_detections(
     # raw count when this stage briefly rebound `dets` before recording it.
     result.meta["n_detections"] = len(raw)
     result.meta["n_detections_clustered"] = len(dets)
+    if whole_recording and recover_merged_flights:
+        result.uncounted = uncounted_stretches(before_gravity, result) or None
     return result

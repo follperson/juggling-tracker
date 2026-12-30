@@ -516,6 +516,13 @@ def analyze(
             "free below your hands.",
             err=True,
         )
+    for start, end in session.uncounted or []:
+        typer.echo(
+            f"Some throws between {max(start, 0):.1f}s and {end:.1f}s are not in the count. This happens when "
+            "the camera or the juggler moved between two streaks. To count this part alone, add "
+            f"--from-s {max(start - 1, 0):.1f} --to-s {end + 1:.1f} and a new output directory such as --out part.",
+            err=True,
+        )
     if left := first_leaving_throws(analysed):
         # An answer at the side can come from balls carried out in the hands.
         edge = "top" if "top" in left else "side"

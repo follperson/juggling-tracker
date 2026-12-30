@@ -180,6 +180,8 @@ def add_color_runs(base: SessionResult, colors: list[Detection],
     return base.model_copy(update={
         "arcs": [*base.arcs, *extra_arcs], "runs": sorted([*base.runs, *extra_runs], key=lambda r: r.start_t),
         "catches": catches,
+        "uncounted": [(start, end) for start, end in base.uncounted or []
+                      if not any(r.start_t < end and r.end_t > start for r in extra_runs)] or None,
         "meta": {**base.meta, "color_recovered_runs": sum(isinstance(r, ColorRecoveredRun) for r in base.runs)
                  + len(extra_runs),
                  "color_recovered_catches": sum(r.catches for r in [*base.runs, *extra_runs]
