@@ -402,6 +402,27 @@ def test_out_help_says_it_is_a_directory(command, help_text):
     assert help_text in flat(result.output)
 
 
+@pytest.mark.parametrize(("video", "cwd", "folder"), [
+    ("evening/take-01/raw.mp4", ".", "take-01"),
+    ("evening/take-01/continuation/raw.mp4", ".", "take-01-continuation"),
+    ("raw.mp4", "evening/take-01", "take-01"),
+    ("../raw.mp4", "evening/take-01/notes", "take-01"),
+    ("evening/take-01/practice.mp4", ".", "practice"),
+])
+def test_analyze_names_the_results_of_a_take_after_its_folder(workspace, monkeypatch, video, cwd, folder):
+    from juggletrack.cli import app
+
+    _, source, dets, tmp = workspace
+    where = tmp / cwd
+    where.mkdir(parents=True, exist_ok=True)
+    (where / video).parent.mkdir(parents=True, exist_ok=True)
+    source.rename(where / video)
+    monkeypatch.chdir(where)
+    result = runner.invoke(app, ["analyze", video, "--detections", str(dets), "--no-overlay"])
+    assert result.exit_code == 0, result.output
+    assert [p.relative_to("outputs") for p in Path("outputs").rglob("analysis.json")] == [Path(folder, "analysis.json")]
+
+
 def test_analyze_prints_the_count_before_it_makes_the_marked_video(workspace, monkeypatch):
     import juggletrack.cli as cli
     from juggletrack.pipeline import overlay

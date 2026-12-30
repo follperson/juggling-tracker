@@ -180,6 +180,16 @@ def _atomic_report(out: Path, *, overwrite: bool = True):
             os.link(path, out)
 
 
+def _result_name(video: Path) -> str:
+    """The recorder calls every take raw.mp4, so only the folder tells two takes apart."""
+    if video.name != "raw.mp4":
+        return video.stem
+    take = Path(os.path.abspath(video)).parent
+    if take.name == "continuation":
+        return f"{take.parent.name}-continuation"
+    return take.name or video.stem
+
+
 def _set_aside(path: Path) -> Path | None:
     """Rename an existing file to name-N, with N one above the highest number in its folder."""
     if not path.exists():
@@ -242,7 +252,9 @@ def _warn_sparse_stride(video: Path, stride: int, link_max_dt: float) -> bool:
 @app.command()
 def analyze(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
-    out: Path | None = typer.Option(None, help="Output directory (default outputs/<stem>)"),
+    out: Path | None = typer.Option(
+        None, help="Output directory (default outputs/<stem>). A raw.mp4 gets the name of its folder",
+    ),
     overlay: bool = typer.Option(True, help="Render debug overlay video"),
     from_s: float = typer.Option(0., min=0., help="Ignore setup before this source time in seconds. "
                                  "Keeps the original clock and saved detections."),
@@ -334,7 +346,7 @@ def analyze(
                                recover_noisy_flights=recover_noisy_flights)
     except ValidationError as exc:
         raise typer.BadParameter(exc.errors()[0]["msg"], param_hint="--link-max-dist") from exc
-    out_dir = _check_out_dir(out or Path("outputs") / video.stem)
+    out_dir = _check_out_dir(out or Path("outputs") / _result_name(video))
     if (from_s or to_s is not None) and detections is not None:
         # A replay report must not replace the original detector binding.
         sibling = detections.with_name("analysis.json")
