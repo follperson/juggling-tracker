@@ -231,7 +231,7 @@ class PictureRate:
             return None
         # What the camera can send shows only where the computer was ready in time.
         ready = [gap for gap, work in steps if work <= _BUSY_S]
-        return FewPictures(rate, not ready or len(ready) / sum(ready) >= _FEW_PICTURES)
+        return FewPictures(rate, not ready or round(len(ready) / sum(ready)) >= _FEW_PICTURES)
 
 
 def first_leaving_throws(detections: list[Detection]) -> dict[str, float]:

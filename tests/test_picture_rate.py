@@ -14,12 +14,12 @@ from juggletrack.pipeline.framing import PictureRate
 from juggletrack.sim import simulate_cascade
 
 
-def _feed(gaps, waited=0.):
+def _feed(gaps):
     rate, t = PictureRate(), 0.
     answers = [rate.feed(t, 0.)]
     for gap in gaps:
         t += gap
-        answers.append(rate.feed(t, waited))
+        answers.append(rate.feed(t, waited=gap))
     return rate, answers
 
 
@@ -43,6 +43,7 @@ def test_pictures_that_come_in_pairs_are_judged_by_their_average():
     # Most gaps are short, but only 15 pictures a second arrive.
     _, answers = _feed([1 / 60, 1 / 60, 1 / 6] * 60)
     assert answers[-1].per_second == pytest.approx(15, abs=.5)
+    assert not answers[-1].computer_busy
 
 
 def test_the_answer_ends_with_the_slow_time_and_the_slowest_rate_stays():
@@ -89,6 +90,9 @@ def _webcam(monkeypatch, rate, work=.02, detector=None):
     # The computer is ready in time for two of three pictures. The third costs the rate.
     (30, (.025, .025, .1), "hint: this computer is too busy and counts only 15 pictures a second, "
                            "which can cost catches and drops: close other programs"),
+    # This camera sends nearly 20, and every second picture takes too long.
+    (19.6, (.02, .06), "hint: this computer is too busy and counts only 13 pictures a second, "
+                       "which can cost catches and drops: close other programs"),
     (10, .02, "hint: the camera sends only 10 pictures a second, which can cost catches and "
               "drops: add light"),
 ])
