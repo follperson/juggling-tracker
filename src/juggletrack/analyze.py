@@ -21,16 +21,17 @@ from juggletrack.arcs.extract import (
     without_repeats,
     without_shadows,
 )
+from juggletrack.arcs.parts import times_between_parts
 from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, catch_witness_margin
-from juggletrack.events.catches import derive_events, hand_line_crossings
+from juggletrack.events.catches import derive_events, hand_line_crossings, landing_catches
 from juggletrack.events.carry import trim_hand_carry
 from juggletrack.events.drops import detect_drops
 from juggletrack.events.handline import estimate_hand_line
 from juggletrack.events.missed import mark_missed_flights
 from juggletrack.events.runs import TOGETHER, segment_runs
 from juggletrack.events.validate import is_drift_cohort
-from juggletrack.types import Arc, Detection, Run, SessionResult
+from juggletrack.types import Arc, Detection, OwnHeightRun, Run, SessionResult
 
 
 class AnalyzeConfig(BaseModel):
@@ -297,8 +298,6 @@ def _with_second_balls(
 
 def _keeps_events(before: SessionResult, after: SessionResult) -> bool:
     """Whether each catch and drop is still there at its moment, and no run is split."""
-    from juggletrack.events.catches import landing_catches
-
     caught = {c.arc_id: c.t for c in landing_catches(after)}
     return (
         all(abs(caught.get(c.arc_id, math.inf) - c.t) < TOGETHER for c in landing_catches(before))
@@ -342,7 +341,6 @@ def _preserve_reports(
     result: SessionResult, candidate: SessionResult, added: set[int],
     dets: list[Detection], cfg: AnalyzeConfig,
 ) -> SessionResult:
-    from juggletrack.events.catches import landing_catches
     from juggletrack.events.contact_motion import timed_catches
 
     # Assigning boxes to a restored flight can change even a neighboring
@@ -367,7 +365,6 @@ def _recover_restarts(
 ) -> SessionResult:
     """Recover inside a steady run even when practice continued after a pause."""
     from juggletrack.arcs.recover import recover_relinked_flights, stable_cohort
-    from juggletrack.events.catches import landing_catches
 
     hand = result.hand_line_y
     catches = landing_catches(result)
@@ -518,12 +515,48 @@ def _remove_split_descents(
     return candidate
 
 
+def _join_parts(parts: list[SessionResult]) -> SessionResult:
+    """One result of parts that were counted apart, each run at the hand height of its part.
+
+    The session's height is that of the last run, where a check of the ending looks.
+    """
+    last = max((i for i, part in enumerate(parts) if part.runs), default=len(parts) - 1)
+    joined = SessionResult(hand_line_y=parts[last].hand_line_y)
+    joined.meta["parts"] = len(parts)
+    if any(part.catches is not None for part in parts):
+        joined.catches = []
+    for i, part in enumerate(parts):
+        first = len(joined.arcs)
+        ids = {arc.id: first + k for k, arc in enumerate(part.arcs)}
+        joined.arcs += [a.model_copy(update={"id": ids[a.id]}) for a in part.arcs]
+        for run in part.runs:
+            if i != last:
+                run = OwnHeightRun(**run.model_dump(), hand_line_y=part.hand_line_y)
+            joined.runs.append(run.model_copy(update={"arc_ids": [ids[k] for k in run.arc_ids]}))
+        joined.drops += [d.model_copy(update={"arc_id": ids[d.arc_id]}) for d in part.drops]
+        if joined.catches is not None:
+            joined.catches += [c.model_copy(update={"arc_id": ids[c.arc_id]})
+                               for c in part.catches or []]
+        for name, value in part.meta.items():
+            if name == "hidden_drop_found":
+                joined.meta[name] = ids[value]
+            elif name == "t_last":
+                joined.meta[name] = value
+            else:
+                joined.meta[name] = joined.meta.get(name, 0) + value
+    return joined
+
+
 def analyze_detections(
     dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True,
     recover_merged_flights: bool = True, rejected_parallel: list[Arc] | None = None,
-    join_short_falls: bool = False,
+    join_short_falls: bool = False, part_until: float | None = None,
 ) -> SessionResult:
-    """Count a recording, or analyze a rolling window with causal fragment recovery."""
+    """Count a recording, or analyze a rolling window with causal fragment recovery.
+
+    A recording that shows several camera distances or heights is counted in parts.
+    For one of them, ``part_until`` is the time of the recording's last box.
+    """
     cfg = config or AnalyzeConfig()
     raw = dets
     dets = cluster_detections(dets, merge_dist=cfg.cluster_merge_dist)
@@ -543,6 +576,7 @@ def analyze_detections(
                        "whole-recording" if whole_recording else "streaming"),
     )
     revisit = whole_recording and cfg.recover_noisy_flights and recover_merged_flights
+    may_have_parts = whole_recording and recover_merged_flights and part_until is None
     before_stitch: list[Arc] = []
     before_gravity: list[Arc] = []
     used: list[Detection] = []
@@ -552,8 +586,7 @@ def analyze_detections(
         whole = partial(extract, joined_pairs=joined_pairs)
         if revisit:
             relink = cache(partial(whole, smooth_velocity=True))
-        initial = (whole(before_stitch=before_stitch, before_gravity=before_gravity, used=used)
-                   if revisit else whole(used=used))
+        initial = whole(before_stitch=before_stitch, before_gravity=before_gravity, used=used)
     else:
         initial = extract(used=used)
     dedup = partial(dedup_parallel_arcs, overlap_frac=cfg.arc_dedup_overlap_frac,
@@ -564,7 +597,7 @@ def analyze_detections(
     if rejected_parallel is not None and len(arcs) < len(initial):
         kept_ids = {a.id for a in arcs}
         rejected_parallel.extend(a for a in initial if a.id not in kept_ids)
-    t_last = max(d.t for d in dets)
+    t_last = max(d.t for d in dets) if part_until is None else part_until
     # One flight of two that are close together shows the hands. The second can be
     # cut in the air by the edge of a live window, and its end would move the line.
     hand_line = estimate_hand_line(dedup(arcs))
@@ -601,7 +634,7 @@ def analyze_detections(
         if repaired is result and len(result.runs) > 1 and not result.drops:
             repaired = _recover_restarts(result, dets, t_last, cfg, relink)
         result = repaired
-    if before_gravity:
+    if revisit and before_gravity:
         from juggletrack.arcs.recover import crossing_flights, witnessed_cascade
 
         flights = crossing_flights(before_gravity, result, cfg)
@@ -672,4 +705,13 @@ def analyze_detections(
     # raw count when this stage briefly rebound `dets` before recording it.
     result.meta["n_detections"] = len(raw)
     result.meta["n_detections_clustered"] = len(dets)
-    return result
+    if not may_have_parts:
+        return result
+    cuts = times_between_parts(before_gravity, [c.t for c in landing_catches(result)])
+    if not cuts:
+        return result
+    parts = _join_parts([
+        analyze_detections([d for d in raw if start <= d.t < end], cfg,
+                           join_short_falls=join_short_falls, part_until=t_last)
+        for start, end in pairwise([-math.inf, *cuts, math.inf])])
+    return parts if sum(r.catches for r in parts.runs) > sum(r.catches for r in result.runs) else result

@@ -14,7 +14,7 @@ from juggletrack.analyze import AnalyzeConfig
 from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, FLOOR_MARGIN
 from juggletrack.events.catches import landing_catches
-from juggletrack.types import Arc, ColorRecoveredRun, Detection, SessionResult
+from juggletrack.types import Arc, Detection, OwnHeightRun, SessionResult
 from juggletrack.video.reader import VideoReader
 
 
@@ -363,7 +363,7 @@ def _starts(
     """Seed only distinct descending observations leading into a counted landing."""
     arcs = {a.id: a for a in result.arcs}
     primary = {
-        i for run in result.runs if not isinstance(run, ColorRecoveredRun) for i in run.arc_ids
+        i for run in result.runs if not isinstance(run, OwnHeightRun) for i in run.arc_ids
     }
     starts = defaultdict(list)
     dets = sorted(dets, key=lambda d: d.t)

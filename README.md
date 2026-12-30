@@ -797,6 +797,12 @@ supply the original video and add `--recover-color-runs`. The saved detection
 file holds the original detector proposals. Recovered runs carry their local
 `hand_line_y` in `analysis.json`.
 
+A recording can hold streaks from different places, for example after you move
+the camera. If a streak would lose catches to values shared by the whole
+recording, `analyze` cuts the recording in the pauses and counts each part with
+its own gravity and hand height. `meta.parts` then gives the number of parts,
+and the runs of the other parts carry their own `hand_line_y`.
+
 After a complete source pass, `meta.frames_decoded` and `meta.decoded_last_t`
 give the frame count and last timestamp actually read. The video header supplies
 `meta.frame_count` and `meta.duration_s`. These values can disagree on phone

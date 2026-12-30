@@ -199,15 +199,19 @@ class Run(BaseModel):
     event_rules: Literal[1, 2, 3, 4] = 1
 
 
-class ColorRecoveredRun(Run):
-    """A separately witnessed crossing sequence with its own measured hand height."""
+class OwnHeightRun(Run):
+    """A run counted at its own hand height instead of the session's."""
 
     hand_line_y: float
 
 
+class ColorRecoveredRun(OwnHeightRun):
+    """A separately witnessed crossing sequence with its own measured hand height."""
+
+
 class SessionResult(BaseModel):
     schema_version: str = SCHEMA_VERSION
-    runs: list[ColorRecoveredRun | Run] = Field(default_factory=list)
+    runs: list[ColorRecoveredRun | OwnHeightRun | Run] = Field(default_factory=list)
     drops: list[DropEvent] = Field(default_factory=list)
     arcs: list[Arc] = Field(default_factory=list)
     hand_line_y: float = 0.0
@@ -226,4 +230,4 @@ class SessionResult(BaseModel):
 
 
 def run_hand_line(run: Run, session_height: float) -> float:
-    return run.hand_line_y if isinstance(run, ColorRecoveredRun) else session_height
+    return run.hand_line_y if isinstance(run, OwnHeightRun) else session_height
