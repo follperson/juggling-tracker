@@ -232,7 +232,7 @@ def _review_score(practice: PracticeScore, state: RealtimeState, stop: SessionSt
     except KeyboardInterrupt:
         pass
     finally:
-        with suppress(cv2.error):
+        with suppress(cv2.error, KeyboardInterrupt):
             cv2.destroyWindow(title)
 
 
@@ -255,7 +255,8 @@ class SessionStop:
     The first Ctrl-C, SIGTERM or closed terminal sets ``requested``. The loop then ends
     after the current picture, so nothing interrupts the counter halfway. Repeats within
     a second belong to the same request. A later one raises KeyboardInterrupt, the way
-    out of a hang, unless that is inside a single call of a C library.
+    out of a hang, unless that is inside a single call of a C library. After
+    ``forgive_one`` the next signal counts as the first again.
     """
 
     def __init__(self) -> None:

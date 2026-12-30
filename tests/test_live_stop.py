@@ -319,7 +319,7 @@ def test_a_signal_closes_the_score_window(tmp_path, monkeypatch, practice, stopp
     monkeypatch.setattr(live.cv2, "imshow", lambda title, _image: titles.append(title))
     monkeypatch.setattr(live.cv2, "waitKey", wait)
     monkeypatch.setattr(live.cv2, "getWindowProperty", lambda *_: 1)
-    monkeypatch.setattr(live.cv2, "destroyWindow", lambda _: None)
+    monkeypatch.setattr(live.cv2, "destroyWindow", lambda _: press())
     monkeypatch.setattr(live.cv2, "destroyAllWindows", press if while_the_camera_closes else lambda: None)
     before(monkeypatch, cli, "_set_aside", press)
     options = ["--display", "--review-score", "--max-frames", str(IN_STREAK)]
