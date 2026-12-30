@@ -18,10 +18,12 @@ from juggletrack.pipeline.realtime import RealtimeAnalyzer
 from tests.helpers import write_test_video
 from tests.test_realtime import _two_run_stream
 
-pytestmark = pytest.mark.usefixtures("unhandled_signals_fail_the_test")
 SIGNALS = [signal.SIGINT, signal.SIGTERM, signal.SIGHUP]
 # Pictures of the made-up practice, which has two streaks and three seconds of pause.
 BEFORE_CATCHES, IN_STREAK, IN_PAUSE = 5, 80, 180
+
+
+pytestmark = pytest.mark.usefixtures("unhandled_signals_fail_the_test")
 
 
 @pytest.fixture(scope="module")
