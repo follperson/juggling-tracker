@@ -1,7 +1,7 @@
 """Stretches of a recording with throws that the count does not show.
 
-One gravity and one hand height serve the whole recording. If the camera or the
-juggler moves between two streaks, these values throw the flights of one away.
+One gravity and one hand height serve the whole recording. Where a streak shows
+others, for example after the camera moved, they throw its flights away.
 """
 from __future__ import annotations
 

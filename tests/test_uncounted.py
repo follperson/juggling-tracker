@@ -1,4 +1,4 @@
-"""Throws that the count lacks because the camera or the juggler moved between two streaks."""
+"""Throws that the count lacks because they do not fit the values of the rest."""
 import re
 
 import cv2
