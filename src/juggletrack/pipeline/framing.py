@@ -21,6 +21,12 @@ _REST_S = 1.5
 # drops are seen before the ball leaves the picture. With a quarter of the picture
 # below the hands, nearly as many are seen as with more room.
 _LOW_HANDS_Y = .85
+# With a newer detector the counter got 8 of 23 streaks right at 30 pictures a second, 5
+# or 6 at 20 and 0 to 5 at 15. See docs/phone-plan.md. From 19.5 the hint would say 20.
+_FEW_PICTURES = 19.5
+_RATE_WINDOW_S = 10.
+# How long a picture of a 30 fps camera lasts. Work that takes longer can cost the next one.
+_BUSY_S = 1 / 30
 
 
 def hands_too_low(hand_line_y: float, catches: int) -> bool:
@@ -210,6 +216,45 @@ class LeavingThrows:
             return None
         edges = [edge for _, edge in self._exits]
         return edges[-1] if edges.count(edges[-1]) >= 2 else None
+
+
+class FewPictures(NamedTuple):
+    per_second: float
+    computer_busy: bool
+
+
+class PictureRate:
+    """Notice that fewer pictures a second arrive from a webcam than the counter needs.
+
+    It judges the last ten seconds without their longest gap, so a single stall does not
+    count. With less than five seconds besides that gap it has no answer.
+    """
+
+    def __init__(self) -> None:
+        self._last: float | None = None
+        # The time of a picture, the gap before it, and the work in that gap.
+        self._gaps: deque[tuple[float, float, float]] = deque()
+        self.slowest: float | None = None
+
+    def feed(self, t: float, worked: float) -> FewPictures | None:
+        """`worked` is the time from the last picture until the loop asked for this one."""
+        if self._last is not None:
+            self._gaps.append((t, t - self._last, worked))
+        self._last = t
+        while self._gaps and self._gaps[0][0] - self._gaps[0][1] < t - _RATE_WINDOW_S:
+            self._gaps.popleft()
+        steps = sorted((gap, work) for _, gap, work in self._gaps)[:-1]
+        span = sum(gap for gap, _ in steps)
+        if span < _RATE_WINDOW_S / 2:
+            return None
+        rate = len(steps) / span
+        self.slowest = rate if self.slowest is None else min(self.slowest, rate)
+        if rate >= _FEW_PICTURES:
+            return None
+        # What the camera can send shows only where the computer was ready in time. If it
+        # never was, the computer is the cause.
+        ready = [gap for gap, work in steps if work <= _BUSY_S]
+        return FewPictures(rate, len(ready) >= _FEW_PICTURES * sum(ready))
 
 
 def first_leaving_throws(detections: list[Detection]) -> dict[str, float]:

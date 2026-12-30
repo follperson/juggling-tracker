@@ -85,6 +85,15 @@ away. It works only when the tracker follows the balls down to your hands. When
 it loses them higher up, for example because they blur, it takes that height for
 your hands. In two test videos where that happened, it also missed many catches.
 
+`live` needs enough pictures from a webcam. When fewer than 20 a second arrive over ten
+seconds, the terminal says so and names the cause, once for each: this computer is too
+busy, or the camera sends too few. The window repeats it between streaks for as long as it
+lasts. One long pause does not count. `live_session.json` keeps the slowest ten seconds,
+judged the same way, and the average with all pauses. It has neither when there are too few
+pictures to tell, for example in a session of under five seconds. In a test of 14 recordings
+with a newer detector, `live` got 8 of 23 streaks right as filmed. With pictures left out, it
+got 5 or 6 right at 20 pictures a second and 0 to 5 at 15.
+
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears
 near an edge, the preview may suggest stepping back. When the background
