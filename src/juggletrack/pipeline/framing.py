@@ -4,10 +4,13 @@ from __future__ import annotations
 from collections import deque
 from itertools import groupby, pairwise
 from math import gcd, hypot
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from juggletrack.arcs.extract import _STATIC_RUN_GAP_S
 from juggletrack.types import Detection, Run, run_hand_line
+
+if TYPE_CHECKING:
+    from numpy import ndarray
 
 SETUP_REPLAY_S = 2.0
 
@@ -82,6 +85,7 @@ class FramingCheck:
 
     def __init__(self) -> None:
         self._path: deque[Detection] = deque(maxlen=4)
+        self._views: deque[_BallView | None] = deque(maxlen=4)
         self._exits: deque[tuple[float, str]] = deque()
         self._last_seen: float | None = None
         self._moved_at: float | None = None
@@ -95,7 +99,7 @@ class FramingCheck:
         if self._reference is not None or detections:
             gray = _background(frame)
             if self._reference is not None and _background_shifted(self._reference, gray):
-                self._path.clear()
+                self._clear_path()
                 self._apex = None
                 self._turn = None
                 self._exits.clear()
@@ -112,6 +116,10 @@ class FramingCheck:
         if not self._watching_throw() and self._moved_at is None:
             self._reference = None
         return message
+
+    def _clear_path(self) -> None:
+        self._path.clear()
+        self._views.clear()
 
     def _watching_throw(self) -> bool:
         return bool(self._path or self._exits or self._turn is not None)
@@ -134,7 +142,7 @@ class FramingCheck:
     def feed(self, t: float, detections: list[Detection], *, frame=None) -> str:
         detections, resting = self._at_rest.split(t, detections)
         if self._last_seen is not None and t - self._last_seen > .15:
-            self._path.clear()
+            self._clear_path()
         if self._turn is not None:
             # If we lose sight of the ball before it turns, keep
             # the time of the original exit.
@@ -162,12 +170,13 @@ class FramingCheck:
         self._apex = None
         if len(detections) == 1:
             self._path.append(detections[0])
+            self._views.append(_ball_view(frame, detections[0]))
             self._last_seen = t
             if frame is not None and len(self._path) == 4:
-                self._apex = _apex_patch(frame, self._path)
+                self._apex = _apex_patch(frame, self._path, (self._views[0], self._views[2]))
         else:
             # Never combine different balls or count a prolonged absence twice.
-            self._path.clear()
+            self._clear_path()
 
         while self._exits and t - self._exits[0][0] > 4:
             self._exits.popleft()
@@ -333,6 +342,13 @@ def _on_the_way(path: deque[Detection], t: float, boxes: list[Detection]) -> boo
     return False
 
 
+class _BallView(NamedTuple):
+    shape: tuple[int, ...]
+    offset: int
+    x: int
+    image: ndarray
+
+
 class _Rise(NamedTuple):
     uneven: bool
     box_height: float
@@ -341,28 +357,101 @@ class _Rise(NamedTuple):
     remaining_time: float
     first_rise: float
     second_top: float
+    midpoint_baseline: float
+    midpoint_to_last: float
+    earlier_views: tuple[_BallView | None, _BallView | None]
 
-    def clears_top(self, elapsed: float, top: int) -> bool:
+    def clears_top(self, elapsed: float, top: int, width: int,
+                   frame: ndarray, color: ndarray, contrast: float) -> bool:
         """Check the peak using the first two boxes and the latest visible outline."""
         if self.shortest_gap <= 0:
             return False
-        duration = self.remaining_time + elapsed
-        # A skipped frame can hide the peak. Allow half a pixel of
-        # rounding per position. The highest possible arc uses a higher
-        # middle box before this sighting and a lower one after it.
-        rise = self.second_top - top
-        for early, late in ((self.first_rise + 1, rise), (self.first_rise - 1, rise + 1)):
-            before = early / self.first_gap
-            after = late / duration
-            acceleration = 2 * (before - after) / (self.first_gap + duration)
-            speed = after - acceleration * duration / 2
-            if acceleration <= 0 or speed**2 >= 2 * acceleration * (top - .5):
-                return False
-        return True
+        if _clears_top(self.first_gap, self.remaining_time + elapsed, self.first_rise,
+                       self.second_top - top, top):
+            return True
+        # Adjacent centers can round in opposite directions. On a regular
+        # path try the more widely spaced first and third outlines. The
+        # detector alone can shift a real edge by more than half a pixel.
+        if self.uneven:
+            return False
+        duration = self.midpoint_to_last + elapsed
+        first_top, middle_top = (
+            _outline_top(view, frame, width, color, contrast) for view in self.earlier_views
+        )
+        if first_top is None or middle_top is None:
+            return False
+        return _clears_top(self.midpoint_baseline, duration, first_top - middle_top,
+                           middle_top - top, top)
 
 
-def _apex_patch(frame, path: deque[Detection]):
-    """Save only the last sighting near the top. Cameras may reuse buffers."""
+def _clears_top(first_gap: float, duration: float, first_rise: float, rise: float,
+                top: int) -> bool:
+    """Check the highest possible peak through three pixel-rounded positions."""
+    # Allow half a pixel of rounding per position. The highest arc uses
+    # a higher middle sample before the latest sighting and a lower one
+    # after it. Both extremes must stay in frame, even between samples.
+    for early, late in ((first_rise + 1, rise), (first_rise - 1, rise + 1)):
+        before = early / first_gap
+        after = late / duration
+        acceleration = 2 * (before - after) / (first_gap + duration)
+        speed = after - acceleration * duration / 2
+        if acceleration <= 0 or speed**2 >= 2 * acceleration * (top - .5):
+            return False
+    return True
+
+
+def _ball_view(frame, point: Detection) -> _BallView | None:
+    """Keep a small copy of earlier sightings in case the peak estimate is ambiguous."""
+    if frame is None or not (0 < point.x < 1 and 0 < point.y <= .25):
+        return None
+    h, w = frame.shape[:2]
+    x, y = round(point.x * w), round(point.y * h)
+    size = max(point.w * w, point.h * h)
+    if not 0 < size <= .1 * min(h, w):
+        return None
+    margin = round(size) + 2
+    if not (margin <= x < w - margin and margin <= y < h - margin):
+        return None
+    return _BallView(frame.shape, y - margin, x,
+                     frame[y - margin:y + margin + 1, x - margin:x + margin + 1].copy())
+
+
+def _outline_top(view: _BallView | None, frame: ndarray, width: int,
+                 color: ndarray, contrast: float) -> int | None:
+    """Confirm an earlier full outline against the color and size of the tracked ball."""
+    import cv2
+    import numpy as np
+
+    if view is None or view.shape != frame.shape:
+        return None
+    image = view.image
+    center = image.shape[0] // 2
+    background = np.median(image, axis=(0, 1))
+    local_contrast = np.max(np.abs(color - background))
+    mask = 2 * np.max(np.abs(image - color), axis=2) < min(contrast, local_contrast)
+    if not mask[center, center]:
+        return None
+    _, labels, stats, centers = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+    label = labels[center, center]
+    left, top, w, h, area = stats[label]
+    centroid = centers[label]
+    if (w != width or h != w or 2 * area < w * h or abs(centroid[1] - center) > .5
+            or left == 0 or left + w == image.shape[1] or top + h == image.shape[0]
+            or not _clear_above(image, centroid, top, background, local_contrast)):
+        return None
+    # A faint rim can blend into a patterned wall. Check the same
+    # pixels again after the ball has moved on. Only trust the earlier
+    # outline if the background above it stayed visible and unchanged.
+    above = image[:top - 1, center - 1:center + 2]
+    current = frame[view.offset:view.offset + top - 1, view.x - 1:view.x + 2]
+    if not np.array_equal(above, current):
+        return None
+    return view.offset + int(top)
+
+
+def _apex_patch(frame, path: deque[Detection],
+                earlier_views: tuple[_BallView | None, _BallView | None]):
+    """Save the last sighting near the top. Cameras may reuse buffers."""
     point = path[-1]
     if not (0 <= point.y <= .1 and 0 <= point.x <= 1):
         return None
@@ -383,6 +472,7 @@ def _apex_patch(frame, path: deque[Detection]):
     approach = _Rise(
         max(gaps) >= 1.5 * min(gaps), h * point.h, min(gaps), gaps[0], point.t - path[1].t,
         h * (path[0].y - path[1].y), h * path[1].y - point.w * w / 2,
+        path[2].t - path[0].t, point.t - path[2].t, earlier_views,
     )
     return (frame.shape, region, y, frame[region].copy(), point.t, elapsed / (len(path) - 1),
             vx, vy, h * (path[-2].y - point.y), point.t - path[-2].t, point.w * w, approach)
@@ -423,7 +513,7 @@ def _apex_masks(patch, frame):
                 for image in (before, after))
     if not old[y, x]:
         return None
-    return old, new, background, contrast
+    return old, new, background, contrast, color
 
 
 def _clipped_rise(path: deque[Detection], patch, frame, t: float) -> bool:
@@ -444,7 +534,7 @@ def _clipped_rise(path: deque[Detection], patch, frame, t: float) -> bool:
     masks = _apex_masks(patch, frame)
     if masks is None:
         return False
-    old, new, _, _ = masks
+    old, new, *_ = masks
     x = old.shape[1] // 2
     # A lamp may touch the edge too. Only count new border pixels on
     # the ball itself, close to its expected horizontal position.
@@ -498,6 +588,19 @@ def _separate_neighbors(labels, changed, overlap, x, predicted, diameter):
     return separated, check_peak
 
 
+def _clear_above(image, center, row: int, background, contrast) -> bool:
+    """Allow one blended edge pixel, then check for a dim rim above the outline."""
+    import numpy as np
+
+    if row < 2:
+        return False
+    col = round(center[0])
+    if 2 * np.max(np.abs(image[row - 1, col] - background)) >= contrast:
+        return False
+    peaks = np.max(np.abs(image[:row - 1] - background), axis=(0, 2))
+    return peaks[col] <= np.median(peaks)
+
+
 def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _ApexStep | None:
     """Follow a single, fully visible ball through a missed detection."""
     import cv2
@@ -506,7 +609,7 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
     masks = _apex_masks(patch, frame)
     if masks is None:
         return None
-    old, new, background, contrast = masks
+    old, new, background, contrast, color = masks
     x = old.shape[1] // 2
     _, region, y, before, seen, interval, vx, vy, last_rise, last_gap, diameter, approach = patch
 
@@ -558,18 +661,9 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
         if not (w == h == bw == bh and abs(a[1] - y) <= .5
                 and abs(span - diameter) <= .5 and abs(span - approach.box_height) <= .5):
             return None
-        # A dim rim can resemble the backdrop. Allow a single blended
-        # edge pixel, then compare the column above the ball with the
-        # other columns at the same height.
-        for image, center, row in ((before, a, upper), (frame[region], b, top)):
-            if row < 2:
-                return None
-            col = round(center[0])
-            if 2 * np.max(np.abs(image[row - 1, col] - background)) >= contrast:
-                return None
-            peaks = np.max(np.abs(image[:row - 1] - background), axis=(0, 2))
-            if peaks[col] > np.median(peaks):
-                return None
+        if not (_clear_above(before, a, upper, background, contrast)
+                and _clear_above(frame[region], b, top, background, contrast)):
+            return None
     if separated or (previous is None and has_clutter and top < upper):
         # Estimate vertical acceleration from the last two detections
         # and this sighting. A peak can clip between visible frames.
@@ -582,7 +676,8 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
             # Earlier dropped frames can inflate the average interval.
             if approach.uneven and previous is None and gap >= 1.5 * approach.shortest_gap:
                 return None
-            if (approach.uneven or check_peak) and not approach.clears_top(elapsed, top):
+            if (approach.uneven or check_peak) and not approach.clears_top(
+                    elapsed, top, w, frame, color, contrast):
                 return None
             speed = rise / elapsed + acceleration * elapsed / 2
             if acceleration <= 0 or speed**2 >= 2 * acceleration * upper:
