@@ -222,6 +222,20 @@ def test_a_detector_error_saves_the_session_and_is_shown(tmp_path, monkeypatch, 
     assert streaks(result) == lines != []
 
 
+@pytest.mark.parametrize(("later", "exit_code"), [
+    (OSError("disk full"), 1), (cli.typer.BadParameter("source changed"), 2), (KeyboardInterrupt(), 130)])
+@pytest.mark.parametrize(("owner", "name"), [(RealtimeAnalyzer, "finalize"), (cli, "_set_aside")])
+def test_a_later_error_does_not_hide_the_one_of_the_detector(tmp_path, monkeypatch, practice, owner, name, later, exit_code):
+    def fail(error):
+        raise error
+
+    at_picture(monkeypatch, IN_PAUSE, lambda: fail(RuntimeError("out of memory")))
+    before(monkeypatch, owner, name, lambda: fail(later))
+    result = practice(tmp_path)
+    assert result.exit_code == exit_code
+    assert result.output.count("RuntimeError: out of memory") == 1
+
+
 def test_a_window_error_saves_the_session(tmp_path, monkeypatch, practice, stopped_after):
     session, _ = stopped_after(IN_STREAK + 1)
     shown = []

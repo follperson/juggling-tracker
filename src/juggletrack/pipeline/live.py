@@ -8,6 +8,7 @@ from __future__ import annotations
 import signal
 import sys
 import time
+import traceback
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -259,7 +260,7 @@ class SessionStop:
 
     def __init__(self) -> None:
         self.requested = False
-        # The error that ended the loop, for the caller to raise once the session is saved.
+        # The error that ended the loop, until ``raise_error``.
         self.error: Exception | None = None
         self._quiet_until = 0.0
 
@@ -275,6 +276,12 @@ class SessionStop:
         if again:
             raise KeyboardInterrupt
 
+    def raise_error(self) -> None:
+        """Raise the error that ended the loop, if any. Call this once the session is saved."""
+        error, self.error = self.error, None
+        if error is not None:
+            raise error
+
     @contextmanager
     def on_signals(self) -> Iterator[None]:
         previous = {}
@@ -288,6 +295,9 @@ class SessionStop:
         finally:
             for number, handler in previous.items():
                 signal.signal(number, handler)
+            if self.error is not None:
+                # A later error ended the command. Python shows only that one.
+                traceback.print_exception(self.error)
 
 
 class SetupCancelled(Exception):

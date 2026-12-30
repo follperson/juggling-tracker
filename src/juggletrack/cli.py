@@ -2060,8 +2060,7 @@ def live(
         typer.echo(f"Practice total: {practice_total} catches ({practice.removed} manually removed)")
         if practice_runs:
             typer.echo(f"Practice runs: last {practice_runs[-1]} catches, best {max(practice_runs)} catches")
-    if stop.error is not None:
-        raise stop.error
+    stop.raise_error()
 
 
 
