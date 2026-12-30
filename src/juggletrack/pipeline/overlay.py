@@ -28,6 +28,7 @@ from juggletrack.pipeline.draw import (
     draw_hand_line,
     draw_hud,
 )
+from juggletrack.pipeline.framing import run_ending
 from juggletrack.types import Detection, SessionResult, run_hand_line
 from juggletrack.video.reader import VideoReader
 
@@ -216,7 +217,6 @@ def render_overlay(
                 (i for i, r in enumerate(session.runs) if r.start_t - 0.5 <= t <= r.end_t + 0.5),
                 None,
             )
-            drops_so_far = sum(1 for d in session.drops if d.t <= t)
             # The latest run stays on screen until the next one starts.
             latest = bisect_right(run_starts, t) - 1
             if latest >= 0:
@@ -225,14 +225,14 @@ def render_overlay(
                 # A last catch can come after the last frame. That frame shows the final number.
                 last_frame = next_t >= stop or bisect_right(run_starts, next_t) - 1 > latest
                 if t >= settled[latest] or last_frame:
-                    # The words that analyze prints for this run.
-                    ending = "no drop seen" if run.end_reason == "stop" else f"end={run.end_reason}"
-                    hud += f"  catches {run.catches}  {ending}"
+                    hud += f"  catches {run.catches}  {run_ending(run, session.hand_line_y)}"
                 else:
                     caught = bisect_right(catch_times_by_run[latest], t)
-                    hud += f"  catches {caught}  drops {drops_so_far}"
+                    # Only this run's drops, or the count could contradict its ending.
+                    dropped = sum(d.t <= t and d.arc_id in run.arc_ids for d in session.drops)
+                    hud += f"  catches {caught}  drops {dropped}"
             else:
-                hud = f"runs {len(session.runs)}  drops {drops_so_far}"
+                hud = f"runs {len(session.runs)}  drops {sum(d.t <= t for d in session.drops)}"
             texts = [(hud, 24)]
             if dots == "tracked" and dets:
                 texts.append(("Orange rings = estimates", 72 if by_run else 48))

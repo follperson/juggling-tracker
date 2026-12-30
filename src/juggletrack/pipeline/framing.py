@@ -7,7 +7,7 @@ from math import gcd, hypot
 from typing import NamedTuple
 
 from juggletrack.arcs.extract import _STATIC_RUN_GAP_S
-from juggletrack.types import Detection
+from juggletrack.types import Detection, Run, run_hand_line
 
 # An object is at rest once its boxes have stayed this close to the first one,
 # on both axes, for this long. The counter's `filter_static_detections` uses a
@@ -28,6 +28,18 @@ def hands_too_low(hand_line_y: float, catches: int) -> bool:
     the hands, their flights end in the air and the hand line lies too high.
     """
     return catches >= 3 and hand_line_y >= _LOW_HANDS_Y
+
+
+def no_drop_seen(hand_line_y: float, catches: int) -> str:
+    """The words for a streak without a drop. Drops get missed, so they claim no more."""
+    return "no drop seen" + (" (hands too low)" if hands_too_low(hand_line_y, catches) else "")
+
+
+def run_ending(run: Run, session_hand_line_y: float) -> str:
+    """How ``analyze`` and its marked video say that a run ended."""
+    if run.end_reason != "stop":
+        return f"end={run.end_reason}"
+    return no_drop_seen(run_hand_line(run, session_hand_line_y), run.catches)
 
 
 class _ObjectsAtRest:
