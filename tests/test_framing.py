@@ -274,8 +274,8 @@ def test_faint_outer_rim_above_an_undersized_box():
             assert not any(hints)
 
 
-@pytest.mark.parametrize("obscured", [None, -3, -1])
-def test_clear_warmup_beside_a_moving_object(obscured):
+@pytest.mark.parametrize("obscured,rim", [(None, False), (-3, False), (-1, False), (None, True)])
+def test_warmup_uses_visible_outlines_beside_a_moving_object(obscured, rim):
     import cv2
 
     # At 24 fps the first two centers round in opposite directions.
@@ -290,13 +290,18 @@ def test_clear_warmup_beside_a_moving_object(obscured):
             offset = (k - 2.25) / 24
             x, y = 320 - round(100 * offset), 7 + round(990 * offset**2)
             frame.fill(114)
+            if rim:
+                # The bright core fits, but its dim rim covers a light
+                # strip at the top and blends into the average background.
+                frame[0], frame[1], frame[2] = 121, 119, 116
+                cv2.circle(frame, (x, y), 9, (116,) * 3, -1, cv2.LINE_AA)
             cv2.circle(frame, (341 + k, 13), 5, ink, -1)
             if k != obscured:
                 cv2.circle(frame, (x, y), 4, ink, -1, cv2.LINE_AA)
             boxes = [Detection(frame_idx=throw*15+k+7, t=t, x=x/640, y=y/360,
                                w=8/640, h=8/360)] if k <= 0 else []
             hint = check.preview(frame, t, boxes)
-            warn = obscured is not None and throw and k > 0
+            warn = (rim or obscured is not None) and throw and k > 0
             assert hint.startswith("Step back" if warn else "Inconclusive")
 
 

@@ -438,6 +438,13 @@ def _outline_top(view: _BallView | None, shape: tuple[int, ...], width: int,
             or left == 0 or left + w == image.shape[1] or top + h == image.shape[0]
             or not _clear_above(image, centroid, top, background, local_contrast)):
         return None
+    # A faint rim can darken a bright strip and still look closer to
+    # the average background. Compare to the sides on each row too.
+    above = image[:top - 1]
+    edges = above[:, [0, -1]]
+    column = above[:, round(centroid[0])]
+    if np.any((column < edges.min(axis=1)) | (column > edges.max(axis=1))):
+        return None
     return view.offset + int(top)
 
 
