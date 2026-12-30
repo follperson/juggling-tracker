@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from statistics import median
+from time import perf_counter
 from typing import Literal
 
 import cv2
@@ -28,7 +29,7 @@ from juggletrack.pipeline.draw import (
     draw_hud,
 )
 from juggletrack.pipeline.drop_timeline import DropTimeline
-from juggletrack.pipeline.framing import LeavingThrows, hands_too_low
+from juggletrack.pipeline.framing import LeavingThrows, PictureRate, hands_too_low
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState, RunRecord
 from juggletrack.practice.motion import MotionPreview
 from juggletrack.types import Arc, CatchEvent, Detection
@@ -90,6 +91,8 @@ class PracticeScore:
     # The hand line of each streak, by its place in primary_runs. A streak that
     # only the last analysis finds has none.
     hand_lines: dict[int, float] = field(default_factory=dict)
+    # The fewest pictures a second that a webcam gave over ten seconds.
+    slowest_rate: float | None = None
     # Integers address a specific primary run. Total-only edits and streak
     # edits share a single undo order, even across breaks.
     _edits: list[int | Literal["catch", "drop", "add_drop"]] = field(default_factory=list)
@@ -516,7 +519,8 @@ def run_live(
     motion = MotionPreview() if pattern_motion else None
     framing_hint = ""
     framing_hint_t = 0.0
-    printed_edges: set[str] = set()
+    pictures = PictureRate()
+    printed_hints: set[str] = set()
     # The hand line in every frame of the running streak.
     hand_lines: list[float] = []
     hands_low = False
@@ -529,8 +533,8 @@ def run_live(
         if practice is not None:
             practice.hand_lines[len(records) - 1] = line
         low = hands_too_low(line, records[-1].catches)
-        if low and "bottom" not in printed_edges:
-            printed_edges.add("bottom")
+        if low and "bottom" not in printed_hints:
+            printed_hints.add("bottom")
             _print_hint("your hands are close to the lower edge of the picture, so a dropped "
                         "ball can fall out of it unseen: step back")
         return low
@@ -630,7 +634,9 @@ def run_live(
             if max_frames is not None and idx >= max_frames:
                 stop_reason = "max_frames"
                 break
+            asked = perf_counter()
             ok, frame = cap.read()
+            waited = perf_counter() - asked
             if not ok:
                 if not is_file and read_retries_left > 0:
                     read_retries_left -= 1
@@ -757,8 +763,8 @@ def run_live(
                 if label := motion.label(cue, t, dets, analyzer.cfg.analyze):
                     hud.append(f"Recent: {label}")
             if edge := leaving.feed(t, dets):
-                if edge not in printed_edges:
-                    printed_edges.add(edge)
+                if edge not in printed_hints:
+                    printed_hints.add(edge)
                     _print_hint(f"throws leave the picture at the {edge}, which can cost "
                                 "catches: step back")
                 framing_hint = f"Throws leave at the {edge}: step back"
@@ -774,6 +780,19 @@ def run_live(
                     hands_low = judge_hands()
                 if hands_low:
                     hud.append("Hands low, a drop can go unseen: step back")
+            # The speed of a file replay does not change its count.
+            if not is_file and (few := pictures.feed(t, waited)):
+                if few.computer_busy:
+                    cause, advice = "computer", "close other programs"
+                    message = f"this computer is too busy and counts only {few.per_second:.0f} pictures"
+                else:
+                    cause, advice = "camera", "add light"
+                    message = f"the camera sends only {few.per_second:.0f} pictures"
+                if cause not in printed_hints:
+                    printed_hints.add(cause)
+                    _print_hint(f"{message} a second, which can cost catches and drops: {advice}")
+                if not state.run_active:
+                    hud.append(f"Only {few.per_second:.0f} pictures a second: {advice}")
             for i, line in enumerate(hud):
                 draw_hud(frame, line, y=24 + 24 * i)
 
@@ -842,6 +861,7 @@ def run_live(
         judge_hands()
     if practice is not None:
         practice.primary_runs = analyzer.run_records if final.runs_completed else ()
+        practice.slowest_rate = pictures.slowest
     if color is not None:
         catch_source = "registered_color_cohort"
         for event, arc, hand in color.finalize(last_feed_t):
