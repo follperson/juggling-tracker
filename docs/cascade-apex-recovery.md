@@ -56,8 +56,9 @@ recording splits into several runs, and the long cascade is now one run from the
 start. Both passes remain in place for detections that still fragment.
 
 Live replay of the long cascade went from nine runs, 208 catches and eight
-drops to one run, 181 catches and no drops. All 177 complete flights matched,
-with three duplicates.
+drops to one run and no drops. As of 2026-12-29 it counts 178 catches: each of the
+177 complete flights once, and the ball already in the air when the recording
+starts.
 
 Contact timing changed on this recording. The recovered cascade used the hand
 line of the fragmented result, at a height of 0.705. The hand line estimated from
