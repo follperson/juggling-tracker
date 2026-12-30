@@ -262,19 +262,21 @@ class SessionStop:
         self.requested = False
         # The error that ended the loop, until ``raise_error``.
         self.error: Exception | None = None
+        self._pressed = False
         self._quiet_until = 0.0
 
-    def ignore_repeats(self) -> None:
-        self._quiet_until = time.monotonic() + _REPEAT_S
-
     def _on_signal(self, _signum, _frame) -> None:
-        again = self.requested
+        again = self._pressed
         if again and time.monotonic() < self._quiet_until:
             return
-        self.requested = True
-        self.ignore_repeats()
+        self.requested = self._pressed = True
+        self._quiet_until = time.monotonic() + _REPEAT_S
         if again:
             raise KeyboardInterrupt
+
+    def forgive_one(self) -> None:
+        """Take the next signal as a first one, so that it does not interrupt the saving."""
+        self._pressed = False
 
     def raise_error(self) -> None:
         """Raise the error that ended the loop, if any. Call this once the session is saved."""
@@ -888,7 +890,7 @@ def run_live(
             with suppress(cv2.error, KeyboardInterrupt):
                 cv2.destroyAllWindows()
         if stop is not None:
-            stop.ignore_repeats()
+            stop.forgive_one()
         # A file whose reads failed well short of its own reported frame
         # count likely hit a decode problem partway through, not a clean
         # end-of-stream. 90%: tolerates a handful of trailing frames a
@@ -950,4 +952,6 @@ def run_live(
     if (review_score and display and practice is not None
             and frame_ts and stop_reason not in ("keyboard_interrupt", "error")):
         _review_score(practice, final, stop)
+        if stop is not None:
+            stop.forgive_one()
     return final, mean_fps
