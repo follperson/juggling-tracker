@@ -184,6 +184,9 @@ path. You can use the same folder for every practice. The new session gets
 that name, and the one before it is renamed to `live_session-1.json`, the
 next one to `live_session-2.json`, and so on. Do not let two practices write
 to one folder at the same time. If both end at the same moment, one can be lost.
+Ctrl-C, a stop request (SIGTERM), and closing the terminal window also save the
+session. If the detector fails, `live` saves what it counted, then shows the
+error and exits with a failure code.
 
 With `live --out DIR`, sessions with completed runs include
 `primary_runs` in `live_session.json`. Version 1 records when each streak
@@ -218,6 +221,7 @@ python3 scripts/record_webcam.py --out ~/Movies/practice/take-01 \
 ```
 
 The helper requests 720p at 30 fps and saves a silent, unannotated `raw.mp4`.
+Without `--out`, `analyze` saves its results for this take in `outputs/take-01`.
 Press Ctrl-C once to finish a take early. Wait for the saved path before
 starting the next take. If a take ended without Ctrl-C, the first press while
 the recorder checks the video does not stop the save. A second press within a
@@ -829,8 +833,8 @@ Pass `--no-estimate-contact-times` for a geometry-only replay. See
   corrected replay timestamps preserve those 177 matches. Three reviewed
   first-contact windows and separate phone recordings measure how closely
   those timestamps align with the hands. Live replay of the same detections
-  counts 181 catches in one run with no drops. The contact-timing pass runs
-  after offline counting. [Counting and timing results](docs/cascade-apex-recovery.md)
+  counts the same 178 catches in one run with no drops. The contact-timing pass
+  runs after offline counting. [Counting and timing results](docs/cascade-apex-recovery.md)
 - On the 22 labelled Meschke clips, offline analysis matches 1,273 of 1,485
   complete flights, with 14 duplicate or unmatched catches. The thresholds were
   chosen on these clips, so this is a diagnostic result.

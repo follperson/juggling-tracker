@@ -180,6 +180,16 @@ def _atomic_report(out: Path, *, overwrite: bool = True):
             os.link(path, out)
 
 
+def _result_name(video: Path) -> str:
+    """The recorder calls every take raw.mp4, so only the folder tells two takes apart."""
+    if video.name != "raw.mp4":
+        return video.stem
+    take = video.parent.resolve()
+    if take.name == "continuation":
+        return f"{take.parent.name}-continuation"
+    return take.name or video.stem
+
+
 def _set_aside(path: Path) -> Path | None:
     """Rename an existing file to name-N, with N one above the highest number in its folder."""
     if not path.exists():
@@ -242,7 +252,9 @@ def _warn_sparse_stride(video: Path, stride: int, link_max_dt: float) -> bool:
 @app.command()
 def analyze(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
-    out: Path | None = typer.Option(None, help="Output directory (default outputs/<stem>)"),
+    out: Path | None = typer.Option(
+        None, help="Output directory (default outputs/<stem>). A raw.mp4 gets the name of its folder",
+    ),
     overlay: bool = typer.Option(True, help="Render debug overlay video"),
     from_s: float = typer.Option(0., min=0., help="Ignore setup before this source time in seconds. "
                                  "Keeps the original clock and saved detections."),
@@ -334,7 +346,7 @@ def analyze(
                                recover_noisy_flights=recover_noisy_flights)
     except ValidationError as exc:
         raise typer.BadParameter(exc.errors()[0]["msg"], param_hint="--link-max-dist") from exc
-    out_dir = _check_out_dir(out or Path("outputs") / video.stem)
+    out_dir = _check_out_dir(out or Path("outputs") / _result_name(video))
     if (from_s or to_s is not None) and detections is not None:
         # A replay report must not replace the original detector binding.
         sibling = detections.with_name("analysis.json")
@@ -1677,6 +1689,7 @@ def export(
 
 @app.command()
 def live(
+    ctx: typer.Context,
     source: str = typer.Argument("0", help="Webcam index (digits) or video file path"),
     model: str | None = typer.Option(
         None, help="Weights (default: env or local v3 model)",
@@ -1752,7 +1765,13 @@ def live(
     Press d to subtract a drop from the practice total. Press u to undo
     the latest edit. Automatic counts and events stay unchanged.
     """
-    from juggletrack.pipeline.live import PracticeScore, SetupCancelled, SourceOpenError, run_live
+    from juggletrack.pipeline.live import (
+        PracticeScore,
+        SessionStop,
+        SetupCancelled,
+        SourceOpenError,
+        run_live,
+    )
     from juggletrack.pipeline.realtime import RealtimeConfig
 
     # S4: str.isdigit() is true for various non-ASCII digit characters
@@ -1905,10 +1924,13 @@ def live(
 
         preview = ColorCatchPreview(record=out is not None, config=config.analyze)
     practice = PracticeScore()
+    stop = SessionStop()
+    # Until the command ends, so that no signal interrupts the saving.
+    ctx.with_resource(stop.on_signals())
     try:
         final, fps = run_live(
             src, detector, config=config,
-            display=display, max_frames=max_frames, practice=practice,
+            display=display, max_frames=max_frames, practice=practice, stop=stop,
             **({"review_score": True} if review_score else {}),
             **({"check_floor_y": check_floor_y} if check_floor_y is not None else {}),
             **({"check_framing": True} if check_framing else {}),
@@ -2043,6 +2065,8 @@ def live(
         typer.echo(f"Practice total: {practice_total} catches ({practice.removed} manually removed)")
         if practice_runs:
             typer.echo(f"Practice runs: last {practice_runs[-1]} catches, best {max(practice_runs)} catches")
+    if stop.error is not None:
+        raise stop.error
 
 
 

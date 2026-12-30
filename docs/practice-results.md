@@ -1239,6 +1239,27 @@ Paired mode uses up to 32 MiB for contrast alongside its 32 MiB of hue
 maps. At high frame rates the contact can age out before confirmation.
 There is no accuracy estimate for new jugglers. The default stays `flight`.
 
+### When a save comes back into view higher up
+
+A low save can take the ball past the edge of the picture. Sometimes
+the juggler brings it back above the spot where it disappeared. The
+experimental paired mode used to see an empty strip there and remove
+the catch.
+
+It now looks for a ball entering from the same edge between the exit
+and hand height. The ball must move up and in. The tracker follows
+nearby balls from hand height so a spare that turns around or briefly
+disappears cannot by itself establish a return.
+
+In a separate simulation at 24 and 25 fps, paired mode kept four of
+eight high saves, up from zero. Both directions improved at one
+camera phase. At the other phase a nearby ball could explain the
+return. All eight saves hidden by a pale hand still went uncounted.
+The other 16 visible saves kept their catches. All 88 scripted losses
+remained uncredited, including cases with another ball moving near
+the edge. These are camera views of scripted paths. A return from
+outside the picture cannot prove which ball came back.
+
 ## Accounting for catches confirmed during a break
 
 On the same outdoor replay used for the correction test below, the first
