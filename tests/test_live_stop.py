@@ -2,6 +2,7 @@
 import json
 import os
 import signal
+import time
 from functools import cache
 from types import SimpleNamespace
 
@@ -176,6 +177,30 @@ def test_a_later_repeat_while_the_camera_closes_keeps_the_session(tmp_path, monk
     assert saved(tmp_path) == session
 
 
+def test_a_repeat_right_after_a_slow_camera_closed_keeps_the_session(
+        tmp_path, monkeypatch, practice, stopped_after):
+    session, _ = stopped_after(IN_STREAK + 1)
+    passed = 0.0
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + passed))
+
+    def close_slowly():
+        nonlocal passed
+        passed = 2.0
+
+    def press():
+        os.kill(os.getpid(), signal.SIGINT)
+        # Two seconds pass while the camera and its window close.
+        monkeypatch.setattr(live.cv2, "destroyAllWindows", close_slowly)
+
+    monkeypatch.setattr(live.cv2, "imshow", lambda *_: None)
+    monkeypatch.setattr(live.cv2, "waitKey", lambda _: -1)
+    at_picture(monkeypatch, IN_STREAK, press)
+    before(monkeypatch, RealtimeAnalyzer, "finalize", lambda: os.kill(os.getpid(), signal.SIGINT))
+    assert practice(tmp_path, "--display").exit_code == 0
+    assert passed
+    assert saved(tmp_path) == session
+
+
 def test_an_ignored_signal_stays_ignored(tmp_path, monkeypatch, practice, stopped_after):
     """nohup starts the command with SIGHUP ignored, so that practice goes on."""
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
@@ -213,6 +238,16 @@ def test_a_window_error_saves_the_session(tmp_path, monkeypatch, practice, stopp
     assert result.exit_code == 1
     assert str(result.exception) == "window is gone"
     assert saved(tmp_path) == session
+
+
+@pytest.mark.parametrize("number", SIGNALS)
+def test_a_signal_before_the_first_picture_saves_nothing(tmp_path, monkeypatch, practice, number):
+    (tmp_path / "live_session.json").write_text("earlier")
+    before(monkeypatch, live, "RealtimeAnalyzer", lambda: os.kill(os.getpid(), number))
+    result = practice(tmp_path)
+    assert result.exit_code == 1
+    assert result.output == "Stopped before the first picture. No practice session saved.\n"
+    assert [(p.name, p.read_text()) for p in tmp_path.glob("*.json")] == [("live_session.json", "earlier")]
 
 
 def test_an_error_before_the_first_counted_picture_saves_nothing(tmp_path, monkeypatch, practice):
