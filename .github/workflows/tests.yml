@@ -12,12 +12,14 @@ permissions:
 
 jobs:
   part:
+    name: part ${{ matrix.part }}/${{ strategy.job-total }}
     # Each part has a machine of its own, so tests with signals or clocks do not
-    # disturb each other. For another part, add a number to the list.
+    # disturb each other. For another part, add a number to the list. Keep `part`
+    # the only matrix entry: job-total counts all jobs of the matrix.
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

@@ -18,8 +18,11 @@ def pytest_addoption(parser):
 
 
 def pytest_collection_modifyitems(config, items):
-    """The name of a test alone decides its part, so a new test needs no entry in a
-    list, and machines that collect in a different order still agree."""
+    """The name of a test alone decides its part, so a new test needs no entry in a list.
+
+    pytest names some parameters by their position. Give them a fixed order, so that
+    each name means the same test on every machine.
+    """
     part, parts = config.getoption("--part")
     here, elsewhere = [], []
     for item in items:
