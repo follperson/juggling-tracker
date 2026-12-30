@@ -1,7 +1,32 @@
 """Fixtures that several test files share."""
 import signal
+import zlib
 
 import pytest
+
+
+def _part(text):
+    part, parts = map(int, text.split("/"))
+    if not 1 <= part <= parts:
+        raise ValueError(text)
+    return part, parts
+
+
+def pytest_addoption(parser):
+    parser.addoption("--part", type=_part, default=(1, 1), metavar="K/N",
+                     help="run part K of N. Together the N parts run each test once")
+
+
+def pytest_collection_modifyitems(config, items):
+    """The name of a test alone decides its part, so a new test needs no entry in a
+    list, and machines that collect in a different order still agree."""
+    part, parts = config.getoption("--part")
+    here, elsewhere = [], []
+    for item in items:
+        mine = zlib.crc32(item.nodeid.encode()) % parts == part - 1
+        (here if mine else elsewhere).append(item)
+    config.hook.pytest_deselected(items=elsewhere)
+    items[:] = here
 
 
 @pytest.fixture
