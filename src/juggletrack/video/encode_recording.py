@@ -33,9 +33,11 @@ def encode(source, folder: Path) -> None:
             if len(data := source.read(size)) < size:
                 break
             if stream is None:
+                folder.mkdir(parents=True, exist_ok=True)
+                # In this order, so that a raw.mp4 without frames.csv is never from here.
+                log = files.enter_context((folder / "frames.csv").open("x", newline="", encoding="utf-8"))
                 video = folder / "raw.mp4"
                 video.open("xb").close()
-                log = files.enter_context((folder / "frames.csv").open("x", newline="", encoding="utf-8"))
                 rows = csv.writer(log)
                 rows.writerow(("frame_index", "time_seconds", "pts"))
                 container = files.enter_context(av.open(str(video), "w", format="mp4", options={

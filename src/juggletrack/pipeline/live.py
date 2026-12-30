@@ -37,6 +37,7 @@ from juggletrack.pipeline.framing import LeavingThrows, PictureRate, hands_too_l
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState, RunRecord
 from juggletrack.practice.motion import MotionPreview
 from juggletrack.types import Arc, CatchEvent, Detection
+from juggletrack.video.recording import LiveRecording
 
 
 def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list[str]:

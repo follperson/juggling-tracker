@@ -181,22 +181,31 @@ def _atomic_report(out: Path, *, overwrite: bool = True):
 
 
 def _result_name(video: Path) -> str:
-    """The recorder calls every take raw.mp4, so only the folder tells two takes apart."""
-    if video.name != "raw.mp4":
+    """The recorder calls every take raw.mp4, so only the folder tells two takes apart.
+    ``live --record`` numbers the earlier ones, such as raw-1.mp4."""
+    if not (raw := re.fullmatch(r"raw(-\d+)?\.mp4", video.name)):
         return video.stem
     take = video.parent.resolve()
     if take.name == "continuation":
         return f"{take.parent.name}-continuation"
-    return take.name or video.stem
+    return f"{take.name}{raw[1] or ''}" if take.name else video.stem
 
 
-def _set_aside(path: Path) -> Path | None:
-    """Rename an existing file to name-N, with N one above the highest number in its folder."""
-    if not path.exists():
-        return None
-    name = re.compile(rf"{re.escape(path.stem)}-(\d+){re.escape(path.suffix)}")
-    numbers = [int(m[1]) for p in path.parent.iterdir() if (m := name.fullmatch(p.name))]
-    return path.rename(path.with_stem(f"{path.stem}-{max(numbers, default=0) + 1}"))
+def _set_aside(out: Path, keep: list[Path]) -> list[Path]:
+    """Rename what an earlier live session left to name-N, with N one above the highest
+    number in the folder. The video and its clock stay together. A raw.mp4 without
+    frames.csv is not from ``live`` and stays."""
+    video, clock = out / "raw.mp4", out / "frames.csv"
+    files = [out / "live_session.json"]
+    if clock.exists() and not {video.resolve(), clock.resolve()} & {path.resolve() for path in keep}:
+        files += [video, clock]
+    files = [path for path in files if path.exists()]
+    if not files:
+        return []
+    numbered = re.compile(r"(?:live_session|raw|frames)-(\d+)\.(?:json|mp4|csv)")
+    numbers = [int(m[1]) for path in out.iterdir() if (m := numbered.fullmatch(path.name))]
+    n = max(numbers, default=0) + 1
+    return [path.rename(path.with_stem(f"{path.stem}-{n}")) for path in files]
 
 
 def _print_streaks(practice: PracticeScore) -> None:
@@ -1717,6 +1726,11 @@ def live(
     ),
     max_frames: int | None = typer.Option(None, min=1),
     out: Path | None = typer.Option(None, help="Directory to write live_session.json into. An earlier one is kept under a number"),
+    record: bool = typer.Option(
+        False, "--record",
+        help="Save the video without drawings as raw.mp4 in --out, and the counter's time of each picture "
+             "in frames.csv. No sound.",
+    ),
     catch_events: bool = typer.Option(False, help="Save individual catch fits and confirmation frames in --out"),
     catch_matching: CatchMatching = typer.Option(
         CatchMatching.flight,
@@ -1829,6 +1843,10 @@ def live(
         _check_out_dir(out)
     if catch_events and out is None:
         raise typer.BadParameter("requires --out", param_hint="--catch-events")
+    if record and out is None:
+        raise typer.BadParameter("requires --out", param_hint="--record")
+    if record and (out / "raw.mp4").exists() and not (out / "frames.csv").exists():
+        raise typer.BadParameter(f"{out / 'raw.mp4'} is not from live. Choose another folder", param_hint="--out")
     if check_floor_y is not None and not 0 < check_floor_y < 1:
         raise typer.BadParameter("use a fraction strictly between 0 and 1", param_hint="--check-floor-y")
     if provisional_drops and drop_timeline is None:
@@ -1855,9 +1873,10 @@ def live(
                     raise ValueError("drop timeline and live session need distinct writable file paths")
                 _check_out_dir(drop_timeline.parent)
             if out is not None:
-                _check_report_output(out / "live_session.json", protected + (
-                    [drop_timeline] if drop_timeline is not None else []
-                ))
+                for name in ("live_session.json", *(("raw.mp4", "frames.csv") if record else ())):
+                    _check_report_output(out / name, protected + (
+                        [drop_timeline] if drop_timeline is not None else []
+                    ))
         except (ValueError, OSError) as exc:
             raise typer.BadParameter(str(exc), param_hint="--drop-timeline" if drop_timeline else "--out") from exc
     trace_catches = catch_events or learn_colors_for is not None or preview_color_catches
@@ -1927,6 +1946,13 @@ def live(
     stop = SessionStop()
     # Until the command ends, so that no signal interrupts the saving.
     ctx.with_resource(stop.on_signals())
+    earlier: list[Path] = []
+    recording = None
+    if record:
+        from juggletrack.video.recording import LiveRecording
+
+        recording = ctx.with_resource(LiveRecording(
+            out, before_first=lambda: earlier.extend(_set_aside(out, protected))))
     try:
         final, fps = run_live(
             src, detector, config=config,
@@ -1944,6 +1970,7 @@ def live(
             **({"catch_events": confirmations} if catch_events else {}),
             **({"color_preview": preview} if preview is not None else {}),
             **({"color_support_evidence": support} if profiles or learn_colors_for is not None else {}),
+            **({"recording": recording} if recording is not None else {}),
         )
     except SetupCancelled as exc:
         typer.echo(f"{exc}. No practice session saved.")
@@ -1972,7 +1999,6 @@ def live(
         practice_drops = practice.drop_total(final)
         if calibration_info is not None:
             enrollment["calibration_detector"] = calibration_info
-        earlier = None
         if out is not None:
             with _atomic_report(out / "live_session.json") as temporary:
                 if (practice.primary_runs or practice.removed or practice.has_drop_edits
@@ -2036,13 +2062,22 @@ def live(
                 else:
                     temporary.write_text(final.model_dump_json(indent=2))
                 # A practice session cannot be repeated, so never replace one.
-                earlier = _set_aside(out / "live_session.json")
+                own = [out / "raw.mp4", out / "frames.csv"] if record else []
+                earlier += _set_aside(out, protected + own)
     finally:
         _print_streaks(practice)
     if out is not None:
         typer.echo(f"results in {out / 'live_session.json'}")
-    if earlier is not None:
-        typer.echo(f"earlier session kept as {earlier}")
+    if recording is not None:
+        recording.close()
+        if recording.error is not None:
+            typer.echo(f"the recording stopped early: {recording.error}")
+        elif recording.lost:
+            typer.echo(f"the recording lacks {recording.lost} of {recording.added} pictures, because the computer was too busy")
+        if recording.video.exists():
+            typer.echo(f"video in {recording.video}")
+    if earlier:
+        typer.echo(f"earlier session kept as {', '.join(map(str, earlier))}")
     typer.echo(
         f"{final.runs_completed} runs, {final.catches_total} catches, "
         f"{final.drops_total} drops @ {fps:.0f} fps"

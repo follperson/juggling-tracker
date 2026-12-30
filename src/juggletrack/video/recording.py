@@ -22,20 +22,20 @@ _FINISH_S = 10.0
 
 
 class LiveRecording:
-    """Writes raw.mp4 and frames.csv into a folder. The counter never waits for it.
+    """Writes raw.mp4 and frames.csv into a folder. A webcam's counter never waits for it.
 
     ``add`` copies a picture into a queue, a thread hands it to an encoder process. The
     encoder is in a process group of its own, so Ctrl-C does not reach it. When this
     process is killed, the encoder finishes the video by itself.
 
-    ``before_first`` runs in the thread when the first picture has come. Until then the
-    folder stays as it is.
+    ``before_first`` runs at the first picture. Until then the folder stays as it is.
     """
 
     def __init__(self, folder: Path, before_first: Callable[[], object] = lambda: None) -> None:
         self.video = folder / "raw.mp4"
         self.error: str | None = None
-        self.added = self.lost = 0
+        self.added = 0
+        self._sent = 0
         self._before_first = before_first
         self._last_ticks = -1
         self._closed = False
@@ -49,34 +49,44 @@ class LiveRecording:
         self._sender = threading.Thread(target=self._send, daemon=True)
         self._sender.start()
 
+    @property
+    def lost(self) -> int:
+        """How many pictures the video lacks. Final after ``close``."""
+        return self.added - self._sent
+
     def add(self, picture: np.ndarray, idx: int, t: float, *, wait: bool = False) -> None:
         """Take a copy of the picture. The video loses it when the encoder is a second
         behind, unless ``wait``."""
         self.added += 1
+        if self.added == 1:
+            try:
+                self._before_first()
+            except OSError as exc:
+                self.error = exc.strerror or str(exc)
         ticks = round(t * _TICKS_PER_S)
         if self.error is not None or ticks <= self._last_ticks or (self._queue.full() and not wait):
-            self.lost += 1
             return
-        self._last_ticks = ticks
         height, width = picture.shape[:2]
-        self._queue.put((_HEADER.pack(width, height, idx, ticks, t), picture.copy()))
+        item = _HEADER.pack(width, height, idx, ticks, t), picture.copy()
+        try:
+            self._queue.put(item, timeout=_FINISH_S)
+        except Full:
+            self.error = f"the encoder took no picture for {_FINISH_S:.0f} seconds"
+        else:
+            self._last_ticks = ticks
 
     def _send(self) -> None:
-        first = True
         while (item := self._queue.get()) is not None:
             if self.error is not None:
-                self.lost += 1
                 continue
             try:
-                if first:
-                    self._before_first()
-                    first = False
                 for part in item:
                     self._encoder.stdin.write(part)
+                self._encoder.stdin.flush()
             except OSError as exc:
-                self.lost += 1
-                if self.error is None:
-                    self.error = self._reason() if isinstance(exc, BrokenPipeError) else exc.strerror or str(exc)
+                self.error = self._reason() if isinstance(exc, BrokenPipeError) else exc.strerror or str(exc)
+            else:
+                self._sent += 1
         try:
             self._encoder.stdin.close()
         except OSError:

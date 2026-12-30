@@ -1,0 +1,269 @@
+"""`live --record` saves the pictures while it counts, and never disturbs the count."""
+import csv
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import time
+
+import cv2
+import numpy as np
+import pytest
+from typer.testing import CliRunner
+
+from juggletrack import cli
+from juggletrack.pipeline import live
+from juggletrack.pipeline.offline import save_detections_jsonl
+from juggletrack.video.recording import LiveRecording
+from tests.helpers import write_test_video
+from tests.test_live_stop import at_picture, saved, streaks
+from tests.test_realtime import _two_run_stream
+
+pytestmark = pytest.mark.usefixtures("unhandled_signals_fail_the_test")
+PICTURES = 100
+HINT = "the recording has stopped"
+
+
+def picture(number, size=(80, 64)):
+    """Its brightness tells the pictures apart. The square is red."""
+    width, height = size
+    image = np.full((height, width, 3), 2 * number, np.uint8)
+    image[20:40, 20:40] = (0, 0, 255)
+    return image
+
+
+def played(video):
+    """The pictures of a video and their times in seconds."""
+    capture, pictures, times = cv2.VideoCapture(str(video)), [], []
+    while (got := capture.read())[0]:
+        pictures.append(got[1])
+        times.append(capture.get(cv2.CAP_PROP_POS_MSEC) / 1000)
+    return pictures, times
+
+
+def clock(folder):
+    with (folder / "frames.csv").open() as rows:
+        return [(int(r["frame_index"]), float(r["time_seconds"])) for r in csv.DictReader(rows)]
+
+
+@pytest.mark.parametrize("size", [(80, 64), (81, 65)])
+def test_the_video_has_the_pictures_and_the_clock_of_the_counter(tmp_path, size):
+    times = [0, .033, .066, .2, .2334]
+    with LiveRecording(tmp_path / "new") as recording:
+        reused = np.empty_like(picture(0, size))
+        for i, t in enumerate(times):
+            reused[:] = picture(10 * i, size)
+            recording.add(reused, i, t)
+            reused[:] = 255
+    assert (recording.error, recording.lost) == (None, 0)
+    pictures, shown = played(recording.video)
+    assert shown == pytest.approx(times, abs=1e-4)
+    assert clock(tmp_path / "new") == list(enumerate(times))
+    for i, image in enumerate(pictures):
+        assert np.abs(image.astype(int) - picture(10 * i, size)).mean() < 4
+
+
+def test_a_stuck_encoder_costs_pictures_but_no_time(tmp_path):
+    with LiveRecording(tmp_path) as recording:
+        recording.add(picture(0, (1280, 720)), 0, 0)
+        recording._encoder.send_signal(signal.SIGSTOP)
+        slowest = 0.
+        for i in range(1, PICTURES):
+            started = time.perf_counter()
+            recording.add(picture(i, (1280, 720)), i, i / 30)
+            slowest = max(slowest, time.perf_counter() - started)
+        recording._encoder.send_signal(signal.SIGCONT)
+    assert slowest < .5
+    assert recording.error is None
+    assert recording.lost >= PICTURES - 35
+    kept = clock(tmp_path)
+    assert len(kept) == len(played(recording.video)[0]) == PICTURES - recording.lost
+    assert all(t == pytest.approx(i / 30, abs=1e-5) for i, t in kept)
+
+
+def test_an_encoder_that_never_answers_is_given_up(tmp_path, monkeypatch):
+    monkeypatch.setattr("juggletrack.video.recording._FINISH_S", .2)
+    recording = LiveRecording(tmp_path)
+    recording._encoder.send_signal(signal.SIGSTOP)
+    for i in range(40):
+        # A file waits for the encoder, but not forever.
+        recording.add(picture(i, (1280, 720)), i, i / 30, wait=True)
+    assert recording.error == "the encoder took no picture for 0 seconds"
+    recording.close()
+    assert recording._encoder.wait(5) == -signal.SIGKILL
+
+
+def test_without_a_picture_the_folder_stays_as_it_is(tmp_path):
+    with LiveRecording(tmp_path / "new", before_first=lambda: pytest.fail("no picture came")) as recording:
+        pass
+    assert (recording.error, recording.lost) == (None, 0)
+    assert not (tmp_path / "new").exists()
+
+
+@pytest.mark.parametrize("name", ["raw.mp4", "frames.csv"])
+def test_a_file_that_is_already_there_is_never_replaced(tmp_path, name):
+    (tmp_path / name).write_text("precious")
+    with LiveRecording(tmp_path) as recording:
+        recording.add(picture(0), 0, 0)
+    assert recording.error == "File exists"
+    assert (tmp_path / name).read_text() == "precious"
+
+
+def test_the_video_plays_after_kill_9(tmp_path):
+    script = textwrap.dedent("""
+        import os, signal, sys
+        from pathlib import Path
+        import numpy as np
+        from juggletrack.video.recording import LiveRecording
+        recording = LiveRecording(Path(sys.argv[1]))
+        for i in range(100):
+            recording.add(np.full((64, 80, 3), i, np.uint8), i, i / 30, wait=True)
+        while recording.lost:
+            pass
+        print(recording._encoder.pid, flush=True)
+        os.kill(os.getpid(), signal.SIGKILL)
+    """)
+    killed = subprocess.run([sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True)
+    assert killed.returncode == -signal.SIGKILL, killed.stderr
+    until = time.monotonic() + 20
+    while time.monotonic() < until and subprocess.run(["ps", "-p", killed.stdout.strip()],
+                                                      stdout=subprocess.DEVNULL).returncode == 0:
+        time.sleep(.05)
+    assert len(played(tmp_path / "raw.mp4")[0]) == len(clock(tmp_path)) == PICTURES
+
+
+@pytest.fixture(scope="module")
+def source(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("source")
+    detections = _two_run_stream(gap_s=3.0)
+    video, boxes = folder / "practice.mp4", folder / "boxes.jsonl"
+    write_test_video(video, n_frames=max(d.frame_idx for d in detections) + 1, size=(64, 48))
+    save_detections_jsonl(detections, boxes)
+    return video, boxes
+
+
+@pytest.fixture
+def practice(source, monkeypatch):
+    monkeypatch.setattr(live, "_keep_screen_on", lambda: None)
+    video, boxes = source
+
+    def run(out, *options, video=video):
+        return CliRunner().invoke(cli.app, ["live", str(video), "--detections", str(boxes), "--no-display",
+                                            *(["--out", str(out)] if out else []), *options])
+    return run
+
+
+def test_recording_leaves_the_session_as_it_is(tmp_path, practice, source, monkeypatch):
+    shown = []
+    monkeypatch.setattr(live, "draw_hud", lambda _frame, text, **_: shown.append(text))
+    plain = practice(tmp_path / "plain")
+    assert not any("REC" in line for line in shown)
+    recorded = practice(tmp_path / "recorded", "--record")
+    assert recorded.exit_code == 0, recorded.output
+    assert any(line.startswith("REC  run 1  catches") for line in shown)
+    assert saved(tmp_path / "recorded") == saved(tmp_path / "plain")
+    assert streaks(recorded) == streaks(plain) != []
+    video = tmp_path / "recorded" / "raw.mp4"
+    assert f"video in {video}" in recorded.output.splitlines()
+    assert not {"raw.mp4", "frames.csv"} & {p.name for p in (tmp_path / "plain").iterdir()}
+    pictures, times = played(video)
+    originals, expected = played(source[0])
+    assert times == pytest.approx(expected, abs=1e-4)
+    # Without the counter, the boxes and the lines that live draws.
+    assert max(np.abs(a.astype(int) - b).mean() for a, b in zip(pictures, originals, strict=True)) < 4
+
+
+def ctrl_c():
+    os.kill(os.getpid(), signal.SIGINT)
+
+
+def detector_fails():
+    raise RuntimeError("the detector failed")
+
+
+@pytest.mark.parametrize("end,code", [(ctrl_c, 0), (detector_fails, 1)])
+def test_a_session_that_ends_early_keeps_its_video(tmp_path, practice, monkeypatch, end, code):
+    at_picture(monkeypatch, 80, end)
+    result = practice(tmp_path, "--record")
+    assert result.exit_code == code
+    assert len(played(tmp_path / "raw.mp4")[0]) == len(clock(tmp_path)) == 81
+    assert saved(tmp_path)["throws_total"] > 0
+
+
+def test_the_count_goes_on_when_the_recording_fails(tmp_path, practice, monkeypatch):
+    shown, recordings = [], []
+    monkeypatch.setattr(live, "draw_hud", lambda _frame, text, **_: shown.append(text))
+    monkeypatch.setattr(LiveRecording, "__enter__", lambda self: recordings.append(self) or self)
+
+    def kill_the_encoder():
+        recordings[0]._encoder.kill()
+        recordings[0]._encoder.wait()
+
+    plain = practice(tmp_path / "plain")
+    at_picture(monkeypatch, 60, kill_the_encoder)
+    result = practice(tmp_path / "recorded", "--record")
+    assert result.exit_code == 0, result.output
+    assert saved(tmp_path / "recorded") == saved(tmp_path / "plain")
+    assert streaks(result) == streaks(plain)
+    assert result.output.count(HINT) == 1
+    assert "the recording stopped early: the encoder ended with -9" in result.output
+    assert "Recording stopped, still counting" in shown
+
+
+def test_every_recording_keeps_the_number_of_its_session(tmp_path, practice):
+    def files():
+        return {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+
+    def numbered(session, n):
+        return {name.replace(".", f"-{n}."): content for name, content in session.items()}
+
+    assert practice(tmp_path, "--record", "--max-frames", "60").exit_code == 0
+    first = files()
+    assert set(first) == {"live_session.json", "raw.mp4", "frames.csv"}
+    second = practice(tmp_path, "--record", "--max-frames", "90")
+    assert "earlier session kept as " + ", ".join(
+        str(tmp_path / name) for name in ("live_session-1.json", "raw-1.mp4", "frames-1.csv")) in second.output
+    second = {name: content for name, content in files().items() if "-" not in name}
+    # A session without --record takes the names as well.
+    assert practice(tmp_path, "--max-frames", "120").exit_code == 0
+    third = {"live_session.json": (tmp_path / "live_session.json").read_bytes()}
+    assert files() == {**numbered(first, 1), **numbered(second, 2), **third}
+    # No video belongs to number 3.
+    assert practice(tmp_path, "--record", "--max-frames", "60").exit_code == 0
+    assert files() == {**numbered(first, 1), **numbered(second, 2), **numbered(third, 3), **first,
+                       "live_session.json": (tmp_path / "live_session.json").read_bytes()}
+
+
+def test_a_replay_into_the_same_folder_leaves_its_source(tmp_path, practice):
+    assert practice(tmp_path, "--record", "--max-frames", "60").exit_code == 0
+    video, rows = (tmp_path / "raw.mp4").read_bytes(), (tmp_path / "frames.csv").read_bytes()
+    assert practice(tmp_path, video=tmp_path / "raw.mp4").exit_code == 0
+    assert {p.name for p in tmp_path.iterdir()} == {
+        "live_session.json", "live_session-1.json", "raw.mp4", "frames.csv"}
+    assert ((tmp_path / "raw.mp4").read_bytes(), (tmp_path / "frames.csv").read_bytes()) == (video, rows)
+    assert practice(tmp_path, "--record", video=tmp_path / "raw.mp4").exit_code == 2
+    assert (tmp_path / "raw.mp4").read_bytes() == video
+
+
+def test_record_refuses_what_it_cannot_keep(tmp_path, practice):
+    assert practice(None, "--record").exit_code == 2
+    (tmp_path / "raw.mp4").write_text("from another program")
+    assert practice(tmp_path, "--record").exit_code == 2
+    assert practice(tmp_path).exit_code == 0
+    assert (tmp_path / "raw.mp4").read_text() == "from another program"
+
+
+def test_one_picture_is_a_session_too(tmp_path, practice):
+    for _ in range(2):
+        assert practice(tmp_path, "--record", "--max-frames", "1").exit_code == 0
+    assert len(clock(tmp_path)) == len(played(tmp_path / "raw.mp4")[0]) == 1
+    assert {p.name for p in tmp_path.iterdir()} == {
+        f"{name}{n}{kind}" for name, kind in (("live_session", ".json"), ("raw", ".mp4"), ("frames", ".csv"))
+        for n in ("", "-1")}
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("raw.mp4", "evening"), ("raw-2.mp4", "evening-2"), ("raw-cut.mp4", "raw-cut"), ("other.mp4", "other")])
+def test_analyze_names_the_results_after_the_folder(tmp_path, name, expected):
+    assert cli._result_name(tmp_path / "evening" / name) == expected
