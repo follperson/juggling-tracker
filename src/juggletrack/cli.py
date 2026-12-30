@@ -1689,6 +1689,7 @@ def export(
 
 @app.command()
 def live(
+    ctx: typer.Context,
     source: str = typer.Argument("0", help="Webcam index (digits) or video file path"),
     model: str | None = typer.Option(
         None, help="Weights (default: env or local v3 model)",
@@ -1764,7 +1765,13 @@ def live(
     Press d to subtract a drop from the practice total. Press u to undo
     the latest edit. Automatic counts and events stay unchanged.
     """
-    from juggletrack.pipeline.live import PracticeScore, SetupCancelled, SourceOpenError, run_live
+    from juggletrack.pipeline.live import (
+        PracticeScore,
+        SessionStop,
+        SetupCancelled,
+        SourceOpenError,
+        run_live,
+    )
     from juggletrack.pipeline.realtime import RealtimeConfig
 
     # S4: str.isdigit() is true for various non-ASCII digit characters
@@ -1917,10 +1924,13 @@ def live(
 
         preview = ColorCatchPreview(record=out is not None, config=config.analyze)
     practice = PracticeScore()
+    stop = SessionStop()
+    # Until the command ends, so that no signal interrupts the saving.
+    ctx.with_resource(stop.on_signals())
     try:
         final, fps = run_live(
             src, detector, config=config,
-            display=display, max_frames=max_frames, practice=practice,
+            display=display, max_frames=max_frames, practice=practice, stop=stop,
             **({"review_score": True} if review_score else {}),
             **({"check_floor_y": check_floor_y} if check_floor_y is not None else {}),
             **({"check_framing": True} if check_framing else {}),
@@ -2050,6 +2060,8 @@ def live(
         typer.echo(f"Practice total: {practice_total} catches ({practice.removed} manually removed)")
         if practice_runs:
             typer.echo(f"Practice runs: last {practice_runs[-1]} catches, best {max(practice_runs)} catches")
+    if stop.error is not None:
+        raise stop.error
 
 
 

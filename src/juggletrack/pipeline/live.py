@@ -5,11 +5,12 @@ this is the capture/display layer, mirroring video/reader.py's carve-out.
 """
 from __future__ import annotations
 
+import signal
 import sys
 import time
 from collections import deque
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -213,12 +214,12 @@ def _score_view(practice: PracticeScore, state: RealtimeState) -> np.ndarray:
     return image
 
 
-def _review_score(practice: PracticeScore, state: RealtimeState) -> None:
+def _review_score(practice: PracticeScore, state: RealtimeState, stop: SessionStop | None = None) -> None:
     """Use the break controls on the final score, including late confirmations."""
     title = "juggletrack score"
     try:
         cv2.imshow(title, _score_view(practice, state))
-        while True:
+        while stop is None or not stop.requested:
             key = cv2.waitKey(50) & 0xFF
             if key in (10, 13, 27) or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                 break
@@ -241,6 +242,52 @@ _WEBCAM_READ_RETRIES = 3
 
 class SourceOpenError(ValueError):
     """The capture could not open the source."""
+
+
+# `uv run` can pass a signal on, so one key press may arrive twice.
+_REPEAT_S = 1.0
+
+
+class SessionStop:
+    """Ends a live session early and keeps what it counted.
+
+    The first Ctrl-C, SIGTERM or closed terminal sets ``requested``. The loop then ends
+    after the current picture, so nothing interrupts the counter halfway. Repeats within
+    a second belong to the same request. A later one raises KeyboardInterrupt, the way
+    out of a hang, unless that is inside a single call of a C library.
+    """
+
+    def __init__(self) -> None:
+        self.requested = False
+        # The error that ended the loop, for the caller to raise once the session is saved.
+        self.error: Exception | None = None
+        self._quiet_until = 0.0
+
+    def ignore_repeats(self) -> None:
+        self._quiet_until = time.monotonic() + _REPEAT_S
+
+    def _on_signal(self, _signum, _frame) -> None:
+        again = self.requested
+        if again and time.monotonic() < self._quiet_until:
+            return
+        self.requested = True
+        self.ignore_repeats()
+        if again:
+            raise KeyboardInterrupt
+
+    @contextmanager
+    def on_signals(self) -> Iterator[None]:
+        previous = {}
+        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            number = getattr(signal, name, None)  # Windows has no SIGHUP.
+            # nohup and background jobs ignore a signal on purpose.
+            if number is not None and signal.getsignal(number) != signal.SIG_IGN:
+                previous[number] = signal.signal(number, self._on_signal)
+        try:
+            yield
+        finally:
+            for number, handler in previous.items():
+                signal.signal(number, handler)
 
 
 class SetupCancelled(Exception):
@@ -328,7 +375,7 @@ def _setup_view(
     return view
 
 
-def _camera_setup(cap, detector: BallDetector) -> None:
+def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) -> None:
     from juggletrack.pipeline.framing import FramingCheck
 
     check = FramingCheck()
@@ -343,6 +390,8 @@ def _camera_setup(cap, detector: BallDetector) -> None:
     idx = 0
     read_retries_left = _WEBCAM_READ_RETRIES
     while True:
+        if stop is not None and stop.requested:
+            raise SetupCancelled("Setup cancelled")
         ok, frame = cap.read()
         if not ok:
             if read_retries_left > 0:
@@ -438,10 +487,14 @@ def run_live(
     check_framing: bool = False,
     preview_catches: bool = False,
     pattern_motion: bool = False,
+    stop: SessionStop | None = None,
 ) -> tuple[RealtimeState, float]:
     """Run the realtime engine over a webcam (``source: int``) or file
     (``source: str``) until the stream ends, ``max_frames`` is reached,
     the user presses Ctrl-C, or (when ``display``) the user presses ``q``.
+
+    With ``stop``, a request there ends the session too. An error after the
+    first counted frame is then stored in ``stop.error`` instead of raised.
 
     Returns ``(final_state, mean_processing_fps)`` -- ``final_state`` comes
     from ``RealtimeAnalyzer.finalize()`` so a run still open at the last
@@ -623,10 +676,15 @@ def run_live(
     try:
         if check_framing:
             try:
-                _camera_setup(cap, detector)
+                _camera_setup(cap, detector, stop)
             except KeyboardInterrupt as exc:
                 raise SetupCancelled("Setup cancelled") from exc
         while True:
+            if stop is not None and stop.requested:
+                if not frame_ts:
+                    raise SetupCancelled("Stopped before the first picture")
+                stop_reason = "keyboard_interrupt"
+                break
             if max_frames is not None and idx >= max_frames:
                 stop_reason = "max_frames"
                 break
@@ -805,13 +863,22 @@ def run_live(
             idx += 1
     except KeyboardInterrupt:
         stop_reason = "keyboard_interrupt"
+    except Exception as exc:
+        if stop is None or not frame_ts:
+            raise
+        stop_reason = "error"
+        stop.error = exc
     finally:
-        cap.release()
+        # A slow camera invites another Ctrl-C, which must not cost the session.
+        with suppress(KeyboardInterrupt):
+            cap.release()
         if display:
             # OpenCV without window support raises here, which would replace
             # whatever error is already ending the session.
-            with suppress(cv2.error):
+            with suppress(cv2.error, KeyboardInterrupt):
                 cv2.destroyAllWindows()
+        if stop is not None:
+            stop.ignore_repeats()
         # A file whose reads failed well short of its own reported frame
         # count likely hit a decode problem partway through, not a clean
         # end-of-stream. 90%: tolerates a handful of trailing frames a
@@ -871,6 +938,6 @@ def run_live(
             stop_reason = "short_read"
         drop_timeline.finish(final, stop_reason=stop_reason, frames_processed=len(frame_ts))
     if (review_score and display and practice is not None
-            and frame_ts and stop_reason != "keyboard_interrupt"):
-        _review_score(practice, final)
+            and frame_ts and stop_reason not in ("keyboard_interrupt", "error")):
+        _review_score(practice, final, stop)
     return final, mean_fps

@@ -176,6 +176,9 @@ path. You can use the same folder for every practice. The new session gets
 that name, and the one before it is renamed to `live_session-1.json`, the
 next one to `live_session-2.json`, and so on. Do not let two practices write
 to one folder at the same time. If both end at the same moment, one can be lost.
+Ctrl-C, a stop request (SIGTERM), and closing the terminal window also save the
+session. If the detector fails, `live` saves what it counted, then shows the
+error and exits with a failure code.
 
 With `live --out DIR`, sessions with completed runs include
 `primary_runs` in `live_session.json`. Version 1 records when each streak
