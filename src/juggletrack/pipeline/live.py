@@ -5,7 +5,9 @@ this is the capture/display layer, mirroring video/reader.py's carve-out.
 """
 from __future__ import annotations
 
+import os
 import signal
+import subprocess
 import sys
 import time
 from collections import deque
@@ -459,6 +461,15 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
             replay = False
 
 
+def _keep_screen_on() -> subprocess.Popen | None:
+    """macOS turns the display off when nobody touches a key, as in a long practice.
+    The helper also ends by itself with this process."""
+    try:
+        return subprocess.Popen(["/usr/bin/caffeinate", "-d", "-w", str(os.getpid())])
+    except OSError:
+        return None
+
+
 def _print_hint(message: str) -> None:
     """Print a hint. When nobody reads stderr any more, for example after Ctrl-C
     with ``2>&1 | tee``, the hint is lost and the session goes on."""
@@ -675,6 +686,7 @@ def run_live(
     # File sources never retry: a file read failure is end-of-stream or
     # corruption, not a transient hiccup.
     read_retries_left = _WEBCAM_READ_RETRIES
+    screen = _keep_screen_on() if display and not is_file and sys.platform == "darwin" else None
     try:
         if check_framing:
             try:
@@ -859,6 +871,8 @@ def run_live(
                     )
                     display = False
                     quit_pressed = False
+                    if screen is not None:
+                        screen.kill()
                 if quit_pressed:
                     stop_reason = "quit_key"
                     break
@@ -879,6 +893,10 @@ def run_live(
             # whatever error is already ending the session.
             with suppress(cv2.error, KeyboardInterrupt):
                 cv2.destroyAllWindows()
+        if screen is not None:
+            with suppress(KeyboardInterrupt):
+                screen.kill()
+                screen.wait()
         if stop is not None:
             stop.ignore_repeats()
         # A file whose reads failed well short of its own reported frame
