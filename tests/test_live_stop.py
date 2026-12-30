@@ -22,16 +22,12 @@ SIGNALS = [signal.SIGINT, signal.SIGTERM, signal.SIGHUP]
 BEFORE_CATCHES, IN_STREAK, IN_PAUSE = 5, 80, 180
 
 
-@pytest.fixture(autouse=True)
-def unhandled_signals_fail_the_test():
-    """Without this, a signal that the command does not handle would end pytest."""
-    def unhandled(number, _frame):
-        pytest.fail(f"signal {number} was not handled")
+pytestmark = pytest.mark.usefixtures("unhandled_signals_fail_the_test")
 
-    previous = {number: signal.signal(number, unhandled) for number in SIGNALS}
-    yield
-    for number, handler in previous.items():
-        signal.signal(number, handler)
+
+@pytest.fixture(autouse=True)
+def leave_the_screen_alone(monkeypatch):
+    monkeypatch.setattr(live, "_keep_screen_on", lambda: None)
 
 
 @pytest.fixture(scope="module")

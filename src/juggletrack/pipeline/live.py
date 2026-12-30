@@ -5,7 +5,9 @@ this is the capture/display layer, mirroring video/reader.py's carve-out.
 """
 from __future__ import annotations
 
+import os
 import signal
+import subprocess
 import sys
 import time
 import traceback
@@ -16,6 +18,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from statistics import median
+from time import perf_counter
 from typing import Literal
 
 import cv2
@@ -30,7 +33,7 @@ from juggletrack.pipeline.draw import (
     draw_hud,
 )
 from juggletrack.pipeline.drop_timeline import DropTimeline
-from juggletrack.pipeline.framing import LeavingThrows, hands_too_low
+from juggletrack.pipeline.framing import LeavingThrows, PictureRate, hands_too_low
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState, RunRecord
 from juggletrack.practice.motion import MotionPreview
 from juggletrack.types import Arc, CatchEvent, Detection
@@ -92,6 +95,9 @@ class PracticeScore:
     # The hand line of each streak, by its place in primary_runs. A streak that
     # only the last analysis finds has none.
     hand_lines: dict[int, float] = field(default_factory=dict)
+    # The fewest pictures a second that a webcam gave over ten seconds. None for a file
+    # and for a session too short to tell.
+    slowest_rate: float | None = None
     # Integers address a specific primary run. Total-only edits and streak
     # edits share a single undo order, even across breaks.
     _edits: list[int | Literal["catch", "drop", "add_drop"]] = field(default_factory=list)
@@ -389,7 +395,7 @@ def _setup_view(
 
 
 def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) -> None:
-    from juggletrack.pipeline.framing import FramingCheck
+    from juggletrack.pipeline.framing import SETUP_REPLAY_S, FramingCheck
 
     check = FramingCheck()
     # Two seconds at up to 60 Hz. Only the optional warm-up owns this history.
@@ -417,7 +423,7 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
             # Continue reading the camera. Space must always start practice
             # on the next fresh frame, including halfway through playback.
             if playback_origin is None:
-                playback_origin = (history[0][0], t)
+                playback_origin = (history[cursor][0], t)
             if not paused:
                 first, started = playback_origin
                 target = first + (t - started) / 2
@@ -429,7 +435,7 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
             held = f"Paused   {cursor + 1}/{len(history)}" if paused else None
             preview = _setup_view(overview, held=held)
         else:
-            while history and t - history[0][0] > 2:
+            while history and t - history[0][0] > SETUP_REPLAY_S:
                 history.popleft()
             overview = _warmup_frame(frame)
             detections = detector.detect(frame, idx, t)
@@ -454,8 +460,10 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
         toggle = key in (ord("p"), ord("P"))
         if toggle and not replay:
             replay = True
-            cursor = 0
-            paused = False
+            # Start with the new view. J can still step back across the move.
+            cursor = check.replay_start(history)
+            # One new picture would otherwise flash past in a single tick.
+            paused = cursor > 0 and cursor == len(history) - 1
         elif replay and key in (ord("j"), ord("J"), ord("k"), ord("K")):
             paused = True
             delta = -1 if key in (ord("j"), ord("J")) else 1
@@ -468,6 +476,15 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
             history.clear()
             playback_origin = None
             replay = False
+
+
+def _keep_screen_on() -> subprocess.Popen | None:
+    """macOS turns the display off when nobody touches a key, as in a long practice.
+    The helper also ends by itself with this process."""
+    try:
+        return subprocess.Popen(["/usr/bin/caffeinate", "-d", "-w", str(os.getpid())])
+    except OSError:
+        return None
 
 
 def _print_hint(message: str) -> None:
@@ -582,7 +599,9 @@ def run_live(
     motion = MotionPreview() if pattern_motion else None
     framing_hint = ""
     framing_hint_t = 0.0
-    printed_edges: set[str] = set()
+    pictures = PictureRate()
+    got = perf_counter()
+    printed_hints: set[str] = set()
     # The hand line in every frame of the running streak.
     hand_lines: list[float] = []
     hands_low = False
@@ -595,8 +614,8 @@ def run_live(
         if practice is not None:
             practice.hand_lines[len(records) - 1] = line
         low = hands_too_low(line, records[-1].catches)
-        if low and "bottom" not in printed_edges:
-            printed_edges.add("bottom")
+        if low and "bottom" not in printed_hints:
+            printed_hints.add("bottom")
             _print_hint("your hands are close to the lower edge of the picture, so a dropped "
                         "ball can fall out of it unseen: step back")
         return low
@@ -686,6 +705,7 @@ def run_live(
     # File sources never retry: a file read failure is end-of-stream or
     # corruption, not a transient hiccup.
     read_retries_left = _WEBCAM_READ_RETRIES
+    screen = _keep_screen_on() if display and not is_file and sys.platform == "darwin" else None
     try:
         if check_framing:
             try:
@@ -701,6 +721,9 @@ def run_live(
             if max_frames is not None and idx >= max_frames:
                 stop_reason = "max_frames"
                 break
+            # A read that fails and is tried again is part of the wait.
+            if read_retries_left == _WEBCAM_READ_RETRIES:
+                asked = perf_counter()
             ok, frame = cap.read()
             if not ok:
                 if not is_file and read_retries_left > 0:
@@ -709,6 +732,7 @@ def run_live(
                 stream_ended = True
                 break
             read_retries_left = _WEBCAM_READ_RETRIES
+            worked, got = asked - got, perf_counter()
             now_wall = time.monotonic()
             if t_wall0 is None:
                 # Anchor AFTER the first successful read, not before
@@ -828,8 +852,8 @@ def run_live(
                 if label := motion.label(cue, t, dets, analyzer.cfg.analyze):
                     hud.append(f"Recent: {label}")
             if edge := leaving.feed(t, dets):
-                if edge not in printed_edges:
-                    printed_edges.add(edge)
+                if edge not in printed_hints:
+                    printed_hints.add(edge)
                     _print_hint(f"throws leave the picture at the {edge}, which can cost "
                                 "catches: step back")
                 framing_hint = f"Throws leave at the {edge}: step back"
@@ -845,6 +869,19 @@ def run_live(
                     hands_low = judge_hands()
                 if hands_low:
                     hud.append("Hands low, a drop can go unseen: step back")
+            # The speed of a file replay does not change its count.
+            if not is_file and (few := pictures.feed(t, worked)):
+                if few.computer_busy:
+                    cause, advice = "computer", "close other programs"
+                    message = f"this computer is too busy and counts only {few.per_second:.0f} pictures"
+                else:
+                    cause, advice = "camera", "add light"
+                    message = f"the camera sends only {few.per_second:.0f} pictures"
+                if cause not in printed_hints:
+                    printed_hints.add(cause)
+                    _print_hint(f"{message} a second, which can cost catches and drops: {advice}")
+                if not state.run_active:
+                    hud.append(f"Only {few.per_second:.0f} pictures a second: {advice}")
             for i, line in enumerate(hud):
                 draw_hud(frame, line, y=24 + 24 * i)
 
@@ -870,6 +907,8 @@ def run_live(
                     )
                     display = False
                     quit_pressed = False
+                    if screen is not None:
+                        screen.kill()
                 if quit_pressed:
                     stop_reason = "quit_key"
                     break
@@ -890,6 +929,10 @@ def run_live(
             # whatever error is already ending the session.
             with suppress(cv2.error, KeyboardInterrupt):
                 cv2.destroyAllWindows()
+        if screen is not None:
+            with suppress(KeyboardInterrupt):
+                screen.kill()
+                screen.wait()
         if stop is not None:
             stop.forgive_one()
         # A file whose reads failed well short of its own reported frame
@@ -922,6 +965,7 @@ def run_live(
         judge_hands()
     if practice is not None:
         practice.primary_runs = analyzer.run_records if final.runs_completed else ()
+        practice.slowest_rate = pictures.slowest
     if color is not None:
         catch_source = "registered_color_cohort"
         for event, arc, hand in color.finalize(last_feed_t):

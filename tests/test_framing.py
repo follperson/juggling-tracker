@@ -13,6 +13,11 @@ from juggletrack.sim import CascadeParams, simulate_cascade
 from juggletrack.types import Detection
 
 
+@pytest.fixture(autouse=True)
+def leave_the_screen_alone(monkeypatch):
+    monkeypatch.setattr(live, "_keep_screen_on", lambda: None)
+
+
 @pytest.mark.parametrize("edge,cue", [("top", "Step back"), ("bottom", "Step back"),
                                       ("left", "Step back"), ("right", "Step back")])
 @pytest.mark.parametrize("fps", [15, 30, 60])
@@ -929,6 +934,49 @@ def test_step_at_start_then_leave_and_replay_fresh_history(monkeypatch, key):
     monkeypatch.setattr(live.cv2, "waitKey", lambda _: next(keys))
     live._camera_setup(cap, FakeDetector([]))
     assert shown == [0, 1, 0, 0, 0, 5, 6, 5, 5]
+
+
+@pytest.mark.parametrize("move, expected", [
+    ("still", [0, 0, 1, 1]),
+    ("shift", [10, 10, 11, 11]),
+    ("delayed", [10, 10, 11, 11]),
+    ("again", [12, 12, 13, 13]),
+    ("last", [14, 14, 14, 14]),
+])
+def test_replay_after_adjusting_the_camera(monkeypatch, move, expected):
+    room = np.random.default_rng(17).integers(0, 256, (200, 200, 3), dtype=np.uint8)
+    raw = room.copy()
+    shown = []
+    ticks = iter([0.] + [i / 16 for i in range(22)])
+    keys = iter([-1] * 14 + [ord("p"), -1, -1, -1, ord("j"), ord("j"), ord("k"), 32])
+    points = [Detection(frame_idx=i, t=i/16, x=.5, y=(3.5-i%5)/16)
+              for i in range(10) if i % 5 != 4]
+
+    def read():
+        i = len(shown)
+        offset = 0
+        if i >= 10 and move in ("shift", "again", "delayed"):
+            offset = 16
+        if move == "again" and i >= 12:
+            offset = 32
+        if move == "last" and i >= 14:
+            offset = 16
+        raw[:] = np.roll(room, offset, axis=0)
+        if move == "delayed" and i == 10:
+            raw.fill(255)  # One washed-out frame before the new view is recognized.
+        raw[0, 0] = i
+        return True, raw
+
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(live.cv2, "imshow", lambda _, f: shown.append(int(f[0, 0, 0])))
+    monkeypatch.setattr(live.cv2, "waitKey", lambda _: next(keys))
+    live._camera_setup(SimpleNamespace(read=read), FakeDetector(points))
+
+    # Half speed from the new origin, or paused if only one picture is available.
+    assert shown[15:19] == expected
+    # J twice, then K. The pictures before the adjustment are still available.
+    before = max(0, expected[-1] - 2)
+    assert shown[19:] == [expected[-1] - 1, before, before + 1]
 
 
 def test_setup_replay_uses_elapsed_time_and_keeps_both_edges_clear(monkeypatch):

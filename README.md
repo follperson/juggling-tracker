@@ -37,6 +37,8 @@ Live webcam demo (press `q` to quit; prints the session summary):
 uv run juggletrack live 0 --model models/juggletrack-v3/best.pt --display
 ```
 
+On a Mac, the screen stays on while the live window shows the webcam.
+
 To see an early estimate while you juggle, add `--preview-catches`.
 The live window shows **Pending catches** separately while the tracker
 checks recent landings. The number can fall when a catch confirms or
@@ -83,6 +85,15 @@ away. It works only when the tracker follows the balls down to your hands. When
 it loses them higher up, for example because they blur, it takes that height for
 your hands. In two test videos where that happened, it also missed many catches.
 
+`live` needs enough pictures from a webcam. When fewer than 20 a second arrive over ten
+seconds, the terminal says so and names the cause, once for each: this computer is too
+busy, or the camera sends too few. The window repeats it between streaks for as long as it
+lasts. One long pause does not count. `live_session.json` keeps the slowest ten seconds,
+judged the same way, and the average with all pauses. It has neither when there are too few
+pictures to tell, for example in a session of under five seconds. In a test of 14 recordings
+with a newer detector, `live` got 8 of 23 streaks right as filmed. With pictures left out, it
+got 5 or 6 right at 20 pictures a second and 0 to 5 at 15.
+
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears
 near an edge, the preview may suggest stepping back. When the background
@@ -106,11 +117,15 @@ follows the highest-scoring detection, which can be the wrong object. Check
 it against the full view. With no detection or a tie, the panel stays blank.
 Press `z` again to hide it.
 
-After a catch, press `p` to see the last two seconds of warm-up at half
-speed. Check for space above the ball and around your hands. During replay,
-press `j` to go back one frame or `k` to go forward one. The picture stays
-paused while you step through the throw or use `z` to zoom. Press `p` to
-return to the live camera. Without stepping, replay ends automatically.
+After a catch, press `p` to replay up to two seconds of warm-up at half
+speed. Check for space above the ball and around your hands. If setup
+detects a camera adjustment, replay tries to start in the new view.
+With only one frame in that view, it starts paused.
+
+Press `j` to step back one frame, even into the previous view, or `k` to
+go forward one. The picture stays paused while you step through the
+throw or use `z` to zoom. Press `p` to return to the live camera.
+Unpaused replay ends automatically.
 
 Replay holds up to 121 preview frames and their detail crops in memory.
 It cannot show anything outside the camera view. Returning to live or
@@ -213,7 +228,8 @@ python3 scripts/record_webcam.py --out ~/Movies/practice/take-01 \
 ```
 
 The helper requests 720p at 30 fps and saves a silent, unannotated `raw.mp4`.
-Without `--out`, `analyze` saves its results for this take in `outputs/take-01`.
+Without `--out`, `analyze` saves its results for this take in `outputs/take-01`,
+and `label` its pictures in `outputs/labels/take-01`.
 Press Ctrl-C once to finish a take early. Wait for the saved path before
 starting the next take. If a take ended without Ctrl-C, the first press while
 the recorder checks the video does not stop the save. A second press within a

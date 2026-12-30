@@ -426,6 +426,19 @@ def test_analyze_names_the_results_of_a_take_after_its_folder(workspace, monkeyp
     assert [p.relative_to("outputs") for p in Path("outputs").rglob("analysis.json")] == [Path(folder, "analysis.json")]
 
 
+def test_label_names_the_pictures_of_a_take_after_its_folder(workspace, monkeypatch):
+    from juggletrack.cli import app
+
+    _, source, dets, tmp = workspace
+    video = tmp / "take-01" / "raw.mp4"
+    video.parent.mkdir()
+    source.rename(video)
+    monkeypatch.chdir(tmp)
+    result = runner.invoke(app, ["label", str(video), "--detections", str(dets)])
+    assert result.exit_code == 0, result.output
+    assert [p.name for p in (tmp / "outputs" / "labels").iterdir()] == ["take-01"]
+
+
 def test_analyze_prints_the_count_before_it_makes_the_marked_video(workspace, monkeypatch):
     import juggletrack.cli as cli
     from juggletrack.pipeline import overlay

@@ -897,7 +897,7 @@ def _get_detections(video, detections, model, conf, imgsz, stride, device):
 def label(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     out: Path | None = typer.Option(
-        None, help="Output directory (default outputs/labels/<stem>)",
+        None, help="Output directory (default outputs/labels/<stem>). A raw.mp4 gets the name of its folder",
     ),
     detections: Path | None = typer.Option(
         None, exists=True, dir_okay=False,
@@ -944,7 +944,7 @@ def label(
     )
     from juggletrack.detect.cluster import cluster_detections
 
-    out_dir = _check_out_dir(out or Path("outputs") / "labels" / video.stem)
+    out_dir = _check_out_dir(out or Path("outputs") / "labels" / _result_name(video))
     cfg = AnalyzeConfig()
     if detections is None:
         _warn_sparse_stride(video, stride, cfg.link_max_dt)
@@ -1976,11 +1976,15 @@ def live(
         if out is not None:
             with _atomic_report(out / "live_session.json") as temporary:
                 if (practice.primary_runs or practice.removed or practice.has_drop_edits
-                        or check_floor_y is not None
+                        or check_floor_y is not None or practice.slowest_rate is not None
                         or catch_events or catch_matching != CatchMatching.time or profiles or learn_colors_for is not None):
                     report = final.model_dump()
                     if check_floor_y is not None:
                         report["check_floor_y"] = check_floor_y
+                    if practice.slowest_rate is not None:
+                        report["pictures_per_second"] = dict(
+                            mean=round(fps, 1), slowest_10_s=round(practice.slowest_rate, 1),
+                        )
                     if practice.primary_runs:
                         report["primary_runs"] = dict(
                             schema_version=1, records=[r.model_dump() for r in practice.primary_runs],
