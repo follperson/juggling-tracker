@@ -817,11 +817,10 @@ supply the original video and add `--recover-color-runs`. The saved detection
 file holds the original detector proposals. Recovered runs carry their local
 `hand_line_y` in `analysis.json`.
 
-Throws can be missing from the count where the hands are higher or lower in the
-picture, or the balls fall faster or slower, than in the rest of the recording,
-for example after you move the camera. `analyze` then names the time and the
-options that count this part alone. `uncounted` in `analysis.json` holds the start
-and end of each such part in seconds.
+Throws can be missing from the count when their paths do not fit the rest of the
+recording, for example after you move the camera between two streaks. `analyze`
+then names the time and the options that count this part alone. `uncounted` in
+`analysis.json` holds the start and end of each such part in seconds.
 
 After a complete source pass, `meta.frames_decoded` and `meta.decoded_last_t`
 give the frame count and last timestamp actually read. The video header supplies

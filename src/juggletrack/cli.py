@@ -518,9 +518,8 @@ def analyze(
         )
     for start, end in session.uncounted or []:
         typer.echo(
-            f"Some throws between {max(start, 0):.1f}s and {end:.1f}s are not in the count. In the picture, the "
-            "hands are higher or lower there, or the balls fall faster or slower, than in the rest of the "
-            "recording. To count this part alone, add "
+            f"Some throws between {max(start, 0):.1f}s and {end:.1f}s are not in the count, because their paths "
+            "do not fit the rest of the recording. To count this part alone, add "
             f"--from-s {max(start - 1, 0):.1f} --to-s {end + 1:.1f} and a new output directory such as --out part.",
             err=True,
         )
