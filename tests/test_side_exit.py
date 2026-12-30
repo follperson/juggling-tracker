@@ -8,6 +8,8 @@ from juggletrack.pipeline.live import run_live
 from juggletrack.pipeline.realtime import RealtimeConfig
 from juggletrack.types import Detection
 
+_UPPER_EDGE = ("high-save", "turning-spare", "hidden-spare", "passing-spare")
+
 
 def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False, *, faint=False):
     contact_x = 400 if faint else 420
@@ -77,6 +79,20 @@ def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False, *, faint=
                 cv2.circle(image, (400 if faint else 420, 184), 8, (30, 30, 30), -1)
             if scene != "missing" or dt <= 0:
                 cv2.circle(image, (round(x), round(y)), 8, (30, 30, 30), -1)
+        if scene in _UPPER_EDGE and 2.625 <= t <= 3.:
+            # The ball at the edge may have come from inside the picture.
+            # In the hidden case it disappears before the first ball exits.
+            age = t - 2.875
+            visible = scene == "turning-spare" or (scene == "hidden-spare" and i < 66)
+            if age >= 0 or visible:
+                outward = age < 0 or scene == "passing-spare"
+                x = round(482 + (360 if outward else -360) * age)
+                y = round(244 - 320 * max(age, 0.))
+                cv2.circle(image, (x, y), 8, (30, 30, 30), -1)
+            if scene == "passing-spare":
+                # A different ball passes just above the outgoing one.
+                point = round(440 + 360 * age), round(213 + 360 * age)
+                cv2.circle(image, point, 8, (30, 30, 30), -1)
         if scene.startswith("crescent") and 161 <= i <= 168:
             # The arm covers faint detail in one corner. The nearby
             # spare and the falling ball remain visibly separate.
@@ -251,6 +267,18 @@ def test_spare_beside_a_clipped_ball_at_high_frame_rate(monkeypatch, scene, mirr
     events, state = _practice(monkeypatch, scene, 60, mirror=mirror, faint=True)
     assert len(prior) == 6
     expected = prior[:3] + prior[4:] if scene == "crescent" else prior
+    assert events == expected
+    assert state.catches_total == len(expected)
+    assert state.drops_total == 0
+
+
+@pytest.mark.parametrize("scene", _UPPER_EDGE)
+@pytest.mark.parametrize("mirror", [False, True])
+def test_return_above_a_clear_exit(monkeypatch, scene, mirror):
+    prior, _ = _practice(monkeypatch, scene, 24, "flight", mirror)
+    events, state = _practice(monkeypatch, scene, 24, mirror=mirror)
+    assert len(prior) == 6
+    expected = prior if scene == "high-save" else prior[:3] + prior[4:]
     assert events == expected
     assert state.catches_total == len(expected)
     assert state.drops_total == 0

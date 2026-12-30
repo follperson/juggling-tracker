@@ -15,6 +15,7 @@ from juggletrack.types import Arc
 _CONTRAST = 35  # byte levels below both neighboring pictures
 _MIN_AREA = 12  # ignore specks in the 480-pixel preview
 _Frame = tuple[float, np.ndarray]
+_Patch = tuple[float, float, bool]  # inward distance, height from top, touches border
 
 
 def _passing_patch(samples: list[_Frame], i: int, arc: Arc, x: float, tol: float,
@@ -210,6 +211,61 @@ def _stays_out(samples: list[_Frame], start: int, border: slice, duration: float
     return True
 
 
+def _returns_above_exit(
+    samples: list[_Frame], crossing: float, side: slice, rows: range, cleared: float,
+    wait: float, max_gap: float, max_dist: float,
+) -> bool:
+    """A save outside the picture can come back above the original exit."""
+    height, width = samples[0][1].shape
+    reach = round(max_dist * max(width, height))
+    # Measure inward from the edge on both sides. Leave enough room for
+    # a whole ball and its neighbors in the preceding and following frames.
+    band = slice(0, 3 * reach) if side.start == 0 else slice(-1, -3 * reach - 1, -1)
+    before = samples[0][1][:, band]
+
+    def patches(image: np.ndarray) -> list[_Patch]:
+        dark = cv2.subtract(before, image[:, band]) >= _CONTRAST
+        _, _, boxes, centers = cv2.connectedComponentsWithStats(dark.astype(np.uint8))
+        return [((u + .5) / width, (v + .5) / height, x == 0)
+                for (x, _, w, h, area), (u, v) in zip(boxes[1:], centers[1:])
+                if area >= _MIN_AREA and max(w, h) <= reach]
+
+    def neighbors(x: float, y: float, frame: list[_Patch]) -> list[int]:
+        return [j for j, (u, v, _) in enumerate(frame) if hypot(u - x, v - y) <= max_dist]
+
+    start = next(i for i, (t, _) in enumerate(samples) if t >= crossing)
+    prior = patches(samples[start][1])
+    for i in range(start + 1, len(samples) - 1):
+        t, image = samples[i]
+        if t - cleared > 2 * wait or t - samples[i - 1][0] > max_gap:
+            break
+        current = patches(image)
+        # A spare can briefly disappear at the hand and turn back in.
+        # Don't attribute a later arrival to the saved ball in that case.
+        matched: set[int] = set()
+        for x, y, _ in prior:
+            if int(y * height) in rows:
+                links = neighbors(x, y, current)
+                if len(links) != 1 or links[0] in matched:
+                    return False
+                matched.add(links[0])
+        if t >= cleared and samples[i + 1][0] - t <= max_gap:
+            for j, (x, y, edge) in enumerate(current):
+                if not edge or int(y * height) not in rows or neighbors(x, y, prior):
+                    continue
+                # Link in both directions. A neighboring ball moving past
+                # the edge cannot supply the inward step of a return.
+                following = patches(samples[i + 1][1])
+                links = neighbors(x, y, following)
+                if len(links) != 1:
+                    continue
+                u, v, rim = following[links[0]]
+                if not rim and u > x and v < y and neighbors(u, v, current) == [j]:
+                    return True
+        prior = current
+    return False
+
+
 def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: float,
                       points: list[tuple[float, float, float]], wait: float, max_gap: float,
                       max_dist: float) -> bool:
@@ -275,6 +331,8 @@ def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: flo
                 return False
         if final:
             history = samples[:i + 1]
+            if _returns_above_exit(samples, crossing, side, range(y, top), t, wait, max_gap, max_dist):
+                return False
             if not obstructed and (steady or _fixed_texture(history)):
                 return True
             if not _separate_spare(history, points, side, top, row + bottom, max_dist,
