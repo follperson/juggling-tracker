@@ -256,7 +256,7 @@ class SessionStop:
     The first Ctrl-C, SIGTERM or closed terminal sets ``requested``. The loop then ends
     after the current picture, so nothing interrupts the counter halfway. Repeats within
     a second belong to the same request. A later one raises KeyboardInterrupt, the way
-    out of a detector that hangs.
+    out of a hang, unless that is inside a single call of a C library.
     """
 
     def __init__(self) -> None:
@@ -693,6 +693,8 @@ def run_live(
                 raise SetupCancelled("Setup cancelled") from exc
         while True:
             if stop is not None and stop.requested:
+                if not frame_ts:
+                    raise SetupCancelled("Stopped before the first picture")
                 stop_reason = "keyboard_interrupt"
                 break
             if max_frames is not None and idx >= max_frames:
