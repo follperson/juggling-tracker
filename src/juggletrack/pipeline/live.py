@@ -634,7 +634,9 @@ def run_live(
             if max_frames is not None and idx >= max_frames:
                 stop_reason = "max_frames"
                 break
-            asked = perf_counter()
+            # A read that fails and is tried again is part of the wait.
+            if read_retries_left == _WEBCAM_READ_RETRIES:
+                asked = perf_counter()
             ok, frame = cap.read()
             waited = perf_counter() - asked
             if not ok:

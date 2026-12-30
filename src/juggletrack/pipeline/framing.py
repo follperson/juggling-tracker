@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections import deque
 from itertools import groupby, pairwise
 from math import gcd, hypot
-from statistics import median
 from typing import NamedTuple
 
 from juggletrack.arcs.extract import _STATIC_RUN_GAP_S
@@ -20,8 +19,8 @@ _REST_S = 1.5
 # drops are seen before the ball leaves the picture. With a quarter of the picture
 # below the hands, nearly as many are seen as with more room.
 _LOW_HANDS_Y = .85
-# With fewer pictures a second the counter loses most of the streaks that it gets right
-# at 30. Measured in docs/phone-plan.md.
+# With a newer detector the counter got 8 of 23 streaks right at 30 pictures a second, 5
+# or 6 at 20 and 0 to 5 at 15. See docs/phone-plan.md.
 _FEW_PICTURES = 20
 _RATE_WINDOW_S = 10.
 # OpenCV on a Mac waits for the next picture and skips one that came during the work.
@@ -222,15 +221,17 @@ class PictureRate:
         self._last = t
         while self._gaps and self._gaps[0][0] - self._gaps[0][1] < t - _RATE_WINDOW_S:
             self._gaps.popleft()
-        gaps = [gap for _, gap, _ in self._gaps]
-        span = sum(gaps) - max(gaps, default=0)
+        steps = sorted((gap, work) for _, gap, work in self._gaps)[:-1]
+        span = sum(gap for gap, _ in steps)
         if span < _RATE_WINDOW_S / 2:
             return None
-        rate = (len(gaps) - 1) / span
+        rate = len(steps) / span
         self.slowest = rate if self.slowest is None else min(self.slowest, rate)
         if round(rate) >= _FEW_PICTURES:
             return None
-        return FewPictures(rate, median(work for *_, work in self._gaps) > _BUSY_S)
+        # What the camera can send shows only where the computer was ready in time.
+        ready = [gap for gap, work in steps if work <= _BUSY_S]
+        return FewPictures(rate, not ready or len(ready) / sum(ready) >= _FEW_PICTURES)
 
 
 def first_leaving_throws(detections: list[Detection]) -> dict[str, float]:
