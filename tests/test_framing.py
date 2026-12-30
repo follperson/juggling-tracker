@@ -274,6 +274,54 @@ def test_faint_outer_rim_above_an_undersized_box():
             assert not any(hints)
 
 
+@pytest.mark.parametrize("obscured", [None, -3, -1])
+def test_clear_warmup_beside_a_moving_object(obscured):
+    import cv2
+
+    # At 24 fps the first two centers round in opposite directions.
+    # The first and third outlines together can confirm the ball fits.
+    # Reuse the camera buffer so those outlines must survive the next read.
+    check = FramingCheck()
+    frame = np.empty((360, 640, 3), np.uint8)
+    ink = (134,) * 3
+    for throw in range(2):
+        for k in range(-7, 8):
+            t = throw + (k + 7) / 24
+            offset = (k - 2.25) / 24
+            x, y = 320 - round(100 * offset), 7 + round(990 * offset**2)
+            frame.fill(114)
+            cv2.circle(frame, (341 + k, 13), 5, ink, -1)
+            if k != obscured:
+                cv2.circle(frame, (x, y), 4, ink, -1, cv2.LINE_AA)
+            boxes = [Detection(frame_idx=throw*15+k+7, t=t, x=x/640, y=y/360,
+                               w=8/640, h=8/360)] if k <= 0 else []
+            hint = check.preview(frame, t, boxes)
+            warn = obscured is not None and throw and k > 0
+            assert hint.startswith("Step back" if warn else "Inconclusive")
+
+
+def test_biased_early_boxes_do_not_delay_a_clipped_throw():
+    import cv2
+
+    # The early detector centers alone suggest clearance. The pixels
+    # disagree and the top of the ball crosses the border two frames later.
+    check = FramingCheck()
+    tops = [33, 23, 14, 7, 3, 0, -1, 1, 4, 9, 16]
+    bias = [1.7, .34, -.88, -.26]
+    for throw in range(2):
+        for i, top in enumerate(tops):
+            t = throw + i / 30
+            x = 320 - round(100 * (i - 5.87) / 30)
+            frame = np.full((360, 640, 3), 114, np.uint8)
+            cv2.circle(frame, (338 + i, 13), 5, (134,) * 3, -1)
+            cv2.circle(frame, (x, top + 4), 4, (134,) * 3, -1, cv2.LINE_AA)
+            boxes = [Detection(frame_idx=throw*len(tops)+i, t=t, x=x/640,
+                               y=(top+4+bias[i])/360, w=8/640, h=8/360)] if i < 4 else []
+            hint = check.preview(frame, t, boxes)
+            assert hint.startswith("Step back" if throw and i >= 4 else "Inconclusive")
+
+
+
 @pytest.mark.parametrize("peak,skip,expected", [(4, False, False), (-1, False, True), (4, True, True)])
 def test_uneven_warmup_beside_a_moving_object(peak, skip, expected):
     import cv2

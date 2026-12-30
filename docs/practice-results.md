@@ -332,6 +332,19 @@ with a peak that could be hidden between frames. Two still went
 unreported. In eight longer warm-ups with six clear throws, two
 prompted, down from four.
 
+With a nearby moving object, rounding two consecutive ball positions
+to pixels can make a clear throw look too high. If that estimate is
+uncertain and the camera cadence is steady, the warm-up now checks
+two earlier outlines spaced farther apart. Both must match the ball’s
+color and size.
+
+In the same eight six-throw simulations, one still prompted, down
+from two. In eight more with a single high throw, unnecessary prompts
+also fell from two to one. Both improvements came at 24 fps. The
+30 fps failures remained. In two simulations ending in repeated
+clipping, the prompt moved from the fourth throw to the sixth, when
+the ball had actually left the picture twice.
+
 These checks use scripted detections. Blurred edges, uneven lighting
 or inaccurate boxes can still confuse the preview. We haven't measured
 camera adjustments or setup time on physical devices.
