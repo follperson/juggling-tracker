@@ -11,8 +11,8 @@ exists, and nothing here has run on a phone. The figures date from December 2026
    computer.** That works today and includes color recovery, a second pass over
    the pictures that finds missed balls. A phone app would save only the copying.
 2. **If you want the count while you juggle, run the detector and the counting on
-   the phone.** Aim for 30 frames/s, because the counter gets few whole streaks right
-   at 15. Use no rented server. If the phone cannot keep up, count after the recording
+   the phone.** Aim for 30 frames/s, because the counter gets far fewer whole streaks
+   right at 15. Use no rented server. If the phone cannot keep up, count after the recording
    instead, which uses every frame.
 3. **Time the phone now. Build the app after a detector meets the offline beta
    criteria** in the [product roadmap](product-roadmap.md) on recordings that were
@@ -25,7 +25,7 @@ exists, and nothing here has run on a phone. The figures date from December 2026
 
 | Option | Result | Speed or delay | Video leaves the phone | Work |
 |---|---|---|---|---|
-| Phone, live | Same boxes expected. At 15 frames/s 0 to 5 of 23 streaks are right, at 30 frames/s 8, with one detector on tuning recordings | 15 frames/s likely, 30 doubtful (estimate). Catches settle after 1.5 s, drops after 2.5 s | No | App, camera, heat |
+| Phone, live | Same boxes expected. At 15 frames/s 0 to 5 of 23 streaks are right, at 30 frames/s 8, with a detector not yet adopted, on tuning recordings | 15 frames/s likely, 30 doubtful (estimate). Catches settle after 1.5 s, drops after 2.5 s | No | App, camera, heat |
 | Phone, after recording | Same boxes expected. Color recovery must be moved too for today's result | 1 to 2 minutes for each minute of video, and 2 to 3 more for color recovery (estimate) | No | App |
 | Detector on the phone, positions to a computer | As live | 50 to 150 ms more (estimate) | No. Positions need about 50 MB an hour, 16 MB compressed (estimate) | App and server |
 | Recording to a rented server | Same as a computer with the same setup | For 1 hour of video, about 20 minutes of upload at home and 2 hours on mobile (estimate) | Yes | Server, upload, deletion |
@@ -59,7 +59,8 @@ were not measured. Time is for one picture on one core of an M4 Pro.
 - The last box arithmetic is the network's final step, which turns its outputs into
   positions.
 - Use the full size if the phone keeps 30 frames/s with it. If not, try 512 x 320 or
-  the 8-bit row, then 448 x 256, before you accept fewer frames (next table).
+  the 8-bit row, then 448 x 256. No export gets more than one streak right at 15 frames/s
+  (next table). Whether 448 x 256 at 30 beats the full size at 20 is open.
   These counts do not rank 512 x 320 above the 8-bit row, and the phone may rank
   their speed differently from this computer.
 - Comparing recording by recording, the difference from the full size in catches
@@ -69,7 +70,8 @@ were not measured. Time is for one picture on one core of an M4 Pro.
   most one. This is from the five phone recordings with 377 catches, counted on
   2026-12-29 with commit 1328f28. Lower rates were counted from every different starting
   frame. "Right" is defined [below](#right-streaks-by-frame-rate). A catch must lie within
-  0.15 s of its label here, so do not compare the catches with the table above.
+  0.15 s of its label here, so do not compare the catches with those counted at commit
+  400366a.
 
   | Export | Right streaks at 30 frames/s | At 20 | At 15 | Catches found at 30 | At 15 |
   |---|---|---|---|---|---|
@@ -130,7 +132,7 @@ in brackets.
   same way: 4 of 8 as filmed, 2 at 20 frames/s and 1 at 15.
 - The current detector, with scores from 0.05, gets 1 of the 23 streaks right as filmed
   and 2 at 15 frames/s, too few to compare. Its catches fall from 253 to 169.
-- Whole-recording analysis loses as much: 6 right streaks as filmed, 4.3 at 20 frames/s and
+- Whole-recording analysis also loses streaks: 6 right as filmed, 4.3 at 20 frames/s and
   1.5 at 15. On a computer, keep analyzing every frame (`--stride 1`).
 - A real slow camera was not tried. It can blur the balls more. At 25, 20 and 12 frames/s
   the kept frames are also unevenly spaced, which a steady camera avoids.
