@@ -19,8 +19,8 @@ def helper(monkeypatch):
         def __init__(self, command):
             log.append(command)
 
-        def terminate(self):
-            log.append("terminate")
+        def kill(self):
+            log.append("kill")
 
         def wait(self):
             log.append("wait")
@@ -33,7 +33,7 @@ def helper(monkeypatch):
     monkeypatch.setattr(live.cv2, "waitKey", lambda _: -1)
     monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
     monkeypatch.setattr(live, "subprocess", SimpleNamespace(Popen=Popen))
-    monkeypatch.setattr(live, "sys", SimpleNamespace(platform="darwin", stderr=sys.stderr))
+    monkeypatch.setattr(sys, "platform", "darwin")
     return log
 
 
@@ -44,7 +44,15 @@ def test_the_helper_runs_as_long_as_the_loop(helper):
     during = []
     live.run_live(0, FakeDetector([]), max_frames=2, on_state=lambda *_: during.append(list(helper)))
     assert during == [[KEEP_ON], [KEEP_ON]]
-    assert helper == [KEEP_ON, "terminate", "wait"]
+    assert helper == [KEEP_ON, "kill", "wait"]
+
+
+def test_the_helper_starts_before_the_camera_setup(helper, monkeypatch):
+    started = []
+    monkeypatch.setattr(live.cv2, "waitKey", lambda _: ord(" "))
+    detector = SimpleNamespace(detect=lambda *_: started.append(list(helper)) or [])
+    live.run_live(0, detector, check_framing=True, max_frames=1)
+    assert started == [[KEEP_ON], [KEEP_ON]]
 
 
 def test_the_helper_ends_after_an_error(helper):
@@ -53,13 +61,13 @@ def test_the_helper_ends_after_an_error(helper):
 
     with pytest.raises(RuntimeError, match="detector broke"):
         live.run_live(0, SimpleNamespace(detect=fail))
-    assert helper == [KEEP_ON, "terminate", "wait"]
+    assert helper == [KEEP_ON, "kill", "wait"]
 
 
 @pytest.mark.parametrize(("source", "display", "platform"), [
     ("practice.mp4", True, "darwin"), (0, False, "darwin"), (0, True, "linux")])
-def test_no_helper_for_files_without_a_window_or_on_other_systems(helper, source, display, platform):
-    live.sys.platform = platform
+def test_no_helper_for_files_without_a_window_or_on_other_systems(helper, monkeypatch, source, display, platform):
+    monkeypatch.setattr(sys, "platform", platform)
     live.run_live(source, FakeDetector([]), display=display, max_frames=2)
     assert helper == []
 

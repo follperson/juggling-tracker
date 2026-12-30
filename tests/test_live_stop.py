@@ -35,6 +35,11 @@ def unhandled_signals_fail_the_test():
         signal.signal(number, handler)
 
 
+@pytest.fixture(autouse=True)
+def leave_the_screen_alone(monkeypatch):
+    monkeypatch.setattr(live, "_keep_screen_on", lambda: None)
+
+
 @pytest.fixture(scope="module")
 def practice(tmp_path_factory):
     folder = tmp_path_factory.mktemp("practice")

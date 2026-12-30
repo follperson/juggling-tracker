@@ -891,7 +891,7 @@ def run_live(
                 cv2.destroyAllWindows()
         if screen is not None:
             with suppress(KeyboardInterrupt):
-                screen.terminate()
+                screen.kill()
                 screen.wait()
         if stop is not None:
             stop.ignore_repeats()

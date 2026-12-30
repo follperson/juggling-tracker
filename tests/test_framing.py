@@ -13,6 +13,11 @@ from juggletrack.sim import CascadeParams, simulate_cascade
 from juggletrack.types import Detection
 
 
+@pytest.fixture(autouse=True)
+def leave_the_screen_alone(monkeypatch):
+    monkeypatch.setattr(live, "_keep_screen_on", lambda: None)
+
+
 @pytest.mark.parametrize("edge,cue", [("top", "Step back"), ("bottom", "Step back"),
                                       ("left", "Step back"), ("right", "Step back")])
 @pytest.mark.parametrize("fps", [15, 30, 60])
