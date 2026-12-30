@@ -320,6 +320,7 @@ def test_early_fragment_needs_an_alternating_beat_and_one_path(case):
     (85703, 13, 269, 7.425859, False),
     (62814, 45, 701, 21.845200, False),
     (62822, 28, 473, 14.191578, False),
+    (208007, 22, 392, 11.470824, False),
 ])
 def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, estimate, observed):
     from collections import defaultdict
@@ -355,6 +356,45 @@ def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, e
     else:
         # Keep the fit with the observed apex.
         assert arc.t_start < arc.apex_t() < arc.t_end < t
+
+
+@pytest.mark.parametrize("case", ["early-center", "hidden-return", "shifted-return"])
+def test_split_crossing_needs_one_approach_and_a_visible_return(case):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=208007)
+    frames = defaultdict(list)
+    if case == "early-center":
+        # A second ball is briefly visible on the short fit's path
+        # before the crossing. The two terminal fits do not change.
+        frames[316].append(Detection(frame_idx=316, t=316 / 30, x=.39959, y=.58646))
+    for d in sim.detections:
+        if d.frame_idx in (353, 354) and d.x > .5:
+            if case == "hidden-return":
+                continue
+            if case == "shifted-return":
+                # Close to the extrapolation but too far from the
+                # observed hand crossing to identify this as a rethrow.
+                d = d.model_copy(update={"x": d.x - .022})
+        frames[d.frame_idx].append(d)
+
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    tracker.preview_catches = True
+    reports = []
+    target = sim.catch_times[22]
+
+    def record(event, arc, hand):
+        if abs(event.t - target) < .14:
+            reports.append(frame)
+
+    tracker.on_catch_confirmed = record
+    for frame in range(414):
+        tracker.feed(frames[frame], frame / 30)
+        if frame == 389:
+            assert sum(abs(t - target) < .14 for t in tracker.pending_catch_times) == 2
+    assert reports == [392, 392]
 
 
 @pytest.mark.parametrize("case", ["other-ball", "release", "earlier", "second-center"])
