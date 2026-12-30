@@ -49,7 +49,7 @@ def encode(source, folder: Path) -> None:
                 container = files.enter_context(av.open(str(video), "w", format="mp4", options={
                     # Pieces of a second while it runs, an ordinary MP4 once it is closed.
                     "movflags": "empty_moov+default_base_moof+hybrid_fragmented",
-                    "frag_duration": "1000000"}))
+                    "frag_duration": "1000000", "flush_packets": "1"}))
                 stream = container.add_stream("libx264", rate=30)
                 stream.width, stream.height = width, height
                 stream.pix_fmt = "yuv420p" if width % 2 == height % 2 == 0 else "yuv444p"
