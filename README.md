@@ -213,7 +213,8 @@ python3 scripts/record_webcam.py --out ~/Movies/practice/take-01 \
 ```
 
 The helper requests 720p at 30 fps and saves a silent, unannotated `raw.mp4`.
-Without `--out`, `analyze` saves its results for this take in `outputs/take-01`.
+Without `--out`, `analyze` saves its results for this take in `outputs/take-01`,
+and `label` its pictures in `outputs/labels/take-01`.
 Press Ctrl-C once to finish a take early. Wait for the saved path before
 starting the next take. If a take ended without Ctrl-C, the first press while
 the recorder checks the video does not stop the save. A second press within a
