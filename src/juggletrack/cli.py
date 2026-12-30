@@ -1976,15 +1976,14 @@ def live(
         if out is not None:
             with _atomic_report(out / "live_session.json") as temporary:
                 if (practice.primary_runs or practice.removed or practice.has_drop_edits
-                        or check_floor_y is not None or isinstance(src, int)
+                        or check_floor_y is not None or practice.slowest_rate is not None
                         or catch_events or catch_matching != CatchMatching.time or profiles or learn_colors_for is not None):
                     report = final.model_dump()
                     if check_floor_y is not None:
                         report["check_floor_y"] = check_floor_y
-                    if isinstance(src, int):
-                        slowest = practice.slowest_rate
+                    if practice.slowest_rate is not None:
                         report["pictures_per_second"] = dict(
-                            mean=round(fps, 1), slowest_10_s=slowest and round(slowest, 1),
+                            mean=round(fps, 1), slowest_10_s=round(practice.slowest_rate, 1),
                         )
                     if practice.primary_runs:
                         report["primary_runs"] = dict(

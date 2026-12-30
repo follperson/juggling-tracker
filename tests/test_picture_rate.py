@@ -1,5 +1,6 @@
 """The hint of `live` when a webcam gives fewer pictures a second than the counter needs."""
 import json
+import signal
 from itertools import count, cycle
 from types import SimpleNamespace
 
@@ -19,7 +20,7 @@ def _feed(gaps):
     answers = [rate.feed(t, 0.)]
     for gap in gaps:
         t += gap
-        answers.append(rate.feed(t, waited=gap))
+        answers.append(rate.feed(t, worked=0.))
     return rate, answers
 
 
@@ -59,17 +60,21 @@ def test_a_few_slow_seconds_are_not_enough():
     assert not any(answers)
 
 
-def _webcam(monkeypatch, rate, work=.02, detector=None):
+def _webcam(monkeypatch, rate, work=.02, detector=None, keeps_newest=False):
     """A webcam and a clock. Each picture takes `work` seconds, and the next comes when the camera sends it."""
     work = cycle(work if isinstance(work, tuple) else [work])
-    now, left = [0.], [round(15 * rate)]
+    now, left, last = [0.], [round(15 * rate)], [0]
 
     def read():
         if not left[0]:
             return False, None
         left[0] -= 1
-        # Only a picture that comes after the call is handed over.
-        now[0] = (int(now[0] * rate + 1e-6) + 1) / rate
+        newest = int(now[0] * rate + 1e-6)
+        # OpenCV on a Mac hands over only a picture that comes after the call.
+        if not keeps_newest or newest == last[0]:
+            newest += 1
+            now[0] = newest / rate
+        last[0] = newest
         return True, np.zeros((240, 320, 3), np.uint8)
 
     def detect(frame, idx, t):
@@ -106,6 +111,27 @@ def test_live_names_the_cause_once_and_shows_it_in_the_break(monkeypatch, capsys
                      if hint else set())
 
 
+@pytest.mark.parametrize("rate,work,hint", [
+    (30, .04, ""),
+    (30, .06, "this computer is too busy and counts only 17 pictures"),
+    (10, .02, "the camera sends only 10 pictures"),
+])
+def test_the_cause_holds_for_a_webcam_that_keeps_its_newest_picture(monkeypatch, capsys, rate, work, hint):
+    live.run_live(0, _webcam(monkeypatch, rate, work, keeps_newest=True), display=False)
+    printed = capsys.readouterr().err
+    assert hint in printed and bool(hint) == bool(printed)
+
+
+def test_the_hint_costs_nothing_when_the_terminal_is_gone(monkeypatch):
+    def write(_text):
+        raise OSError("the terminal is gone")
+
+    detector = _webcam(monkeypatch, 10)
+    monkeypatch.setattr("sys.stderr", SimpleNamespace(write=write))
+    _, fps = live.run_live(0, detector, display=False)
+    assert fps == pytest.approx(10)
+
+
 def test_a_failed_read_counts_as_waiting_for_the_camera(monkeypatch, capsys):
     detector = _webcam(monkeypatch, 10)
     camera, tries = live.cv2.VideoCapture(0), count()
@@ -139,15 +165,38 @@ def test_a_slow_video_file_gives_no_hint(monkeypatch, capsys):
 @pytest.mark.parametrize("source,options,saved", [
     ("0", [], {"mean": 10., "slowest_10_s": 10.}),
     ("0", ["--catch-matching", "time"], {"mean": 10., "slowest_10_s": 10.}),
-    ("0", ["--max-frames", "3"], {"mean": 10., "slowest_10_s": None}),
+    ("0", ["--max-frames", "1"], None),
+    ("0", ["--max-frames", "45"], None),
     ("clip.mp4", [], None),
 ])
 def test_the_session_file_keeps_the_rate_of_a_webcam(monkeypatch, tmp_path, source, options, saved):
+    result, session = _live_command(monkeypatch, tmp_path, _webcam(monkeypatch, 10), source, *options)
+    assert result.exit_code == 0, result.output
+    assert session.get("pictures_per_second") == saved
+
+
+@pytest.mark.parametrize("ending", ["SIGINT", "SIGTERM", "SIGHUP", "error"])
+@pytest.mark.parametrize("last,saved", [(100, {"mean": 10., "slowest_10_s": 10.}), (20, None)])
+def test_the_rate_is_saved_however_the_session_ends(monkeypatch, tmp_path, ending, last, saved):
     detector = _webcam(monkeypatch, 10)
+    detect = detector.detect
+
+    def detect_and_end(frame, idx, t):
+        if idx == last:
+            if ending == "error":
+                raise RuntimeError("the detector failed")
+            signal.raise_signal(getattr(signal, ending))
+        return detect(frame, idx, t)
+
+    detector.detect = detect_and_end
+    _, session = _live_command(monkeypatch, tmp_path, detector, "0")
+    assert session.get("pictures_per_second") == saved
+
+
+def _live_command(monkeypatch, folder, detector, source, *options):
     monkeypatch.setattr("juggletrack.detect.yolo.YOLODetector", lambda *_, **__: detector)
-    weights = tmp_path / "best.pt"
+    weights = folder / "best.pt"
     weights.touch()
     result = CliRunner().invoke(app, ["live", source, "--no-display", "--model", str(weights),
-                                      "--out", str(tmp_path), *options])
-    assert result.exit_code == 0, result.output
-    assert json.loads((tmp_path / "live_session.json").read_text()).get("pictures_per_second") == saved
+                                      "--out", str(folder), *options])
+    return result, json.loads((folder / "live_session.json").read_text())

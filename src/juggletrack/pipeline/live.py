@@ -92,7 +92,8 @@ class PracticeScore:
     # The hand line of each streak, by its place in primary_runs. A streak that
     # only the last analysis finds has none.
     hand_lines: dict[int, float] = field(default_factory=dict)
-    # The fewest pictures a second that a webcam gave over ten seconds.
+    # The fewest pictures a second that a webcam gave over ten seconds. None for a file
+    # and for a session too short to tell.
     slowest_rate: float | None = None
     # Integers address a specific primary run. Total-only edits and streak
     # edits share a single undo order, even across breaks.
@@ -573,6 +574,7 @@ def run_live(
     framing_hint = ""
     framing_hint_t = 0.0
     pictures = PictureRate()
+    got = perf_counter()
     printed_hints: set[str] = set()
     # The hand line in every frame of the running streak.
     hand_lines: list[float] = []
@@ -696,7 +698,6 @@ def run_live(
             if read_retries_left == _WEBCAM_READ_RETRIES:
                 asked = perf_counter()
             ok, frame = cap.read()
-            waited = perf_counter() - asked
             if not ok:
                 if not is_file and read_retries_left > 0:
                     read_retries_left -= 1
@@ -704,6 +705,7 @@ def run_live(
                 stream_ended = True
                 break
             read_retries_left = _WEBCAM_READ_RETRIES
+            worked, got = asked - got, perf_counter()
             now_wall = time.monotonic()
             if t_wall0 is None:
                 # Anchor AFTER the first successful read, not before
@@ -841,7 +843,7 @@ def run_live(
                 if hands_low:
                     hud.append("Hands low, a drop can go unseen: step back")
             # The speed of a file replay does not change its count.
-            if not is_file and (few := pictures.feed(t, waited)):
+            if not is_file and (few := pictures.feed(t, worked)):
                 if few.computer_busy:
                     cause, advice = "computer", "close other programs"
                     message = f"this computer is too busy and counts only {few.per_second:.0f} pictures"

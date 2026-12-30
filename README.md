@@ -87,9 +87,10 @@ your hands. In two test videos where that happened, it also missed many catches.
 seconds, the terminal says so and names the cause, once for each: this computer is too
 busy, or the camera sends too few. The window repeats it between streaks for as long as it
 lasts. One long pause does not count. `live_session.json` keeps the average and the
-slowest ten seconds without their longest pause. In a test of 14 recordings with a newer
-detector, `live` got 8 of 23 streaks right as filmed. With pictures left out, it got 5 or
-6 right at 20 pictures a second and 0 to 5 at 15.
+slowest ten seconds without their longest pause, unless the session is under five seconds.
+In a test of 14 recordings with a newer detector, `live` got 8 of 23 streaks right as
+filmed. With pictures left out, it got 5 or 6 right at 20 pictures a second and 0 to 5 at
+15.
 
 On a new webcam, add `--check-framing` to try an experimental setup check.
 Toss one ball several times at practice height. If it repeatedly disappears

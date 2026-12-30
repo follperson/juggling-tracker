@@ -23,8 +23,7 @@ _LOW_HANDS_Y = .85
 # or 6 at 20 and 0 to 5 at 15. See docs/phone-plan.md.
 _FEW_PICTURES = 20
 _RATE_WINDOW_S = 10.
-# OpenCV on a Mac waits for the next picture and skips one that came during the work.
-# So work that takes longer than a picture of a 30 fps camera halves the rate.
+# How long a picture of a 30 fps camera lasts. Work that takes longer can cost the next one.
 _BUSY_S = 1 / 30
 
 
@@ -209,15 +208,14 @@ class PictureRate:
 
     def __init__(self) -> None:
         self._last: float | None = None
-        # The time of a picture, the gap before it, and how much of the gap went into work.
+        # The time of a picture, the gap before it, and the work in that gap.
         self._gaps: deque[tuple[float, float, float]] = deque()
         self.slowest: float | None = None
 
-    def feed(self, t: float, waited: float) -> FewPictures | None:
-        """`waited` is the part of the time since the last picture spent on reading this one."""
+    def feed(self, t: float, worked: float) -> FewPictures | None:
+        """`worked` is the time from the last picture until the loop asked for this one."""
         if self._last is not None:
-            gap = t - self._last
-            self._gaps.append((t, gap, gap - waited))
+            self._gaps.append((t, t - self._last, worked))
         self._last = t
         while self._gaps and self._gaps[0][0] - self._gaps[0][1] < t - _RATE_WINDOW_S:
             self._gaps.popleft()
