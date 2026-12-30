@@ -407,6 +407,7 @@ def test_out_help_says_it_is_a_directory(command, help_text):
     ("evening/take-01/continuation/raw.mp4", ".", "take-01-continuation"),
     ("raw.mp4", "evening/take-01", "take-01"),
     ("../raw.mp4", "evening/take-01/notes", "take-01"),
+    ("latest/raw.mp4", ".", "take-02"),
     ("evening/take-01/practice.mp4", ".", "practice"),
 ])
 def test_analyze_names_the_results_of_a_take_after_its_folder(workspace, monkeypatch, video, cwd, folder):
@@ -415,6 +416,8 @@ def test_analyze_names_the_results_of_a_take_after_its_folder(workspace, monkeyp
     _, source, dets, tmp = workspace
     where = tmp / cwd
     where.mkdir(parents=True, exist_ok=True)
+    (tmp / "take-02").mkdir()
+    (tmp / "latest").symlink_to("take-02")
     (where / video).parent.mkdir(parents=True, exist_ok=True)
     source.rename(where / video)
     monkeypatch.chdir(where)

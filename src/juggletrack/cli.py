@@ -184,7 +184,7 @@ def _result_name(video: Path) -> str:
     """The recorder calls every take raw.mp4, so only the folder tells two takes apart."""
     if video.name != "raw.mp4":
         return video.stem
-    take = Path(os.path.abspath(video)).parent
+    take = video.parent.resolve()
     if take.name == "continuation":
         return f"{take.parent.name}-continuation"
     return take.name or video.stem
