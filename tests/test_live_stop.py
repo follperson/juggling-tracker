@@ -2,7 +2,6 @@
 import json
 import os
 import signal
-import time
 from functools import cache
 from types import SimpleNamespace
 
@@ -169,32 +168,37 @@ def test_a_later_repeat_while_the_camera_closes_keeps_the_session(tmp_path, monk
 
     monkeypatch.setattr(live.cv2, "VideoCapture", open_slow_camera)
     at_picture(monkeypatch, IN_STREAK, press)
+    before(monkeypatch, RealtimeAnalyzer, "finalize", press)
     assert practice(tmp_path).exit_code == 0
     assert saved(tmp_path) == session
 
 
-def test_a_repeat_right_after_a_slow_camera_closed_keeps_the_session(
-        tmp_path, monkeypatch, practice, stopped_after):
+@pytest.mark.parametrize(("owner", "name"), [(RealtimeAnalyzer, "finalize"), (cli, "_set_aside")])
+def test_one_later_repeat_during_the_saving_keeps_the_session(
+        tmp_path, monkeypatch, practice, stopped_after, owner, name):
     session, _ = stopped_after(IN_STREAK + 1)
-    passed = 0.0
-    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + passed))
-
-    def close_slowly():
-        nonlocal passed
-        passed = 2.0
+    monkeypatch.setattr(live, "_REPEAT_S", 0)
 
     def press():
         os.kill(os.getpid(), signal.SIGINT)
-        # Two seconds pass while the camera and its window close.
-        monkeypatch.setattr(live.cv2, "destroyAllWindows", close_slowly)
 
-    monkeypatch.setattr(live.cv2, "imshow", lambda *_: None)
-    monkeypatch.setattr(live.cv2, "waitKey", lambda _: -1)
     at_picture(monkeypatch, IN_STREAK, press)
-    before(monkeypatch, RealtimeAnalyzer, "finalize", lambda: os.kill(os.getpid(), signal.SIGINT))
-    assert practice(tmp_path, "--display").exit_code == 0
-    assert passed
+    before(monkeypatch, owner, name, press)
+    assert practice(tmp_path).exit_code == 0
     assert saved(tmp_path) == session
+
+
+def test_a_second_later_repeat_gets_out_of_a_save_that_hangs(tmp_path, monkeypatch, practice):
+    (tmp_path / "live_session.json").write_text("earlier")
+    monkeypatch.setattr(live, "_REPEAT_S", 0)
+
+    def hang():
+        while True:
+            os.kill(os.getpid(), signal.SIGINT)
+
+    before(monkeypatch, cli, "_set_aside", hang)
+    assert practice(tmp_path).exit_code == 130
+    assert [(p.name, p.read_text()) for p in tmp_path.glob("*.json")] == [("live_session.json", "earlier")]
 
 
 def test_an_ignored_signal_stays_ignored(tmp_path, monkeypatch, practice, stopped_after):
@@ -213,9 +217,28 @@ def test_a_detector_error_saves_the_session_and_is_shown(tmp_path, monkeypatch, 
     at_picture(monkeypatch, IN_PAUSE, fail)
     result = practice(tmp_path)
     assert result.exit_code == 1
-    assert str(result.exception) == "out of memory"
+    assert str(result.exception) == "out of memory" and "out of memory" not in result.output
     assert saved(tmp_path) == session
     assert streaks(result) == lines != []
+
+
+@pytest.mark.parametrize(("later", "shown", "exit_code"), [
+    (OSError("disk full"), "disk full", 1),
+    (cli.typer.BadParameter("source changed"), "source changed", 2),
+    (KeyboardInterrupt(), "130", 130)])
+@pytest.mark.parametrize(("owner", "name"), [(RealtimeAnalyzer, "finalize"), (cli, "_set_aside")])
+def test_a_later_error_does_not_hide_the_one_of_the_detector(
+        tmp_path, monkeypatch, practice, owner, name, later, shown, exit_code):
+    def fail(error):
+        raise error
+
+    at_picture(monkeypatch, IN_PAUSE, lambda: fail(RuntimeError("out of memory")))
+    before(monkeypatch, owner, name, lambda: fail(later))
+    result = practice(tmp_path)
+    assert result.exit_code == exit_code
+    everything = f"{result.output}{result.exception!r}"
+    assert everything.count("RuntimeError: out of memory") == 1
+    assert everything.index("RuntimeError: out of memory") < everything.index(shown)
 
 
 def test_a_window_error_saves_the_session(tmp_path, monkeypatch, practice, stopped_after):
@@ -274,21 +297,27 @@ def test_a_signal_during_camera_setup_cancels_it(monkeypatch, number):
         live.run_live(0, FakeDetector([]), check_framing=True, stop=stop)
 
 
-def test_a_signal_closes_the_score_window(tmp_path, monkeypatch, practice, stopped_after):
+@pytest.mark.parametrize("while_the_camera_closes", [True, False])
+def test_a_signal_closes_the_score_window(tmp_path, monkeypatch, practice, stopped_after, while_the_camera_closes):
     session, _ = stopped_after(IN_STREAK)
+    monkeypatch.setattr(live, "_REPEAT_S", 0)
     titles = []
+
+    def press():
+        os.kill(os.getpid(), signal.SIGTERM)
 
     def wait(_delay):
         if titles[-1] == "juggletrack score":
-            assert titles.count("juggletrack score") == 1
-            os.kill(os.getpid(), signal.SIGTERM)
+            assert titles.count("juggletrack score") == 1 and not while_the_camera_closes
+            press()
         return -1
 
     monkeypatch.setattr(live.cv2, "imshow", lambda title, _image: titles.append(title))
     monkeypatch.setattr(live.cv2, "waitKey", wait)
     monkeypatch.setattr(live.cv2, "getWindowProperty", lambda *_: 1)
-    monkeypatch.setattr(live.cv2, "destroyWindow", lambda _: None)
-    monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
+    monkeypatch.setattr(live.cv2, "destroyWindow", lambda _: press())
+    monkeypatch.setattr(live.cv2, "destroyAllWindows", press if while_the_camera_closes else lambda: None)
+    before(monkeypatch, cli, "_set_aside", press)
     options = ["--display", "--review-score", "--max-frames", str(IN_STREAK)]
     assert practice(tmp_path, *options).exit_code == 0
     assert titles[-1] == "juggletrack score"

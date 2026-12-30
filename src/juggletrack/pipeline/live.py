@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -237,7 +238,7 @@ def _review_score(practice: PracticeScore, state: RealtimeState, stop: SessionSt
     except KeyboardInterrupt:
         pass
     finally:
-        with suppress(cv2.error):
+        with suppress(cv2.error, KeyboardInterrupt):
             cv2.destroyWindow(title)
 
 
@@ -260,26 +261,35 @@ class SessionStop:
     The first Ctrl-C, SIGTERM or closed terminal sets ``requested``. The loop then ends
     after the current picture, so nothing interrupts the counter halfway. Repeats within
     a second belong to the same request. A later one raises KeyboardInterrupt, the way
-    out of a hang, unless that is inside a single call of a C library.
+    out of a hang, unless that is inside a single call of a C library. After
+    ``forgive_one`` the next signal counts as the first again.
     """
 
     def __init__(self) -> None:
         self.requested = False
-        # The error that ended the loop, for the caller to raise once the session is saved.
+        # The error that ended the loop, until ``raise_error``.
         self.error: Exception | None = None
+        self._pressed = False
         self._quiet_until = 0.0
 
-    def ignore_repeats(self) -> None:
-        self._quiet_until = time.monotonic() + _REPEAT_S
-
     def _on_signal(self, _signum, _frame) -> None:
-        again = self.requested
+        again = self._pressed
         if again and time.monotonic() < self._quiet_until:
             return
-        self.requested = True
-        self.ignore_repeats()
+        self.requested = self._pressed = True
+        self._quiet_until = time.monotonic() + _REPEAT_S
         if again:
             raise KeyboardInterrupt
+
+    def forgive_one(self) -> None:
+        """Take the next signal as a first one, so that it does not interrupt the saving."""
+        self._pressed = False
+
+    def raise_error(self) -> None:
+        """Raise the error that ended the loop, if any. Call this once the session is saved."""
+        error, self.error = self.error, None
+        if error is not None:
+            raise error
 
     @contextmanager
     def on_signals(self) -> Iterator[None]:
@@ -294,6 +304,9 @@ class SessionStop:
         finally:
             for number, handler in previous.items():
                 signal.signal(number, handler)
+            if self.error is not None:
+                # A later error ended the command. Python shows only that one.
+                traceback.print_exception(self.error)
 
 
 class SetupCancelled(Exception):
@@ -933,7 +946,7 @@ def run_live(
                 screen.kill()
                 screen.wait()
         if stop is not None:
-            stop.ignore_repeats()
+            stop.forgive_one()
         # A file whose reads failed well short of its own reported frame
         # count likely hit a decode problem partway through, not a clean
         # end-of-stream. 90%: tolerates a handful of trailing frames a
@@ -996,4 +1009,6 @@ def run_live(
     if (review_score and display and practice is not None
             and frame_ts and stop_reason not in ("keyboard_interrupt", "error")):
         _review_score(practice, final, stop)
+        if stop is not None:
+            stop.forgive_one()
     return final, mean_fps
