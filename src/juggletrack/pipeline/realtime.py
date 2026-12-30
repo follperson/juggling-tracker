@@ -1406,6 +1406,7 @@ class RealtimeAnalyzer:
         self, fragment: _CatchObservation, full: _CatchObservation,
         flights: list[_CatchObservation], last: tuple[float, float, float],
         beat: float, crossed: bool, throws: list[_CatchObservation] | None = None,
+        landing_x: float | None = None,
     ) -> bool:
         cfg = self.cfg.analyze
         whole = full.arc
@@ -1427,7 +1428,8 @@ class RealtimeAnalyzer:
             if b.y >= full.hand_line:
                 return False
             release_x = a.x + (b.x - a.x) * (a.y - full.hand_line) / (a.y - b.y)
-            if abs(release_x - x) > cfg.resid_tol:
+            if (abs(release_x - x) > cfg.resid_tol
+                    or (landing_x is not None and abs(release_x - landing_x) > cfg.resid_tol)):
                 return False
             t = a.t + (b.t - a.t) * (a.y - full.hand_line) / (a.y - b.y)
             release = (t, release_x)
@@ -1494,15 +1496,26 @@ class RealtimeAnalyzer:
         first_t, last_t = sorted((fragment.event.t, full.event.t))
         if not (whole.t_end < before.t < first_t and last_t <= 2 * last.t - before.t + _CLOCK_EPS_S
                 and not first_t <= last.t < last_t
-                and abs(last.y - full.hand_line) <= cfg.resid_tol
                 and all(abs(last.x - o.event.x) <= cfg.resid_tol for o in (full, fragment))):
+            return False
+        # A fast descent can cross the hand between frames. Both fits
+        # and the next release must agree with that observed crossing.
+        landing_x = None
+        if last_t <= last.t and before.y < full.hand_line <= last.y:
+            fraction = (full.hand_line - before.y) / (last.y - before.y)
+            landing_x = before.x + fraction * (last.x - before.x)
+            if any(abs(landing_x - o.event.x) > cfg.resid_tol for o in (full, fragment)):
+                return False
+        elif abs(last.y - full.hand_line) > cfg.resid_tol:
             return False
         if any(last.t < d.t <= last.t + cfg.link_max_dt and d.confidence > 0
                and hypot(d.x - last.x, d.y - last.y) <= cfg.link_max_dist for d in self._buffer):
             return False
 
         contact = (last.t, full.event.x, full.hand_line)
-        return self._single_return(fragment, full, flights, contact, beat, crossed=True, throws=throws)
+        return self._single_return(
+            fragment, full, flights, contact, beat, crossed=True, throws=throws, landing_x=landing_x,
+        )
 
     def _descent_past_throw(
         self, whole: SupportedArc, tail: SupportedArc, rise: SupportedArc,
@@ -1552,10 +1565,11 @@ class RealtimeAnalyzer:
                                <= cfg.resid_tol for d in centers)):
                 return []
 
-        # At the crossing both centers went to one fit. In the frames
-        # around it each ball needs its own, independently supported path.
+        # A single frame can lose the distinction between the rising and
+        # falling balls. Trace both centers on either side of that frame.
         pairs: dict[int, tuple[Detection, Detection]] = {}
         crossing = None
+        split = False
         for i, centers in rows.items():
             if centers[0].t < rise.t_start:
                 continue
@@ -1565,10 +1579,17 @@ class RealtimeAnalyzer:
             keys = {(d.t, d.x, d.y) for d in centers}
             if len(keys) != 2:
                 return []
-            if keys <= rise._members or keys <= tail._members:
+            if keys <= rise._members or keys <= incoming:
                 if (crossing is not None or a.t > tail.t_start or a.t <= whole.apex_t()
                         or any(max(abs(d.x - rise.x_at(d.t)), abs(d.y - rise.y_at(d.t)))
                                > cfg.resid_tol for d in centers)):
+                    return []
+                # Sometimes the incoming fits take one center each at the
+                # start of the fragment. Each must fit either observation.
+                split = not keys.isdisjoint(whole._members)
+                if split and (a.t != tail.t_start or keys.isdisjoint(tail._members)
+                              or any(hypot(d.x - arc.x_at(d.t), d.y - arc.y_at(d.t)) > cfg.resid_tol
+                                     for d in centers for arc in (whole, tail))):
                     return []
                 crossing = i
             elif len(keys & rise._members) == 1 and len(keys & incoming) == 1:
@@ -1599,7 +1620,13 @@ class RealtimeAnalyzer:
         if any(not self._linked_centers(a[1], b[1]) for a, b in pairwise(after)):
             return []
         path = [d for d, _ in after]
-        if any(not self._linked_centers(a, b) or b.y <= a.y for a, b in pairwise(path)):
+        if any(not self._linked_centers(a, b) for a, b in pairwise(path)):
+            return []
+        # Allow one noisy step after a split only when the ball keeps
+        # descending over every two-frame interval.
+        pauses = [a.y - b.y for a, b in pairwise(path) if a.y >= b.y]
+        if pauses and (not split or len(pauses) > 1 or pauses[0] > cfg.resid_tol
+                       or any(b.y <= a.y for a, b in zip(path, path[2:]))):
             return []
         owners = [(d.t, d.x, d.y) in whole._members for d in path]
         return path if sum(not a and b for a, b in pairwise(owners)) >= 2 else []
