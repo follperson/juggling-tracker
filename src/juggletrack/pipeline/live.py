@@ -869,6 +869,8 @@ def run_live(
                     )
                     display = False
                     quit_pressed = False
+                    if screen is not None:
+                        screen.kill()
                 if quit_pressed:
                     stop_reason = "quit_key"
                     break

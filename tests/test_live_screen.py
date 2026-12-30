@@ -64,6 +64,17 @@ def test_the_helper_ends_after_an_error(helper):
     assert helper == [KEEP_ON, "kill", "wait"]
 
 
+def test_the_helper_ends_when_the_window_fails(helper, monkeypatch):
+    def fail(*_):
+        raise live.cv2.error("no window")
+
+    monkeypatch.setattr(live.cv2, "imshow", fail)
+    during = []
+    live.run_live(0, FakeDetector([]), max_frames=2, on_state=lambda *_: during.append(list(helper)))
+    assert during == [[KEEP_ON], [KEEP_ON, "kill"]]
+    assert helper[-1] == "wait"
+
+
 @pytest.mark.parametrize(("source", "display", "platform"), [
     ("practice.mp4", True, "darwin"), (0, False, "darwin"), (0, True, "linux")])
 def test_no_helper_for_files_without_a_window_or_on_other_systems(helper, monkeypatch, source, display, platform):
