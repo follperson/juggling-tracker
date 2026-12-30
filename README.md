@@ -106,11 +106,15 @@ follows the highest-scoring detection, which can be the wrong object. Check
 it against the full view. With no detection or a tie, the panel stays blank.
 Press `z` again to hide it.
 
-After a catch, press `p` to see the last two seconds of warm-up at half
-speed. Check for space above the ball and around your hands. During replay,
-press `j` to go back one frame or `k` to go forward one. The picture stays
-paused while you step through the throw or use `z` to zoom. Press `p` to
-return to the live camera. Without stepping, replay ends automatically.
+After a catch, press `p` to replay up to two seconds of warm-up at half
+speed. Check for space above the ball and around your hands. If setup
+detects a camera adjustment, replay tries to start in the new view.
+With only one frame in that view, it starts paused.
+
+Press `j` to step back one frame, even into the previous view, or `k` to
+go forward one. The picture stays paused while you step through the
+throw or use `z` to zoom. Press `p` to return to the live camera.
+Unpaused replay ends automatically.
 
 Replay holds up to 121 preview frames and their detail crops in memory.
 It cannot show anything outside the camera view. Returning to live or

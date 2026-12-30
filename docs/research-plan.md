@@ -249,6 +249,25 @@ showed the clipping. It could not recover missing pixels. The same check
 passed on 11 digital crops of those throws. These are repeated views of
 one recording. We have yet to measure whether people need fewer retries.
 
+After a camera adjustment, replay used to start with the older view even
+when the setup hint had cleared. It now starts at the detected change
+and looks back for earlier pictures from the same view. Pressing `j`
+can still bring back frames from before the move.
+
+In 24 simulated warm-ups a juggler adjusted the camera after two high
+tosses, made a third throw and pressed `p` after the catch. The third
+apex appeared 1.08–1.47 seconds into playback, down from 3.33 seconds.
+No picture from before the adjustment played automatically. These were
+horizontal and vertical shifts, abrupt and gradual, in both orientations
+at 24, 30 and 60 fps. A four-degree rotation and a shift against a faint
+background still replayed the earlier view in both orientations.
+
+On the familiar phone excerpts above, replay started in the new view on
+the same 5/9 and 6/9 simulated adjustments where the hint cleared.
+All ten unshifted excerpts kept their original playback. The camera
+moves and detection sequences were scripted. The times measure playback,
+not how quickly a person can set up a physical camera.
+
 Next, counterbalance setup with and without hints on portrait and landscape
 cameras. Time from preview to the first fully visible run, count retries,
 and review missed clipping and unnecessary prompts against original video.

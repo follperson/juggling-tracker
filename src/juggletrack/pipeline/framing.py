@@ -9,6 +9,8 @@ from typing import NamedTuple
 from juggletrack.arcs.extract import _STATIC_RUN_GAP_S
 from juggletrack.types import Detection, Run, run_hand_line
 
+SETUP_REPLAY_S = 2.0
+
 # An object is at rest once its boxes have stayed this close to the first one,
 # on both axes, for this long. The counter's `filter_static_detections` uses a
 # grid of the same size, but a box that shakes across a grid line can restart.
@@ -76,6 +78,7 @@ class FramingCheck:
         self._path: deque[Detection] = deque(maxlen=4)
         self._exits: deque[tuple[float, str]] = deque()
         self._last_seen: float | None = None
+        self._moved_at: float | None = None
         self._reference = None
         self._apex = None
         self._turn = None
@@ -83,23 +86,44 @@ class FramingCheck:
 
     def preview(self, frame, t: float, detections: list[Detection]) -> str:
         """Forget pre-adjustment throws without treating a moving ball as a pan."""
-        import cv2
-
         if self._reference is not None or detections:
-            gray = cv2.cvtColor(cv2.resize(frame, (200, 200)), cv2.COLOR_BGR2GRAY)
+            gray = _background(frame)
             if self._reference is not None and _background_shifted(self._reference, gray):
                 self._path.clear()
                 self._apex = None
                 self._turn = None
                 self._exits.clear()
                 self._last_seen = None
+                self._moved_at = t
                 self._reference = None
-            if self._reference is None:
+            if self._reference is None or (detections and not self._watching_throw()):
                 self._reference = gray
         message = self.feed(t, detections, frame=frame)
-        if not self._path and not self._exits and self._turn is None:
+        # Keep watching for a second camera move between throws while
+        # the replay still contains the previous view.
+        if self._moved_at is not None and t - self._moved_at > SETUP_REPLAY_S:
+            self._moved_at = None
+        if not self._watching_throw() and self._moved_at is None:
             self._reference = None
         return message
+
+    def _watching_throw(self) -> bool:
+        return bool(self._path or self._exits or self._turn is not None)
+
+    def replay_start(self, history: deque) -> int:
+        """Find the first buffered picture from the current camera position."""
+        if self._moved_at is None:
+            return 0
+        # Recognition can lag the move. Keep earlier frames until the
+        # background shows that they belong to the previous view.
+        start = next((i for i, (t, _, _) in enumerate(history) if t >= self._moved_at), 0)
+        if start == 0:
+            return 0
+        current = _background(history[start][1])
+        for i in range(start - 1, -1, -1):
+            if _background_shifted(_background(history[i][1]), current):
+                return i + 1
+        return 0
 
     def feed(self, t: float, detections: list[Detection], *, frame=None) -> str:
         detections, resting = self._at_rest.split(t, detections)
@@ -558,6 +582,12 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
         level = advances >= 3 and below and dy >= previous.dy
         returned = samples >= 3 and (turning or level)
     return _ApexStep(t, dx, dy, bottom, leading, advances, samples, returned)
+
+
+def _background(frame):
+    import cv2
+
+    return cv2.cvtColor(cv2.resize(frame, (200, 200)), cv2.COLOR_BGR2GRAY)
 
 
 def _background_shifted(reference, current) -> bool:

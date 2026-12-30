@@ -376,7 +376,7 @@ def _setup_view(
 
 
 def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) -> None:
-    from juggletrack.pipeline.framing import FramingCheck
+    from juggletrack.pipeline.framing import SETUP_REPLAY_S, FramingCheck
 
     check = FramingCheck()
     # Two seconds at up to 60 Hz. Only the optional warm-up owns this history.
@@ -404,7 +404,7 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
             # Continue reading the camera. Space must always start practice
             # on the next fresh frame, including halfway through playback.
             if playback_origin is None:
-                playback_origin = (history[0][0], t)
+                playback_origin = (history[cursor][0], t)
             if not paused:
                 first, started = playback_origin
                 target = first + (t - started) / 2
@@ -416,7 +416,7 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
             held = f"Paused   {cursor + 1}/{len(history)}" if paused else None
             preview = _setup_view(overview, held=held)
         else:
-            while history and t - history[0][0] > 2:
+            while history and t - history[0][0] > SETUP_REPLAY_S:
                 history.popleft()
             overview = _warmup_frame(frame)
             detections = detector.detect(frame, idx, t)
@@ -441,8 +441,10 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
         toggle = key in (ord("p"), ord("P"))
         if toggle and not replay:
             replay = True
-            cursor = 0
-            paused = False
+            # Start with the new view. J can still step back across the move.
+            cursor = check.replay_start(history)
+            # One new picture would otherwise flash past in a single tick.
+            paused = cursor > 0 and cursor == len(history) - 1
         elif replay and key in (ord("j"), ord("J"), ord("k"), ord("K")):
             paused = True
             delta = -1 if key in (ord("j"), ord("J")) else 1
