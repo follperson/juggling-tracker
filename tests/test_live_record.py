@@ -28,7 +28,7 @@ HINT = "the video is not being saved"
 def picture(number, size=(80, 64)):
     """Its brightness tells the pictures apart. The square is red."""
     width, height = size
-    image = np.full((height, width, 3), 2 * number, np.uint8)
+    image = np.full((height, width, 3), 2 * number % 256, np.uint8)
     image[20:40, 20:40] = (0, 0, 255)
     return image
 
@@ -82,16 +82,24 @@ def test_a_stuck_encoder_costs_pictures_but_no_time(tmp_path):
     assert all(t == pytest.approx(i / 30, abs=1e-5) for i, t in kept)
 
 
-def test_an_encoder_that_never_answers_is_given_up(tmp_path, monkeypatch):
-    monkeypatch.setattr("juggletrack.video.recording._FINISH_S", .2)
+@pytest.mark.parametrize("wait", [False, True], ids=["webcam", "file"])
+def test_an_encoder_that_stops_answering_is_given_up(tmp_path, monkeypatch, wait):
     recording = LiveRecording(tmp_path)
-    recording._encoder.send_signal(signal.SIGSTOP)
-    for i in range(40):
-        # A file waits for the encoder, but not forever.
+    for i in range(PICTURES):
         recording.add(picture(i, (1280, 720)), i, i / 30, wait=True)
-    assert recording.error == "the program that writes it does not answer"
+    while recording.lost:
+        time.sleep(.01)
+    recording._encoder.send_signal(signal.SIGSTOP)
+    monkeypatch.setattr("juggletrack.video.recording._FINISH_S", .2)
+    for i in range(PICTURES, PICTURES + 40):
+        # A file waits for the encoder, but not forever.
+        recording.add(picture(i, (1280, 720)), i, i / 30, wait=wait)
     recording.close()
+    assert recording.error == "the program that writes it does not answer"
     assert recording._encoder.wait(5) == -signal.SIGKILL
+    # The end is missing, and what was written before still plays.
+    assert recording.saved
+    assert PICTURES - 60 <= len(played(recording.video)[0]) <= PICTURES
 
 
 def test_without_a_picture_the_folder_stays_as_it_is(tmp_path):

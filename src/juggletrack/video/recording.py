@@ -97,7 +97,8 @@ class LiveRecording:
                     self._encoder.stdin.write(part)
                 self._encoder.stdin.flush()
             except OSError as exc:
-                self.error = self._reason() if isinstance(exc, BrokenPipeError) else exc.strerror or str(exc)
+                if self.error is None:
+                    self.error = self._reason() if isinstance(exc, BrokenPipeError) else exc.strerror or str(exc)
             else:
                 self._sent += 1
         try:
