@@ -181,13 +181,15 @@ def test_the_session_file_keeps_the_rate_of_a_webcam(monkeypatch, tmp_path, sour
     assert session.get("pictures_per_second") == saved
 
 
+@pytest.mark.usefixtures("unhandled_signals_fail_the_test")
 @pytest.mark.parametrize("ending", ["SIGINT", "SIGTERM", "SIGHUP", "error"])
 @pytest.mark.parametrize("last,saved", [(100, {"mean": 10., "slowest_10_s": 10.}), (20, None)])
 def test_the_rate_is_saved_however_the_session_ends(monkeypatch, tmp_path, ending, last, saved):
     detector = _webcam(monkeypatch, 10)
-    detect = detector.detect
+    detect, seen = detector.detect, []
 
     def detect_and_end(frame, idx, t):
+        seen.append(idx)
         if idx == last:
             if ending == "error":
                 raise RuntimeError("the detector failed")
@@ -196,6 +198,7 @@ def test_the_rate_is_saved_however_the_session_ends(monkeypatch, tmp_path, endin
 
     detector.detect = detect_and_end
     _, session = _live_command(monkeypatch, tmp_path, detector, "0")
+    assert seen[-1] == last
     assert session.get("pictures_per_second") == saved
 
 
