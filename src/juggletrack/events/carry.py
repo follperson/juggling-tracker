@@ -29,6 +29,7 @@ def _continuous_witness(
     max_dt: float,
     *,
     verified_approach: bool = False,
+    lift_start: float | None = None,
 ) -> bool:
     """Reject gaps, rising bounces and distinguishable competing ball paths.
 
@@ -41,7 +42,7 @@ def _continuous_witness(
             return False
         if _distance(a, b) >= 2 * tol and not (verified_approach and b.t <= candidate.t_end):
             return False
-        if b.y < a.y - tol / 2:
+        if b.y < a.y - tol / 2 and (lift_start is None or a.t < lift_start):
             return False
     for point in points:
         frame = dets[bisect_left(times, point.t) : bisect_right(times, point.t)]
@@ -73,6 +74,36 @@ def _smooth_descent(points: list[Detection], arc: Arc, tol: float) -> bool:
         if not any(math.hypot(vx - u, vy - v) * (b.t - a.t) < tol for u, v in neighbors):
             return False
     return True
+
+
+def _lift_after_pause(points: list[Detection], tol: float, max_dt: float) -> float | None:
+    """Find a level grip followed by a lift that is still speeding up.
+
+    An airborne rebound slows on its way up. Work back from the last
+    frame so a later slip or even a level finish ends the evidence.
+    """
+    start = len(points) - 1
+    later_speed = math.inf
+    while start > 0:
+        a, b = points[start - 1], points[start]
+        if b.t <= a.t:
+            return None
+        speed = (a.y - b.y) / (b.t - a.t)
+        if not 0 < speed < later_speed:
+            break
+        later_speed = speed
+        start -= 1
+
+    # Share the transition sample. Require at least three positions
+    # at rest and three rising steps, with time to see both phases.
+    if start < 2 or len(points) - start < 4:
+        return None
+    pivot = points[start]
+    if (min(pivot.t - points[0].t, points[-1].t - pivot.t) < max_dt / 2
+            or pivot.y - points[-1].y <= tol):
+        return None
+    pause = [p.y for p in points[:start + 1]]
+    return pivot.t if max(pause) - min(pause) <= tol / 2 else None
 
 
 def held_after_loss(
@@ -137,9 +168,20 @@ def held_after_loss(
             or turn.y - end.y < tol or last.t - turn.t < max_dt):
         return False
     # A rebound or a sideways deflection can still be a miss.
-    level = [p.y for p in path if p.t >= turn.t]
-    if len(level) < 3 or max(level) - min(level) > tol or arc.y_at(last.t) - last.y < FLOOR_MARGIN:
+    after_turn = path[path.index(turn):]
+    level = [p.y for p in after_turn]
+    if len(level) < 3 or arc.y_at(last.t) - last.y < FLOOR_MARGIN:
         return False
+    lift_start = None
+    if max(level) - min(level) > tol:
+        # Only a shutdown with both losses pending can use the lift.
+        # A nearby ball taking over after contact can mimic the rise.
+        if (losses or not pending or abs(last.t - now) > clock_eps_s
+                or any(len(frames[p.frame_idx]) != 1 for p in approach + path[1:])):
+            return False
+        lift_start = _lift_after_pause(after_turn, tol, max_dt)
+        if lift_start is None:
+            return False
     usual = median(level[:-1])
     sinking = last.y > min(level[-2], usual)
     current = last.t == now
@@ -162,7 +204,7 @@ def held_after_loss(
         # A small rebound can fit inside the usual height tolerance.
         # Only discount movement within the scatter of the same ball
         # in free flight. Exclude the approach, where the hand intervenes.
-        if max(level) - min(level) > tol / 2:
+        if lift_start is None and max(level) - min(level) > tol / 2:
             return False
         if sinking:
             # At shutdown a single high center can make the return to
@@ -172,7 +214,7 @@ def held_after_loss(
                 return False
             if last.y > min(level[-3], usual):
                 return False
-        if max(level) > min(level[1:]):
+        if lift_start is None and max(level) > min(level[1:]):
             free = [d for d in dets if d.t < approach[0].t and (d.t, d.x, d.y) in arc._members]
             if len({d.t for d in free}) < 4:
                 return False
@@ -190,7 +232,8 @@ def held_after_loss(
                     return False
                 sinking = False
     if not _continuous_witness(
-        approach + path[1:], dets, times, arcs, arc, tol, max_dt, verified_approach=long_steps,
+        approach + path[1:], dets, times, arcs, arc, tol, max_dt,
+        verified_approach=long_steps, lift_start=lift_start,
     ):
         return False
     # If the grip disappears and a ball emerges lower on that side,

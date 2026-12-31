@@ -451,6 +451,22 @@ confirmations kept their fits and times. A release too brief to
 distinguish from detector noise can still look like a hold. This
 result applies only to the simulation. Default matching is unchanged.
 
+If the juggler saves the second ball and lifts it to reset, the
+height change can also look like a second loss. When recording stops
+with both decisions pending, paired mode follows the ball from the
+descent through a short pause. It looks for a lift that is still
+speeding up in the last frame. A rebound normally slows as it rises.
+A gap, another visible ball on the approach or a new downward step
+keeps this check from removing the report.
+
+In 24 simulated lifts at six frame rates, false second drops fell
+from 24 to four. All four remaining cases were at 25 fps, where the
+lift slowed in the last interval. All 24 matched releases retained
+both drops. The 288 catch reports kept their original times. These
+are variations of one exercise with supplied detections. The change
+affects the final score in paired mode only. It does not advance a
+live warning or change the default counter.
+
 ## A short fall after contact (#133)
 
 At a low frame rate, the ball can touch the hand and fall out of view
