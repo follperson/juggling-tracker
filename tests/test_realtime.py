@@ -390,15 +390,15 @@ def test_debounce_absorbs_gap_in_no_overlap_cascade():
     assert without_debounce.catches_total == off_catches
 
 
-def test_realtime_module_is_cv2_free():
-    # T8: cwd="src" was relative to whatever directory pytest happened to be
-    # invoked FROM, not this test file's location -- fragile (silently
-    # wrong, not a clean failure) if the suite is ever run from elsewhere.
+@pytest.mark.parametrize("module", [
+    "juggletrack.arcs.extract", "juggletrack.pipeline.realtime", "juggletrack.analyze"])
+def test_the_counting_core_loads_no_heavy_package(module):
+    # The counting core should also start on a phone, and these three packages are too heavy for that.
+    # It takes a fresh interpreter, because other tests load all three.
     src_dir = Path(__file__).resolve().parents[1] / "src"
-    code = ("import sys; import juggletrack.pipeline.realtime; "
-            "sys.exit(1 if 'cv2' in sys.modules else 0)")
-    proc = subprocess.run([sys.executable, "-c", code], cwd=src_dir)
-    assert proc.returncode == 0, "importing realtime pulled in cv2"
+    code = f"import sys, {module}; print(*sorted({{'cv2', 'scipy', 'torch'}} & sys.modules.keys()))"
+    proc = subprocess.run([sys.executable, "-c", code], cwd=src_dir, stdout=subprocess.PIPE, text=True, check=True)
+    assert proc.stdout.split() == []
 
 
 def _three_run_stream(gap_s, noise, dropout):

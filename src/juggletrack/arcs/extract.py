@@ -13,7 +13,6 @@ from struct import pack
 from typing import Literal, NamedTuple
 
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 
 from juggletrack.arcs.fit import (
     fit_arc, points_array, record_members, values_of, x_residuals, y_residuals,
@@ -554,6 +553,8 @@ def _pair_frame(
     centers: np.ndarray, predictions: list[tuple[int, float, float]], max_dist: float,
 ) -> dict[int, tuple[int, float, float]]:
     """Maximize valid links, then minimize squared prediction error."""
+    from scipy.optimize import linear_sum_assignment  # lazy: keeps scipy out of the counting core
+
     offsets = centers[:, None] - np.asarray(predictions)[None, :, 1:]
     distance = np.hypot(offsets[:, :, 0], offsets[:, :, 1])
     valid = distance < max_dist
