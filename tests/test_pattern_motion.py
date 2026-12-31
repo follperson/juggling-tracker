@@ -16,10 +16,10 @@ from juggletrack.types import Detection
 from tests.helpers import write_test_video
 
 
-def sequence(*, mirror=False, returns=range(9), missing_center=False, fast=False, fps=30, lead=14):
+def sequence(*, mirror=False, returns=range(9), missing_center=False, fast=False, fps=30, lead=14, throws=9):
     """Sample a throw schedule given in 30 Hz ticks at the requested camera rate."""
     points = []
-    for i in range(9):
+    for i in range(throws):
         start = lead + (18 if fast else 19) * i
         high_frames, dwell, low_frames = (29, 6, 13)
         if fast:
@@ -338,6 +338,78 @@ def test_live_motion_only_resumes_in_the_original_direction(mirror, reverse):
         assert not any(labels[195:])
     else:
         assert all(label == direction for label in labels[197:])
+
+
+def _live_directions(points, fps, frames):
+    from juggletrack.pipeline.realtime import RealtimeAnalyzer
+    from juggletrack.practice.motion import MotionPreview
+
+    analyzer = RealtimeAnalyzer()
+    analyzer.preview_motion = True
+    preview = MotionPreview()
+    labels = []
+    for i in range(frames):
+        seen = [p for p in points if p.frame_idx == i]
+        t = i / fps
+        state = analyzer.feed(seen, t)
+        cue = analyzer.motion_cue if state.run_active else None
+        labels.append(preview.label(cue, t, seen, analyzer.cfg.analyze))
+    return labels
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("hidden", [False, True])
+def test_live_motion_clears_the_old_direction_before_confirming_a_reversal(mirror, hidden):
+    # Switch in midair with no empty frame. Losing sight of the new
+    # throw for one frame must not bring the old direction back.
+    fps = 29
+    cut = 4 * fps
+    points = [p for p in sequence(fps=fps, mirror=mirror) if p.frame_idx < cut]
+    for p in sequence(fps=fps, mirror=not mirror):
+        i = cut + p.frame_idx - round(2.54 * fps)
+        if i >= cut and not (hidden and i == cut + 7):
+            points.append(p.model_copy(update={"frame_idx": i, "t": i / fps}))
+
+    labels = _live_directions(points, fps, cut + 3 * fps)
+    old = "High left, low right" if mirror else "High right, low left"
+    new = "High right, low left" if mirror else "High left, low right"
+    assert labels[cut - 1] == old
+    assert not any(labels[cut + 6:cut + 49])
+    assert labels[cut + 49:cut + 65] == [new] * 16
+
+
+def test_live_motion_keeps_direction_when_a_crossing_hides_a_high_throw():
+    # Another ball travels high between the same hands in reverse.
+    # The next ordinary high throw starts on frame 166, then vanishes
+    # for seven frames while the crossing ball remains visible.
+    points = [p for p in sequence() if not (176 <= p.frame_idx < 183 and p.y < .56)]
+    points.extend(sequence(lead=159, mirror=True, returns=[], throws=1))
+    labels = _live_directions(sorted(points, key=lambda p: p.t), 30, 195)
+    assert labels[176:195] == ["High right, low left"] * 19
+
+
+@pytest.mark.parametrize("spare", [None, "adjustment", "stationary"])
+def test_live_motion_waits_for_a_low_return_before_withdrawing(spare):
+    # A single high correction appears just as the original highs
+    # disappear. The low returns continue in their original direction.
+    highs = sequence(returns=[])
+    points = [p for p in sequence() if not (137 <= p.frame_idx < 145 and p in highs)]
+    for k in range(33):
+        points.append(Detection(
+            frame_idx=137 + k, t=(137 + k) / 30,
+            x=.68 - .36 * k / 32, y=.69 - 1.35 * k * (32 - k) / 900, w=.018, h=.025,
+        ))
+    if spare == "adjustment":
+        # The spare moves sideways but stays near the same hand.
+        points.extend(Detection(
+            frame_idx=i, t=i / 30, x=.33 + .017 * (i - 141), y=.67, w=.018, h=.025,
+        ) for i in range(141, 145))
+    elif spare == "stationary":
+        points.extend(Detection(
+            frame_idx=i, t=i / 30, x=x, y=.70, w=.018, h=.025,
+        ) for i in range(141, 148) for x in (.52, .555, .59))
+    labels = _live_directions(sorted(points, key=lambda p: p.t), 30, 157)
+    assert labels[146:157] == ["High right, low left"] * 11
 
 
 @pytest.mark.parametrize("mirror", [False, True])

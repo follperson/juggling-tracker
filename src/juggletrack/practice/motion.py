@@ -45,6 +45,8 @@ class MotionCue:
     high_y: float | None = None
     high_speed_x: float = 0.0
     reversal: bool = False
+    return_end_t: float | None = None  # last observed low return, before cue expiry
+    opposing_high: bool = False
 
     def visible(self, t: float, points: list[Detection], tol: float) -> bool:
         if not self.start_t <= t < self.end_t:
@@ -71,6 +73,7 @@ class MotionPreview:
     older_points: tuple[Detection, ...] = ()
     previous_points: tuple[Detection, ...] = ()
     reversal_arc: Arc | None = None
+    withdrawn: tuple[bool, float] | None = None
 
     def label(
         self, cue: MotionCue | None, t: float, points: list[Detection], cfg: AnalyzeConfig,
@@ -96,6 +99,14 @@ class MotionPreview:
         if cue is None or not cue.visible(t, points, tol):
             return None
         if cue.pending is None and cue.hand_y is not None:
+            # A refit can briefly lose an opposing throw. A new return
+            # can restore this direction, even in the same run.
+            if cue.opposing_high:
+                self.withdrawn = (cue.high_right, t)
+            if self.withdrawn is not None and cue.return_end_t is not None:
+                direction, since = self.withdrawn
+                if direction == cue.high_right and cue.return_end_t <= since:
+                    return None
             # The high throw can vanish while a spare stays above hand
             # height. Give the throw one frame to reappear. A low return
             # moving across the screen also keeps the exchange alive.
@@ -235,6 +246,81 @@ def _high_step(
     if first is not last and _matches_travel(first, last, arc):
         return _HighStep(first, last, arc, continuous)
     return None
+
+
+def _low_return_in_view(
+    points: list[Detection], step: _HighStep, flight: PatternFlight,
+    high: float, hand: float, cfg: AnalyzeConfig,
+) -> bool:
+    """Follow a low return from the middle third toward the other hand."""
+    left, right = sorted((flight.launch_x, flight.landing_x))
+    sixth = (right - left) / 6
+    middle = (left + right) / 2
+    # A ball adjusted at one hand can make a few quick steps. Require
+    # uninterrupted travel from near the center and out of that region.
+    low = [
+        p for p in points if step.arc.t_start <= p.t <= step.last.t
+        and high <= p.y <= hand + FLOOR_MARGIN
+        and left - cfg.resid_tol <= p.x <= right + cfg.resid_tol
+    ]
+    previous: list[tuple[Detection, float | None]] = []
+    for _, group in groupby(sorted(low, key=lambda p: p.t), key=lambda p: p.frame_idx):
+        row = list(group)
+        current = []
+        for p in row:
+            start = p.x if abs(p.x - middle) <= sixth else None
+            # Use mutual nearest neighbors, including points outside the
+            # middle. Three stationary balls cannot supply a moving path.
+            match = min(previous, key=lambda pair: _distance(pair[0], p), default=None)
+            if match is not None and match[1] is not None:
+                q, origin = match
+                dx = p.x - q.x
+                expected = step.arc.bx * (p.t - q.t)
+                # A rising throw near a hand can move the right way too.
+                # The low return travels faster and mostly sideways.
+                if (p.frame_idx == q.frame_idx + 1 and p.t > q.t
+                        and dx * expected < 0 and abs(dx) > max(abs(expected), abs(p.y - q.y))
+                        and _distance(p, q) <= min(sixth, cfg.link_max_dist)
+                        and min(row, key=lambda d: _distance(d, q)) is p):
+                    start = origin
+                    if abs(p.x - start) > sixth and abs(p.x - middle) > sixth:
+                        return True
+            current.append((p, start))
+        previous = current
+    return False
+
+
+def _replaces_high(
+    upper: list[Detection], arcs: list[Arc], flight: PatternFlight, hand: float,
+    high: float, points: list[Detection], cfg: AnalyzeConfig,
+) -> bool:
+    """Find sustained upper motion between the same hands in reverse."""
+    tol = cfg.resid_tol
+    # A crossing ball can hide a continuing high throw. If we saw
+    # them together, allow the original throw to reach the hand.
+    right = flight.landing_x > flight.launch_x
+    still_up = [
+        a.t_end for a in arcs
+        if (a.bx > 0) == right and a.apex_y() <= high
+        and (times := hand_line_crossings(a, hand)) is not None and times[1] > upper[0].t
+    ]
+    for arc in arcs:
+        if (arc.bx > 0) == right or any(t >= arc.t_start for t in still_up):
+            continue
+        step = _high_step(upper, arc, tol)
+        # Use the fit for duration. Only its upper section needs to
+        # show uninterrupted travel beyond both endpoint tolerances.
+        if (step is None or not step.continuous or arc.duration() < cfg.min_duration
+                or step.last.frame_idx - step.first.frame_idx + 1 < cfg.min_points
+                or abs(step.last.x - step.first.x) <= 2 * tol):
+            continue
+        crossings = hand_line_crossings(arc, hand)
+        if crossings is not None and all(
+            abs(arc.x_at(t) - x) <= tol
+            for t, x in zip(crossings, (flight.landing_x, flight.launch_x))
+        ) and _low_return_in_view(points, step, flight, high, hand, cfg):
+            return True
+    return False
 
 
 def _separate(
@@ -526,4 +612,9 @@ def recent_motion(
         hand_y=pattern.hand_line_y, high_step=latest,
         high_y=high, high_speed_x=abs(arc.bx),
         reversal=reversal,
+        return_end_t=cue.end_t,
+        opposing_high=(
+            pending is None and latest is None
+            and _replaces_high(upper, session.arcs, flight, pattern.hand_line_y, high, points, cfg)
+        ),
     )

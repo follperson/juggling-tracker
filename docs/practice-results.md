@@ -1768,6 +1768,29 @@ from 2.70 s. With only one low return, the preview stayed blank.
 This describes motion on screen. It does not identify an exact
 pattern or change the catch count.
 
+### Clearing the old direction during a switch
+
+With `live --pattern-motion`, the preview can now go blank when it
+sees a high throw and a low return moving against the old direction.
+The low ball must travel from the middle toward the other hand.
+The preview waits for two distinct returns to show the new direction.
+Requiring movement from both balls helps keep the cue visible when
+one crossing throw briefly hides another.
+
+We simulated 32 switches without a pause at 29, 47, 53 and 60 fps.
+The old direction disappeared sooner in all 16 switches that revealed
+an exchange already in flight. The other 16 began with a single new
+launch and showed no change. Across all 32 the median time from the
+switch to the end of the last wrong cue fell from 0.60 s to 0.18 s.
+
+Of 7,560 frames after the switch, 696 showed the wrong direction
+before and 360 after. Those 336 frames went blank. All 3,644 correct
+frames stayed in place. The new direction still took a median 2.08 s
+to stay visible for half a second.
+
+These replays reused one throw schedule with scripted detections.
+We have yet to measure the effect on new performers.
+
 ## Comparing marked pattern changes with the tracker
 
 On a familiar mixed-pattern recording, the reviewer had marked 19 frames as
