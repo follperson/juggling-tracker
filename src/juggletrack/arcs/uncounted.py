@@ -13,7 +13,7 @@ import numpy as np
 from juggletrack.arcs.extract import _GRAVITY_BAND, _shared_gravity
 from juggletrack.events.catches import derive_events, landing_catches
 from juggletrack.events.handline import estimate_hand_line
-from juggletrack.types import Arc, Run, SessionResult, UncountedPart
+from juggletrack.types import Arc, PartStreak, Run, SessionResult, UncountedPart
 
 # Someone who moves the camera or walks to another place needs at least this long.
 _PAUSE_S = 2.5
@@ -56,10 +56,43 @@ def _clearly_more(most: int, shown: int) -> bool:
     return most - shown > max(1, _MAX_MISSING * most)
 
 
+def _meet(a: Run | PartStreak | UncountedPart, b: Run | PartStreak | UncountedPart) -> bool:
+    return a.start_t < b.end_t and a.end_t > b.start_t
+
+
+def shown_catches(part: UncountedPart, runs: list[Run]) -> int:
+    """The catches that ``runs`` show in this part."""
+    return sum(run.catches for run in runs if _meet(run, part))
+
+
 def lacks_catches(part: UncountedPart, runs: list[Run]) -> bool:
     """Whether ``runs`` show clearly fewer catches than this part does alone."""
-    return _clearly_more(part.catches, sum(
-        run.catches for run in runs if run.start_t < part.end_t and run.end_t > part.start_t))
+    return _clearly_more(part.catches, shown_catches(part, runs))
+
+
+def missing_streaks(part: UncountedPart, runs: list[Run]) -> list[PartStreak]:
+    """The streaks of this part of which ``runs`` show no catch."""
+    return [s for s in part.streaks
+            if s.catches and not any(run.catches and _meet(run, s) for run in runs)]
+
+
+def hidden_streaks(part: UncountedPart, runs: list[Run]) -> list[Run]:
+    """The streaks of ``runs`` that lose catches when this part is counted alone.
+
+    Two streaks from different distances in quick succession are one part, and the
+    gravity of the one hides the other.
+    """
+    return [run for run in runs if run.catches and _meet(run, part)
+            and not any(_meet(s, run) and s.catches >= run.catches for s in part.streaks)]
+
+
+def around_missing(part: UncountedPart, runs: list[Run]) -> tuple[float, float] | None:
+    """Start and end of a shorter part with only the missing streaks, None without any."""
+    missing = missing_streaks(part, runs)
+    if not missing:
+        return None
+    return (max(part.start_t, round(missing[0].start_t - _MARGIN_S, 1)),
+            min(part.end_t, round(missing[-1].end_t + _MARGIN_S, 1)))
 
 
 def _between_pauses(throws: list[Arc], result: SessionResult) -> list[tuple[float, float]]:

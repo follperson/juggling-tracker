@@ -205,12 +205,21 @@ class ColorRecoveredRun(Run):
     hand_line_y: float
 
 
+class PartStreak(BaseModel):
+    """A streak that a part of a recording shows when it is counted alone."""
+    start_t: float
+    end_t: float
+    catches: int
+
+
 class UncountedPart(BaseModel):
     """A part of a recording that shows clearly more catches when it is counted alone."""
     start_t: float
     end_t: float
     # Shown when the part is counted alone.
     catches: int
+    # Empty in files saved before this field existed.
+    streaks: list[PartStreak] = Field(default_factory=list)
 
 
 class SessionResult(BaseModel):
