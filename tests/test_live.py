@@ -323,7 +323,7 @@ def test_run_live_q_press_does_not_warn(sim_video, monkeypatch, capsys):
     sim, video = sim_video
     keys = iter([-1] * 59 + [ord("q")])
     monkeypatch.setattr(cv2, "imshow", lambda name, frame: None)
-    monkeypatch.setattr(cv2, "waitKey", lambda delay: next(keys))
+    monkeypatch.setattr(cv2, "waitKeyEx", lambda delay: next(keys))
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
 
     final, _ = run_live(str(video), FakeDetector(sim.detections), display=True)
@@ -419,7 +419,7 @@ def test_score_review_preserves_edits_when_the_window_closes(monkeypatch):
     keys = iter([ord("u"), ord("s"), -1])
     visible = iter([1, 1, 0])
     monkeypatch.setattr(cv2, "imshow", lambda *args: None)
-    monkeypatch.setattr(cv2, "waitKey", lambda _: next(keys))
+    monkeypatch.setattr(cv2, "waitKeyEx", lambda _: next(keys))
     monkeypatch.setattr(cv2, "getWindowProperty", lambda *args: next(visible))
     monkeypatch.setattr(cv2, "destroyWindow", lambda title: None)
     _review_score(score, state)
@@ -631,7 +631,7 @@ def test_live_window_adds_a_late_catch_to_the_streak_it_belongs_to(tmp_path, mon
 
     monkeypatch.setattr(live_module, "draw_live_text", lambda frame, large, small: lines.extend(small))
     monkeypatch.setattr(cv2, "imshow", lambda *_: None)
-    monkeypatch.setattr(cv2, "waitKey", press)
+    monkeypatch.setattr(cv2, "waitKeyEx", press)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
     practice = PracticeScore()
     final, _ = run_live(str(video), FakeDetector(sim.detections), practice=practice)

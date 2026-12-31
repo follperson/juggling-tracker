@@ -210,7 +210,7 @@ def practice(tmp_path, monkeypatch):
         read, times = [], []
         monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: read.append(large))
         monkeypatch.setattr(live.cv2, "imshow", lambda *_: None)
-        monkeypatch.setattr(live.cv2, "waitKey", lambda _: ord(press(read[-1]) or "x"))
+        monkeypatch.setattr(live.cv2, "waitKeyEx", lambda _: ord(press(read[-1]) or "x"))
         monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
         score = PracticeScore()
         run_live(str(video), FakeDetector(dropped + whole), practice=score,

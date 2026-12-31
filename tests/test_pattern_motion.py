@@ -206,7 +206,7 @@ def test_live_motion_waits_for_returns_and_clears_before_the_restart(
 
     monkeypatch.setattr(live, "draw_live_text", draw)
     monkeypatch.setattr(live.cv2, "imshow", lambda *_: None)
-    monkeypatch.setattr(live.cv2, "waitKey", lambda _: -1)
+    monkeypatch.setattr(live.cv2, "waitKeyEx", lambda _: -1)
     monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
     args = ["live", str(video), "--detections", str(det), "--catch-events"]
     plain, trial = tmp_path / "plain", tmp_path / "trial"

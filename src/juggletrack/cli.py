@@ -226,12 +226,14 @@ def _print_streaks(practice: PracticeScore) -> None:
     from juggletrack.pipeline.framing import no_drop_seen
 
     practice_runs = practice.primary_run_catches
+    entered = practice.primary_run_entered
     for i, run in enumerate(practice.primary_runs):
         span = f"{run.start_t:.2f}s"
         if run.last_catch_t is not None:
             span += f" to {run.last_catch_t:.2f}s"
         corrected = practice_runs[i] if practice_runs else run.catches
-        edited = f" (corrected to {corrected})" if corrected != run.catches else ""
+        edited = (f" (your count {corrected})" if entered and entered[i] else
+                  f" (corrected to {corrected})" if corrected != run.catches else "")
         # A streak can go on after a drop, so do not say that the drop ended it.
         ending = f"drops {run.drops}" if run.drops else no_drop_seen(practice.hand_lines.get(i, 0.), run.catches)
         typer.echo(f"run {i + 1}: {span}  catches {run.catches}{edited}  {ending}")
@@ -1759,7 +1761,8 @@ def live(
     display: bool = typer.Option(True, "--display/--no-display"),
     review_score: bool = typer.Option(
         False, "--review-score",
-        help="Adjust practice totals after capture stops. Press a to add a missed drop, Enter to finish.",
+        help="Adjust practice totals and streaks after capture stops. Type the real length of a streak, "
+             "press a to add a missed drop, Enter to finish.",
     ),
     check_floor_y: float | None = typer.Option(
         None, min=0, max=1,
@@ -2039,7 +2042,9 @@ def live(
             message = f"could not open source {src}"
         raise typer.BadParameter(message, param_hint="source") from exc
     practice_runs = practice.primary_run_catches
-    practice_total = final.catches_total - practice.removed
+    practice_total = practice.catch_total(final)
+    # Lengths that the person entered can add more than the other corrections removed.
+    change = practice_total - final.catches_total
     practice_drops = practice.drop_total(final)
     unsaved = None
     # Save before printing: the program that reads the output can be gone by now.
@@ -2057,7 +2062,7 @@ def live(
             enrollment["calibration_detector"] = calibration_info
         if out is not None:
             with _atomic_report(out / "live_session.json") as temporary:
-                if (practice.primary_runs or practice.removed or practice.has_drop_edits
+                if (practice.primary_runs or practice.edited
                         or check_floor_y is not None or practice.slowest_rate is not None
                         or catch_events or catch_matching != CatchMatching.time or profiles or learn_colors_for is not None):
                     report = final.model_dump()
@@ -2071,9 +2076,11 @@ def live(
                         report["primary_runs"] = dict(
                             schema_version=1, records=[r.model_dump() for r in practice.primary_runs],
                         )
-                    if practice.removed or practice.has_drop_edits:
+                    if practice.edited:
                         report["practice"] = dict(catches_total=practice_total,
-                                                  manually_removed=practice.removed)
+                                                  manually_removed=max(0, -change))
+                        if change > 0:
+                            report["practice"]["manually_added"] = change
                         if practice.has_drop_edits:
                             report["practice"]["drops_total"] = practice_drops
                         if practice.removed_drops:
@@ -2082,6 +2089,8 @@ def live(
                             report["practice"]["manually_added_drops"] = practice.added_drops
                         if practice_runs:
                             report["practice"]["primary_run_catches"] = practice_runs
+                        if practice.primary_run_entered:
+                            report["practice"]["primary_run_entered"] = practice.primary_run_entered
                     if preview is not None:
                         report["color_catch_previews"] = dict(schema_version=1, source=src,
                             clock="live_source_relative_seconds", events=preview.records, **provenance)
@@ -2143,7 +2152,7 @@ def live(
     )
     if practice.primary_runs:
         counts = [r.catches for r in practice.primary_runs]
-        typer.echo(f"Primary runs: last {counts[-1]} catches, best {max(counts)} catches")
+        typer.echo(f"Primary runs: last {counts[practice.latest]} catches, best {max(counts)} catches")
         other = getattr(final, "primary_catches_total", final.catches_total) - sum(counts)
         if other:
             typer.echo(f"Other primary catches already in the total: {other}")
@@ -2154,10 +2163,11 @@ def live(
         if practice.removed_drops:
             edits.append(f"{practice.removed_drops} manually removed")
         typer.echo(f"Practice drops: {practice_drops} ({', '.join(edits)})")
-    if practice.removed:
-        typer.echo(f"Practice total: {practice_total} catches ({practice.removed} manually removed)")
-        if practice_runs:
-            typer.echo(f"Practice runs: last {practice_runs[-1]} catches, best {max(practice_runs)} catches")
+    if change:
+        typer.echo(f"Practice total: {practice_total} catches "
+                   f"({abs(change)} manually {'added' if change > 0 else 'removed'})")
+    if practice_runs:
+        typer.echo(f"Practice runs: last {practice_runs[practice.latest]} catches, best {max(practice_runs)} catches")
     stop.raise_error()
     if unsaved is not None:
         raise typer.Exit(1)

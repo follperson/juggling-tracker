@@ -36,6 +36,12 @@ class LargeText:
     hint: str = ""
 
 
+def latest_with_catch(records: Sequence[RunRecord], corrected: Sequence[int] | None = None) -> int | None:
+    """The place of the latest streak that has a catch, by the counter or by the person."""
+    return next((i for i in reversed(range(len(records)))
+                 if records[i].catches or (corrected and corrected[i])), None)
+
+
 class LatestStreak:
     """Follows the latest streak that has a catch, running or closed."""
 
@@ -47,7 +53,7 @@ class LatestStreak:
              corrected: Sequence[int] | None = None, hints: Collection[str] = ()) -> LargeText | None:
         """``running`` is the count of the open streak, 0 without one. ``corrected`` holds the
         count of each record after the user's own corrections."""
-        last = next((i for i in reversed(range(len(records))) if records[i].catches), None)
+        last = latest_with_catch(records, corrected)
         if last is None:
             return LargeText(running, final=False) if running else None
         record = records[last]

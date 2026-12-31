@@ -33,7 +33,7 @@ from juggletrack.pipeline.draw import (
 )
 from juggletrack.pipeline.drop_timeline import DropTimeline
 from juggletrack.pipeline.framing import LeavingThrows, PictureRate, hands_too_low
-from juggletrack.pipeline.live_text import LatestStreak, dim_live_text, draw_live_text
+from juggletrack.pipeline.live_text import LatestStreak, dim_live_text, draw_live_text, latest_with_catch
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState, RunRecord
 from juggletrack.practice.motion import MotionPreview
 from juggletrack.types import Arc, CatchEvent, Detection
@@ -88,6 +88,28 @@ def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list
     return lines
 
 
+# The first is the Enter key of a number pad on a Mac.
+_ENTER = (3, 10, 13)
+_ESCAPE = 27
+# The arrow keys of a Mac.
+_LEFT, _RIGHT = 0xF702, 0xF703
+
+
+def _wait_key(delay: int) -> int:
+    """The pressed key, 255 without one. The keys of a Mac that write no character, such as
+    the arrows, keep their whole code: its low byte can be an Enter, a digit or a correction key."""
+    code = cv2.waitKeyEx(delay)
+    return code if 0xF700 <= code <= 0xF8FF else code & 0xFF
+
+
+@dataclass(frozen=True)
+class _Length:
+    """The length of a streak as the person counted it."""
+
+    run: int
+    catches: int
+
+
 @dataclass
 class PracticeScore:
     """Keep practice adjustments separate from automatic confirmations."""
@@ -99,14 +121,27 @@ class PracticeScore:
     # The fewest pictures a second that a webcam gave over ten seconds. None for a file
     # and for a session too short to tell.
     slowest_rate: float | None = None
-    # Integers address a specific primary run. Total-only edits and streak
+    # The digits of a streak length before Enter.
+    typed: str = ""
+    # When the latest digit came of a number that an open streak spoiled. Enter ends the number.
+    _early_t: float = float("-inf")
+    # The run that the keys correct, when it can be another than the latest: while a number
+    # is typed, and in the final review.
+    _chosen: int | None = None
+    # Integers take a catch from a specific primary run. Total-only edits and streak
     # edits share a single undo order, even across breaks.
-    _edits: list[int | Literal["catch", "drop", "add_drop"]] = field(default_factory=list)
+    _edits: list[int | _Length | Literal["catch", "drop", "add_drop"]] = field(default_factory=list)
+
+    @property
+    def edited(self) -> bool:
+        return bool(self._edits)
 
     @property
     def removed(self) -> int:
-        """Number of catches removed, including streak corrections."""
-        return len(self._edits) - self.removed_drops - self.added_drops
+        """Number of catches removed, including streak corrections. Lengths that the
+        person entered can add more than was removed, which makes it negative."""
+        return (self._edits.count("catch") + sum(run.catches for run in self.primary_runs)
+                - sum(self._counts))
 
     @property
     def removed_drops(self) -> int:
@@ -124,71 +159,138 @@ class PracticeScore:
         return state.drops_total + self.added_drops - self.removed_drops
 
     @property
-    def primary_run_catches(self) -> list[int] | None:
-        """Practice counts in primary record order, only for streak edits."""
-        if not any(isinstance(index, int) for index in self._edits):
-            return None
+    def _counts(self) -> list[int]:
+        """Practice counts in primary record order. An entered length replaces the count,
+        so a catch that the counter confirms later does not change it."""
         counts = [run.catches for run in self.primary_runs]
-        for index in self._edits:
-            if isinstance(index, int):
-                counts[index] -= 1
+        for edit in self._edits:
+            if isinstance(edit, _Length):
+                counts[edit.run] = edit.catches
+            elif isinstance(edit, int):
+                counts[edit] -= 1
         return counts
 
-    def _can_adjust_last(self) -> bool:
+    def catch_total(self, state: RealtimeState) -> int:
+        return max(0, state.catches_total - self.removed)
+
+    @property
+    def primary_run_catches(self) -> list[int] | None:
+        """Practice counts in primary record order, only for streak edits."""
+        return self._counts if any(isinstance(edit, (int, _Length)) for edit in self._edits) else None
+
+    @property
+    def primary_run_entered(self) -> list[bool] | None:
+        """Whether the person entered the length of each primary run, only if they did."""
+        entered = {edit.run for edit in self._edits if isinstance(edit, _Length)}
+        return [run in entered for run in range(len(self.primary_runs))] if entered else None
+
+    @property
+    def latest(self) -> int | None:
+        """The place of the primary run that the large number shows. Without any catch, the last."""
         if not self.primary_runs:
-            return False
-        return self._edits.count(len(self.primary_runs) - 1) < self.primary_runs[-1].catches
+            return None
+        latest = latest_with_catch(self.primary_runs, self._counts)
+        return len(self.primary_runs) - 1 if latest is None else latest
+
+    @property
+    def run(self) -> int | None:
+        """The place of the primary run that the keys correct."""
+        return self.latest if self._chosen is None else self._chosen
+
+    @property
+    def _catches_edited(self) -> bool:
+        return any(edit not in ("drop", "add_drop") for edit in self._edits)
+
+    @property
+    def can_shorten(self) -> bool:
+        return self.run is not None and self._counts[self.run] > 0
 
     def handle_key(self, key: int, state: RealtimeState, *, final: bool = False) -> None:
+        digit = ord("0") <= key <= ord("9")
+        if key in _ENTER:
+            self._early_t = float("-inf")
         if state.run_active:
-            return
-        if key == ord("u") and self._edits:
-            self._edits.pop()
+            if digit or self.typed:
+                self._early_t = state.t
+            # A number without Enter must not reach the next streak.
+            self.typed = ""
+        elif digit and not final and state.t - self._early_t < 1:
+            # The rest of a number that was begun before the streak closed is another number.
+            self._early_t = state.t
+        elif digit:
+            if self.run is not None and len(self.typed) < 4:
+                # A late catch can make another run the latest. The number stays with this one.
+                self._chosen = self.run
+                self.typed = str(int(self.typed + chr(key)))
+        elif self.typed:
+            # The other keys do nothing until the number is entered or gone.
+            if key in _ENTER:
+                self._edits.append(_Length(self.run, int(self.typed)))
+                self.typed = ""
+            elif key in (8, 127, ord("u")):
+                self.typed = self.typed[:-1]
+            elif key == _ESCAPE:
+                self.typed = ""
+        elif key == ord("u") and self._edits:
+            match self._edits.pop():
+                case _Length(run=run) | int(run):
+                    self._chosen = run
         elif key == ord("a") and final:
             # A break can still have a late confirmation waiting to arrive.
             self._edits.append("add_drop")
         elif key == ord("d") and self.drop_total(state) > 0:
             self._edits.append("drop")
-        elif self.removed < state.catches_total:
-            if key == ord("-"):
-                self._edits.append("catch")
-            elif key == ord("s") and self._can_adjust_last():
-                self._edits.append(len(self.primary_runs) - 1)
+        elif key in (ord("p"), ord("n"), _LEFT, _RIGHT) and final and self.primary_runs:
+            step = -1 if key in (ord("p"), _LEFT) else 1
+            self._chosen = min(max(self.run + step, 0), len(self.primary_runs) - 1)
+        elif key == ord("-") or (key == ord("s") and self.can_shorten):
+            before = self.catch_total(state)
+            self._edits.append("catch" if key == ord("-") else self.run)
+            if self.catch_total(state) == before:
+                self._edits.pop()
+        if not self.typed and not final:
+            self._chosen = None
 
     def remove_hint(self) -> str:
-        if self._can_adjust_last():
-            return "[-] catch -1  [s] last primary run & total -1"
+        if self.can_shorten:
+            return f"[-] catch -1  [s] run {self.run + 1} & total -1"
         return "[-] catch -1"
 
     def hint(self, state: RealtimeState) -> str:
-        if state.run_active or not state.catches_total:
+        if state.run_active:
             return ""
-        if not self.removed:
-            return self.remove_hint()
-        score = state.catches_total - self.removed
-        return f"Practice {score} catches"
+        if self._catches_edited:
+            return f"Practice {self.catch_total(state)} catches"
+        return self.remove_hint() if state.catches_total else ""
 
     def hints(self, state: RealtimeState) -> list[str]:
         if state.run_active:
             return []
+        if self.typed:
+            return [f"Run {self.run + 1}: {self._counts[self.run]} catches -> {self.typed}_",
+                    "[Enter] save  [Backspace] delete"]
         lines = []
         if self._edits:
-            kind = "drop" if self._edits[-1] in ("drop", "add_drop") else "catch"
-            lines.append(f"[u] undo {kind} edit")
+            last = self._edits[-1]
+            kind = ("entered length" if isinstance(last, _Length) else
+                    "drop edit" if last in ("drop", "add_drop") else "catch edit")
+            lines.append(f"[u] undo {kind}")
         if self.has_drop_edits:
             lines.append(f"Practice drops {self.drop_total(state)}")
         if self.drop_total(state) > 0:
             lines.append("[d] drop -1")
         if catch_hint := self.hint(state):
             lines.append(catch_hint)
-            if 0 < self.removed < state.catches_total:
+            if self._catches_edited and self.catch_total(state):
                 lines.append(self.remove_hint())
+        if self.run is not None:
+            lines.append(f"[0-9] real length of run {self.run + 1}")
         return lines
 
 
 def _score_view(practice: PracticeScore, state: RealtimeState) -> np.ndarray:
     """Show the editable totals alongside the automatic count after capture stops."""
-    image = np.full((356, 720, 3), (38, 29, 22), dtype=np.uint8)
+    image = np.full((432, 720, 3), (38, 29, 22), dtype=np.uint8)
     white, muted, mint = (248, 245, 239), (190, 175, 158), (182, 230, 108)
 
     def text(x, y, message, scale=.58, color=white, thickness=1):
@@ -196,8 +298,8 @@ def _score_view(practice: PracticeScore, state: RealtimeState) -> np.ndarray:
                     thickness, cv2.LINE_AA)
 
     text(32, 43, "Practice score", .84, thickness=2)
-    text(549, 42, "[Enter] Done", color=mint)
-    catches = state.catches_total - practice.removed
+    text(549, 42, "[Enter] Save" if practice.typed else "[Enter] Done", color=mint)
+    catches = practice.catch_total(state)
     drops = practice.drop_total(state)
     for x, label, value, original in (
         (32, "Catches", catches, state.catches_total),
@@ -208,17 +310,28 @@ def _score_view(practice: PracticeScore, state: RealtimeState) -> np.ndarray:
         text(x, 187, f"Automatic {original}", color=muted)
     counts = practice.primary_run_catches or [r.catches for r in practice.primary_runs]
     if counts:
-        text(32, 232, f"Primary runs    Last {counts[-1]}    Best {max(counts)}")
-    cv2.line(image, (32, 254), (688, 254), (91, 73, 60))
-    if catches:
-        text(32, 290, "[-] Remove a catch")
-        if counts and counts[-1]:
-            text(32, 328, "[s] Last run and total -1")
-    text(380, 290, "[a] Add a missed drop")
-    if drops:
-        text(380, 328, "[d] Remove a drop")
-    if practice.removed or practice.has_drop_edits:
+        run = practice.run
+        length = f"{counts[run]} -> {practice.typed}_" if practice.typed else f"{counts[run]}"
+        text(32, 232, f"Run {run + 1} of {len(counts)}:  {length}", color=mint)
+        text(32, 262, f"Automatic {practice.primary_runs[run].catches}", color=muted)
+        text(380, 262, f"Best run {max(counts)}")
+    cv2.line(image, (32, 284), (688, 284), (91, 73, 60))
+    if practice.typed:
+        text(32, 320, "[Backspace] Delete a digit")
+        return image
+    if practice.edited:
         text(494, 232, "[u] Undo last edit", color=mint)
+    if catches:
+        text(32, 320, "[-] Remove a catch")
+        if practice.can_shorten:
+            text(32, 358, "[s] This run and total -1")
+    text(380, 320, "[a] Add a missed drop")
+    if drops:
+        text(380, 358, "[d] Remove a drop")
+    if counts:
+        text(32, 396, "[0-9] Type this run's real length")
+    if len(counts) > 1:
+        text(380, 396, "[p] [n] Previous, next run")
     return image
 
 
@@ -228,10 +341,11 @@ def _review_score(practice: PracticeScore, state: RealtimeState, stop: SessionSt
     try:
         cv2.imshow(title, _score_view(practice, state))
         while stop is None or not stop.requested:
-            key = cv2.waitKey(50) & 0xFF
-            if key in (10, 13, 27) or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
+            key = _wait_key(50)
+            done = key in (*_ENTER, _ESCAPE) and not practice.typed
+            if done or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                 break
-            if key in (ord("a"), ord("d"), ord("s"), ord("-"), ord("u")):
+            if key != 255:
                 practice.handle_key(key, state, final=True)
                 cv2.imshow(title, _score_view(practice, state))
     except cv2.error as exc:
@@ -449,7 +563,7 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
         idx += 1
         try:
             cv2.imshow("juggletrack live", preview)
-            key = cv2.waitKey(1) & 0xFF
+            key = _wait_key(1)
         except cv2.error as exc:
             raise SetupCancelled("Camera setup requires a working display") from exc
         if key == ord(" "):
@@ -924,7 +1038,7 @@ def run_live(
                 # normally either way.
                 try:
                     cv2.imshow("juggletrack live", frame)
-                    key = cv2.waitKey(1) & 0xFF
+                    key = _wait_key(1)
                     quit_pressed = key == ord("q")
                     if practice is not None:
                         practice.handle_key(key, state)

@@ -763,7 +763,7 @@ def test_live_names_the_streaks_when_saving_fails(workspace, monkeypatch):
         "run 1: 1.00s to 7.00s  catches 5  no drop seen",
         "run 2: 12.00s  catches 0  drops 1",
         "2 runs, 5 catches, 1 drops @ 30 fps",
-        "Primary runs: last 0 catches, best 5 catches",
+        "Primary runs: last 5 catches, best 5 catches",
     ]
     assert result.stderr.splitlines()[-1] == "this session could not be saved: no space left on device"
 
@@ -1562,7 +1562,7 @@ def test_live_break_correction_keeps_automatic_counts(workspace, monkeypatch, co
 
     monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: frame_lines.extend(lines))
     monkeypatch.setattr(cv2, "imshow", lambda *args: None)
-    monkeypatch.setattr(cv2, "waitKey", press)
+    monkeypatch.setattr(cv2, "waitKeyEx", press)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
     result = runner.invoke(app, [*command, "--display", "--out", str(tmp)])
     assert result.exit_code == 0, result.output
@@ -1619,7 +1619,7 @@ def test_live_review_score_corrects_a_drop_first_reported_at_shutdown(tmp_path, 
             screens.append(image.tobytes())
 
     monkeypatch.setattr(cv2, "imshow", show)
-    monkeypatch.setattr(cv2, "waitKey", lambda _: next(keys) if screens else -1)
+    monkeypatch.setattr(cv2, "waitKeyEx", lambda _: next(keys) if screens else -1)
     monkeypatch.setattr(cv2, "getWindowProperty", lambda *args: 1)
     monkeypatch.setattr(cv2, "destroyWindow", lambda title: None)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
@@ -1657,7 +1657,7 @@ def test_live_review_score_records_an_added_missed_drop(tmp_path, monkeypatch):
             screens.append(image)
 
     monkeypatch.setattr(cv2, "imshow", show)
-    monkeypatch.setattr(cv2, "waitKey", lambda _: next(keys) if screens else -1)
+    monkeypatch.setattr(cv2, "waitKeyEx", lambda _: next(keys) if screens else -1)
     monkeypatch.setattr(cv2, "getWindowProperty", lambda *args: 1)
     monkeypatch.setattr(cv2, "destroyWindow", lambda title: None)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
@@ -1724,7 +1724,7 @@ def test_live_drop_correction_keeps_automatic_counts(tmp_path, monkeypatch, undo
 
     monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: frame_lines.extend(lines))
     monkeypatch.setattr(cv2, "imshow", lambda *args: None)
-    monkeypatch.setattr(cv2, "waitKey", press)
+    monkeypatch.setattr(cv2, "waitKeyEx", press)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
     result = runner.invoke(app, [*command, "--display", "--out", str(tmp_path / "display")])
     assert result.exit_code == 0, result.output
@@ -1794,7 +1794,7 @@ def test_live_corrections_stay_on_their_streak_when_late_catches_arrive(
 
     monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: frame_lines.extend(lines))
     monkeypatch.setattr(cv2, "imshow", lambda *args: None)
-    monkeypatch.setattr(cv2, "waitKey", press)
+    monkeypatch.setattr(cv2, "waitKeyEx", press)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
     result = runner.invoke(app, [
         "live", str(video), "--detections", str(dets), "--display", "--out", str(tmp_path / "out"),
