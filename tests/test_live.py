@@ -74,14 +74,14 @@ def test_hud_lines_idle_shows_totals_not_stale_current_run():
     idle = RealtimeState(t=1.0, catches_total=12, throws_total=12, drops_total=1,
                           runs_completed=2, run_active=False, catches_current_run=0)
     lines = _hud_lines(idle, run_history=[], fps=30.0)
-    assert lines == ["runs 2  catches 12  drops 1  fps 30"]
+    assert lines == ["runs 2  catches 12  drops seen 1  fps 30"]
 
 
 def test_hud_lines_active_shows_current_run_progress():
     active = RealtimeState(t=1.0, catches_total=17, throws_total=18, drops_total=1,
                             runs_completed=2, run_active=True, catches_current_run=5)
     lines = _hud_lines(active, run_history=[], fps=30.0)
-    assert lines == ["run 3  catches 5  drops 1  fps 30"]
+    assert lines == ["run 3  catches 5  drops seen 1  fps 30"]
 
 
 def test_hud_lines_includes_run_history_when_present():
@@ -596,7 +596,7 @@ def test_idle_hud_accounts_for_late_catch_without_changing_streaks():
     history = [3, 5]
     idle = RealtimeState(t=14, runs_completed=2, catches_total=9)
     assert _hud_lines(idle, history, 30) == [
-        "runs 2  catches 9  drops 0  fps 30", "history: 3, 5", "other catches: 1",
+        "runs 2  catches 9  drops seen 0  fps 30", "history: 3, 5", "other catches: 1",
     ]
     assert history == [3, 5]
     for state in (idle.model_copy(update={"catches_total": 8}),

@@ -201,11 +201,11 @@ With `--out`, drop edits save `practice.drops_total` and the applicable
 `practice.manually_added_drops` and `practice.manually_removed_drops`
 counts. They leave individual run drops and the automatic timeline intact.
 
-The automatic totals stay visible below the practice totals. Press Enter
-to finish and write any requested output. After digits, Enter saves the
-number, and the next Enter finishes. Closing the window also keeps your
-edits. This option requires a display. Ctrl-C during capture skips the
-score window.
+The automatic totals stay visible below the practice totals. `Drops seen`
+becomes `Drops` when you correct that number. Press Enter to finish and
+write any requested output. After digits, Enter saves the number, and the
+next Enter finishes. Closing the window also keeps your edits. This option
+requires a display. Ctrl-C during capture skips the score window.
 
 Between runs, `history` shows the last five completed streaks. The live
 window totals older streaks under `catches in earlier runs`. A catch that is
@@ -218,9 +218,11 @@ catch when it opens. These catches are already in the total.
 After a streak closes, the live window shows your best completed primary
 run. Stopping practice also finishes an open run. The terminal then lists
 every streak with its start, last catch, count and drops, and ends with the
-last and best primary counts. These are automatic estimates. Color recovery
-stays separate. A count that you corrected or entered shows both numbers. A
-streak with `drops 1` can still have catches after that drop.
+totals, such as `3 runs, 38 catches, 1 drop seen @ 30 fps`, and the last and
+best primary counts. These are automatic estimates: after `0 drops seen`, you
+can still have dropped a ball. Color recovery stays separate. A count that you
+corrected or entered shows both numbers. A streak with `drops 1` can still have
+catches after that drop.
 
 `live --out DIR` saves the session as `live_session.json` and prints its
 path. You can use the same folder for every practice. The new session gets
@@ -403,8 +405,9 @@ Each run gets a line. It shows `end=drop` when the tracker saw a drop, and
 it says `no drop seen`, you can still have dropped a ball: the tracker misses
 some drops, so look at the end of the run in the video. `(hands too low)` after
 it means that a dropped ball could have left the picture unseen. The marked video
-uses the same words. The list after `live` shows `drops 1` instead of `end=drop`
-and does not say when the video ended first.
+uses the same words. The total, such as `0 drops seen`, misses the same drops.
+The list after `live` shows `drops 1` instead of `end=drop` and does not say
+when the video ended first.
 
 Below each run with enough throws, a line describes them, with what stands out
 first. This example is simulated:

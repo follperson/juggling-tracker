@@ -50,12 +50,12 @@ def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list
     if state.run_active:
         main = (
             f"run {state.runs_completed + 1}  catches {state.catches_current_run}"
-            f"  drops {state.drops_total}  fps {fps:.0f}"
+            f"  drops seen {state.drops_total}  fps {fps:.0f}"
         )
     else:
         main = (
             f"runs {state.runs_completed}  catches {getattr(state, 'primary_catches_total', state.catches_total)}"
-            f"  drops {state.drops_total}  fps {fps:.0f}"
+            f"  drops seen {state.drops_total}  fps {fps:.0f}"
         )
     if hasattr(state, "supplemental_catches_total"):
         main = "primary " + main
@@ -303,7 +303,7 @@ def _score_view(practice: PracticeScore, state: RealtimeState) -> np.ndarray:
     drops = practice.drop_total(state)
     for x, label, value, original in (
         (32, "Catches", catches, state.catches_total),
-        (380, "Drops", drops, state.drops_total),
+        (380, "Drops" if practice.has_drop_edits else "Drops seen", drops, state.drops_total),
     ):
         text(x, 94, label, .68)
         text(x, 154, str(value), 1.65, mint, 3)

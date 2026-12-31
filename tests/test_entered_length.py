@@ -286,7 +286,7 @@ def words(monkeypatch):
 def test_the_score_window_shows_the_chosen_streak(words):
     score, state = practice(12, 45, other=2)
     assert words(score, state) == [
-        "[Enter] Done", "Practice score", "Catches", "Drops", "2", "59", "Automatic 2", "Automatic 59",
+        "[Enter] Done", "Practice score", "Catches", "Drops seen", "2", "59", "Automatic 2", "Automatic 59",
         "Run 2 of 2:  45", "Automatic 45", "Best run 45",
         "[-] Remove a catch", "[a] Add a missed drop", "[d] Remove a drop", "[s] This run and total -1",
         "[0-9] Type this run's real length", "[p] [n] Previous, next run"]
@@ -298,6 +298,15 @@ def test_the_score_window_shows_the_chosen_streak(words):
     first = words(score, state, "p0" + ENTER)
     assert {"49", "Run 1 of 2:  0", "Automatic 12", "Best run 47"} < {*first}
     assert not any("[s]" in line for line in first)
+
+
+def test_a_corrected_number_of_drops_is_no_longer_only_what_was_seen(words):
+    score, state = practice(12)
+    for keys, label, total in (("", "Drops seen", "1"), ("-", "Drops seen", "1"), ("a", "Drops", "2"),
+                               ("d", "Drops", "1"), ("uu", "Drops seen", "1")):
+        said = words(score, state, keys)
+        assert [line for line in said if line.startswith("Drops")] == [label]
+        assert {total, "Automatic 1"} < {*said}
 
 
 def test_undo_in_the_score_window_shows_the_streak_that_it_changes(words):
