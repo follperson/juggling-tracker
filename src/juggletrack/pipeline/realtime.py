@@ -1468,9 +1468,10 @@ class RealtimeAnalyzer:
     def _one_landing_past_throw(
         self, fragment: _CatchObservation, full: _CatchObservation,
         flights: list[_CatchObservation], current_throws: list[_CatchObservation] | None,
-        *, preview: bool = False,
+        *, mode: Literal["confirm", "preview", "preview_with_pending"],
     ) -> bool:
         """Two fits keep exchanging a descent after it crosses a known throw."""
+        use_pending = mode == "preview_with_pending"
         tail, whole = fragment.arc, full.arc
         cfg = self.cfg.analyze
         if not (isinstance(whole, SupportedArc) and isinstance(tail, SupportedArc)
@@ -1481,7 +1482,7 @@ class RealtimeAnalyzer:
                 and self._now >= tail.t_end):
             return False
         shared_frame = len({t for t, _, _ in tail._members}) < len(tail._members)
-        if (not preview or shared_frame) and self._now < tail.t_end + cfg.link_max_dt:
+        if (not use_pending or shared_frame) and self._now < tail.t_end + cfg.link_max_dt:
             return False
         # A single rethrow cannot rule out another ball held in the hand.
         # Require three consecutive, alternating launches in an established
@@ -1489,7 +1490,7 @@ class RealtimeAnalyzer:
         launches = [o for o in self._issued_flights["throw"]
                     if isinstance(o.arc, SupportedArc)
                     and o.arc.t_start < o.arc.apex_t() < o.arc.t_end]
-        if preview and launches and current_throws:
+        if use_pending and launches and current_throws:
             # The confirmation delay can leave recent beats out of the
             # history. A new supporting throw must already be visible
             # before the long fit ends and have samples across its apex.
@@ -1501,7 +1502,7 @@ class RealtimeAnalyzer:
                             and not any(self._same_members(k.arc, o.arc)
                                         for k in self._issued_flights["throw"]))
         throws = sorted((o for o in launches if o.event.t < whole.t_end), key=lambda o: o.event.t)
-        if preview and not shared_frame:
+        if use_pending and not shared_frame:
             # Before the next throw spans its apex, the falling ball and
             # the opposing throw can already be traced across each other.
             prior = [o for o in throws if o.event.t < tail.t_start]
@@ -1537,9 +1538,10 @@ class RealtimeAnalyzer:
             whole, tail, rise.arc, older.arc, previous.arc, following.arc,
         )
         if traced is None:
-            # For scoring, require confirmed launches and a return through
-            # the hand line. The preview can use a shorter history.
-            if preview or full.event.t > self._now - self.cfg.freeze_s + _CLOCK_EPS_S:
+            # Confirmation has already applied this cycle's horizon. At
+            # finalize that includes the last catches still in the preview.
+            # Keep requiring confirmed launches and a witnessed return.
+            if mode != "confirm":
                 return False
             path = self._crossing_between_frames(
                 fragment, full, rise.arc, (older.arc, previous.arc, following.arc),
@@ -1551,14 +1553,14 @@ class RealtimeAnalyzer:
             path, late_split, both_in_fragment = traced
         # Additional preview evidence is only for the overlap where the
         # short fit includes both centers at the crossing.
-        if preview and not both_in_fragment:
+        if use_pending and not both_in_fragment:
             return False
         if following.event.t >= whole.t_end and not both_in_fragment:
             return False
         if both_in_fragment:
             catches = self._issued_flights["catch"]
             if not self._regular_cascade_support(full, catches):
-                if not preview or not self._preview_catch_rhythm(full, previous, flights, catches):
+                if not use_pending or not self._preview_catch_rhythm(full, previous, flights, catches):
                     return False
         if not self._regular_cascade_support(launch, throws[:-3]):
             # An earlier launch can be observed only on its rise. Allow
@@ -1884,9 +1886,11 @@ class RealtimeAnalyzer:
                 or self._one_landing_before_return(observations[i], observations[j], observations)
                 or self._one_landing_past_throw(
                     observations[i], observations[j], observations, current_throws,
+                    mode="preview" if preview else "confirm",
                 )
                 or (preview and self._one_landing_past_throw(
-                    observations[i], observations[j], observations, current_throws, preview=True,
+                    observations[i], observations[j], observations, current_throws,
+                    mode="preview_with_pending",
                 ))
             ):
                 keep.remove(i)
