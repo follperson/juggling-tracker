@@ -1481,27 +1481,39 @@ class RealtimeAnalyzer:
                 and rise.arc.t_start < whole.apex_t() < tail.t_start < rise.arc.apex_t()
                 and rise.arc.apex_t() < tail.t_end <= rise.arc.t_end
                 and all(self._regular_cascade_support(throws[i], throws[:i])
-                        for i in (-3, -2, -1))):
+                        for i in (-2, -1))):
             return False
         beat = following.event.t - rise.event.t
-        path = self._descent_past_throw(
+        traced = self._descent_past_throw(
             whole, tail, rise.arc, older.arc, previous.arc, following.arc,
         )
-        if not path:
+        if traced is None:
             return False
+        path, late_split = traced
+        if not self._regular_cascade_support(launch, throws[:-3]):
+            # An earlier launch can be observed only on its rise. Allow
+            # that interrupted observation to restore a missing beat when
+            # the incoming catch also agrees with the confirmed catch rhythm.
+            if not (late_split and self._regular_cascade_support(full, self._issued_flights["catch"])
+                    and any(self._regular_cascade_support(launch, [*throws[:-3], old])
+                            for old in self._issued_flights["throw"]
+                            if isinstance(old.arc, SupportedArc) and old.event.t < launch.event.t
+                            and old.arc.t_start < old.arc.t_end <= old.arc.apex_t())):
+                return False
 
-        # Both estimates must point to the same frame interval at the
-        # hand, either just before or just after the last visible center.
+        # Both estimates must fall within one frame of the last center.
         before, last = path[-2:]
         first_t, last_t = sorted((fragment.event.t, full.event.t))
+        straddled = first_t <= last.t < last_t
         if not (whole.t_end < before.t < first_t and last_t <= 2 * last.t - before.t + _CLOCK_EPS_S
-                and not first_t <= last.t < last_t
+                and (late_split or not straddled)
                 and all(abs(last.x - o.event.x) <= cfg.resid_tol for o in (full, fragment))):
             return False
-        # A fast descent can cross the hand between frames. Both fits
-        # and the next release must agree with that observed crossing.
-        landing_x = None
-        if last_t <= last.t and before.y < full.hand_line <= last.y:
+        # Compare the next release with the measured center when the fits
+        # straddle the last sample, or with the measured hand crossing
+        # when consecutive centers bracket it.
+        landing_x = last.x if straddled else None
+        if first_t <= last.t and before.y < full.hand_line <= last.y:
             fraction = (full.hand_line - before.y) / (last.y - before.y)
             landing_x = before.x + fraction * (last.x - before.x)
             if any(abs(landing_x - o.event.x) > cfg.resid_tol for o in (full, fragment)):
@@ -1520,12 +1532,12 @@ class RealtimeAnalyzer:
     def _descent_past_throw(
         self, whole: SupportedArc, tail: SupportedArc, rise: SupportedArc,
         older: SupportedArc, previous: SupportedArc, following: SupportedArc,
-    ) -> list[Detection]:
-        """Trace two separate centers on both sides of one ambiguous frame."""
+    ) -> tuple[list[Detection], bool] | None:
+        """Trace two separate centers and mark a split within the shorter fit."""
         cfg = self.cfg.analyze
         incoming = whole._members | tail._members
         if not incoming.isdisjoint(rise._members):
-            return []
+            return None
         # Count every visible center, even far from the two extrapolated
         # paths. A second incoming ball can have a different early velocity.
         others = older._members | previous._members | following._members
@@ -1547,7 +1559,7 @@ class RealtimeAnalyzer:
                         or hypot(d.x - previous.x_at(d.t), d.y - previous.y_at(d.t)) > cfg.link_max_dist
                         or hypot(d.x - whole.x_at(d.t), d.y - whole.y_at(d.t)) <= cfg.resid_tol
                         or hypot(d.x - tail.x_at(d.t), d.y - tail.y_at(d.t)) <= cfg.resid_tol):
-                    return []
+                    return None
                 last_previous = d
                 continue
             rows.setdefault(d.frame_idx, []).append(d)
@@ -1563,7 +1575,7 @@ class RealtimeAnalyzer:
                     or any(p[0] == t for p in previous._members)
                     or not any(hypot(d.x - previous.x_at(t), d.y - previous.y_at(t))
                                <= cfg.resid_tol for d in centers)):
-                return []
+                return None
 
         # A single frame can lose the distinction between the rising and
         # falling balls. Trace both centers on either side of that frame.
@@ -1574,62 +1586,76 @@ class RealtimeAnalyzer:
             if centers[0].t < rise.t_start:
                 continue
             if len(centers) != 2 or centers[0].t != centers[1].t:
-                return []
+                return None
             a, b = centers
             keys = {(d.t, d.x, d.y) for d in centers}
             if len(keys) != 2:
-                return []
+                return None
             if keys <= rise._members or keys <= incoming:
-                if (crossing is not None or a.t > tail.t_start or a.t <= whole.apex_t()
+                if (crossing is not None or a.t >= whole.t_end or a.t <= whole.apex_t()
                         or any(max(abs(d.x - rise.x_at(d.t)), abs(d.y - rise.y_at(d.t)))
                                > cfg.resid_tol for d in centers)):
-                    return []
+                    return None
                 # Sometimes the incoming fits take one center each at the
                 # start of the fragment. Each must fit either observation.
                 split = not keys.isdisjoint(whole._members)
-                if split and (a.t != tail.t_start or keys.isdisjoint(tail._members)
+                if a.t > tail.t_start and (
+                    len(keys & whole._members) != 1 or len(keys & tail._members) != 1
+                    or not keys.isdisjoint(whole._members & tail._members)
+                ):
+                    return None
+                if split and (keys.isdisjoint(tail._members)
                               or any(hypot(d.x - arc.x_at(d.t), d.y - arc.y_at(d.t)) > cfg.resid_tol
                                      for d in centers for arc in (whole, tail))):
-                    return []
+                    return None
                 crossing = i
             elif len(keys & rise._members) == 1 and len(keys & incoming) == 1:
                 pairs[i] = (a, b) if (a.t, a.x, a.y) in incoming else (b, a)
 
         if crossing is None:
-            return []
+            return None
         end = max(rows)
         support = max(3, cfg.min_points)
         if end - crossing < support or rows[end][0].t != tail.t_end:
-            return []
+            return None
         start = crossing - support
         if any(i not in pairs for i in range(start, end + 1) if i != crossing):
-            return []
+            return None
         if any(pairs[i][0].y >= pairs[i][1].y for i in range(start, crossing)):
-            return []
+            return None
+
+        def vertical_progress(
+            centers: list[Detection], direction: int, *, allow_pause: bool,
+        ) -> bool:
+            if any(not self._linked_centers(a, b) for a, b in pairwise(centers)):
+                return False
+            steps = [direction * (b.y - a.y) for a, b in pairwise(centers)]
+            pauses = [step for step in steps if step <= 0]
+            return not pauses or (allow_pause and len(pauses) == 1 and pauses[0] >= -cfg.resid_tol
+                                  and all(a + b > 0 for a, b in pairwise(steps)))
+
+        # A split inside the shorter fit can obscure one noisy step of
+        # the opposing rise. Require progress over each two-frame span.
         up = [pairs[i][1] for i in range(start, crossing)]
-        if any(not self._linked_centers(a, b) or a.y <= b.y for a, b in pairwise(up)):
-            return []
+        late_split = split and rows[crossing][0].t > tail.t_start
+        if not vertical_progress(up, -1, allow_pause=late_split):
+            return None
         if (pairs[crossing + 1][1].y >= up[-1].y
                 or any(not self._linked_centers(a, d) or not self._linked_centers(d, b)
                        for a, b in zip(pairs[crossing - 1], pairs[crossing + 1])
                        for d in rows[crossing])):
-            return []
+            return None
         after = [pairs[i] for i in range(crossing + 1, end + 1)]
         if any(a.y <= b.y for a, b in after):
-            return []
+            return None
         if any(not self._linked_centers(a[1], b[1]) for a, b in pairwise(after)):
-            return []
+            return None
         path = [d for d, _ in after]
-        if any(not self._linked_centers(a, b) for a, b in pairwise(path)):
-            return []
-        # Allow one noisy step after a split only when the ball keeps
-        # descending over every two-frame interval.
-        pauses = [a.y - b.y for a, b in pairwise(path) if a.y >= b.y]
-        if pauses and (not split or len(pauses) > 1 or pauses[0] > cfg.resid_tol
-                       or any(b.y <= a.y for a, b in zip(path, path[2:]))):
-            return []
+        rising_pause = any(a.y <= b.y for a, b in pairwise(up))
+        if not vertical_progress(path, 1, allow_pause=split and not rising_pause):
+            return None
         owners = [(d.t, d.x, d.y) in whole._members for d in path]
-        return path if sum(not a and b for a, b in pairwise(owners)) >= 2 else []
+        return (path, late_split) if sum(not a and b for a, b in pairwise(owners)) >= 2 else None
 
     def _paired_indices(self, observations: list[_CatchObservation],
                         candidates: list[int] | range) -> list[int]:
