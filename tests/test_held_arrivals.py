@@ -100,3 +100,116 @@ def test_a_nearby_spare_cannot_supply_the_end_of_a_previous_descent():
         rows.append(d)
     result = analyze_detections(rows, AnalyzeConfig(recover_noisy_flights=True))
     assert all(abs(c.t - sim.catch_times[21]) > .14 for c in reported_catches(result))
+
+
+@pytest.mark.parametrize(("noise", "count"), [(0, 58), (.001, 59)])
+def test_interrupted_cascade_keeps_witnessed_catches_without_counting_the_airborne_ball(noise, count):
+    sim = simulate_cascade(60, fps=50, include_held=True, noise=noise, seed=7239)
+    rows = [d for d in sim.detections if d.frame_idx % 5 == 4 and d.t <= 27.81]
+    before = analyze_detections(rows)
+    result = analyze_detections(rows, AnalyzeConfig(recover_noisy_flights=True))
+    assert not result.drops
+    assert len(result.runs) == 1
+    run = result.runs[0]
+    assert run.end_reason == "video_end"
+    assert run.catches == count
+    old = reported_catches(before)
+    events = reported_catches(result)
+    assert len(old) == (33 if noise else 0)
+    assert len(events) == count
+    assert result.meta["noisy_flights_recovered"] == count - len(old)
+    arcs = {a.id: a for a in result.arcs}
+    assert len(arcs) == count + 1
+    assert set(run.arc_ids) == set(arcs)
+    for event in old:
+        assert event in events
+        assert arcs[event.arc_id] in before.arcs
+    for i, event in enumerate(events):
+        assert event.t == pytest.approx(sim.catch_times[i], abs=.14)
+        apex = sim.throw_times[i] + sim.params.flight_s / 2
+        assert arcs[event.arc_id].apex_t() == pytest.approx(apex, abs=.10)
+    # The last flight continues beyond the cut. The preceding ball is
+    # seen in the hand just once, so only keep it if already counted.
+    pending, = set(arcs) - {c.arc_id for c in events}
+    assert arcs[pending].t_end == rows[-1].t
+    assert arcs[pending].apex_t() > sim.catch_times[-3]
+    assert all(c in old for c in events if abs(c.t - sim.catch_times[-2]) < .14)
+
+
+@pytest.mark.parametrize("case", [
+    "missing", "fall", "spare", "wider", "slip", "smaller", "mixed", "replacement", "early", "rising", "disjoint",
+])
+def test_interrupted_cascade_does_not_credit_an_unwitnessed_landing(case):
+    sim = simulate_cascade(60, fps=50, include_held=True, drop_at_throw=57 if case == "fall" else None)
+    rows = []
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if d.frame_idx % 5 != 4 or d.t > 27.81:
+            continue
+        if case == "missing" and d.t == 27.78 and ball == 1:
+            continue
+        if case in {"wider", "slip"}:
+            # A larger spare can take over immediately or one frame
+            # after the original ball touches the hand and slips away.
+            change = sim.catch_times[0] if case == "wider" else 1.68
+            wide = ball == 1 and d.t > change
+            d = d.model_copy(update={"w": .043 if wide else .025, "h": .025})
+        if case == "disjoint":
+            # The spare is consistently larger than every incoming box,
+            # despite ordinary variation in the incoming ball.
+            side = .030
+            if ball == 1:
+                side = .035 if d.frame_idx // 5 % 2 else .025
+                if d.t > sim.catch_times[0]:
+                    side = .042
+            d = d.model_copy(update={"w": side, "h": side})
+        if case == "rising":
+            # A switch before the apex must not set its own tolerance.
+            side = .043 if ball == 1 and d.t >= .98 else .030
+            d = d.model_copy(update={"w": side, "h": side})
+        if case == "early":
+            # The last descent sample already belongs to a larger spare.
+            side = .043 if ball == 1 and d.t >= 1.58 else .030
+            d = d.model_copy(update={"w": side, "h": side})
+        if case == "replacement":
+            # The spare varies in size during its later flights. Those
+            # boxes cannot establish how much the original ball varied.
+            side = .030
+            if ball == 1 and d.t > sim.catch_times[0]:
+                side = .039
+                if d.y < .595:
+                    side += .005 if d.frame_idx // 5 % 2 else -.005
+            d = d.model_copy(update={"w": side, "h": side})
+        if case == "mixed":
+            # The other two props change shape as they rotate. Their
+            # variation cannot justify a size jump in the first ball.
+            side = .038 if d.frame_idx // 5 % 2 else .026
+            if ball == 1:
+                side = .030 if d.t <= sim.catch_times[0] else .039
+            d = d.model_copy(update={"w": side, "h": side})
+        if case == "smaller":
+            w, h = .025, .025
+            if ball == 1 and d.t <= sim.catch_times[0]:
+                w, h = (.025, .043) if d.frame_idx // 5 % 2 else (.043, .025)
+            d = d.model_copy(update={"w": w, "h": h})
+        if case == "spare":
+            # A different prop takes the place of the descending ball.
+            wide = ball == 1 and d.t > sim.catch_times[57]
+            d = d.model_copy(update={"w": .06 if wide else .03, "h": .015 if wide else .03})
+        rows.append(d)
+    cfg = AnalyzeConfig(recover_noisy_flights=True)
+    result = analyze_detections(rows, cfg)
+    assert "noisy_flights_recovered" not in result.meta
+    target = 27.25 if case in {"missing", "fall", "spare"} else 1.60
+    assert all(abs(c.t - target) > .14 for c in reported_catches(result))
+    if case == "fall":
+        assert len(result.drops) == 1
+
+
+def test_interrupted_cascade_allows_recurring_box_sizes():
+    sim = simulate_cascade(60, fps=50, include_held=True)
+    rows = [
+        d.model_copy(update={"w": (16 + d.frame_idx % 3) / 640, "h": 17 / 480})
+        for d in sim.detections if d.frame_idx % 5 == 4 and d.t <= 27.81
+    ]
+    result = analyze_detections(rows, AnalyzeConfig(recover_noisy_flights=True))
+    assert [c.t for c in reported_catches(result)] == pytest.approx(sim.catch_times[:58], abs=.14)
