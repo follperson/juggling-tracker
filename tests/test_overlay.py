@@ -36,8 +36,6 @@ def test_overlay_writes_decodable_video(tmp_path, setup):
         assert sum(1 for _ in reader.frames()) == n_frames
 
 
-@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
-                    reason="encoded frame timestamps require FFmpeg")
 def test_overlay_imports_nothing_from_the_current_folder(tmp_path, setup, monkeypatch):
     _sim, video, session, _n_frames = setup
     (tmp_path / "av.py").write_text("raise SystemExit('wrong file')")
@@ -48,6 +46,8 @@ def test_overlay_imports_nothing_from_the_current_folder(tmp_path, setup, monkey
     assert (tmp_path / "overlay.mp4").exists()
 
 
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+                    reason="encoded frame timestamps require FFmpeg")
 def test_overlay_playback_preserves_a_camera_stall(tmp_path):
     from juggletrack.data.review import _source_frame_pts
     from juggletrack.types import SessionResult
