@@ -345,6 +345,27 @@ def test_sparse_crossings_with_jitter_keep_the_original_contact_times():
     assert [c.t for c in after] == pytest.approx(sim.catch_times[:len(after)], abs=.14)
 
 
+def test_sparse_retry_recovers_the_prefix_before_an_uncertain_exchange():
+    sim = simulate_cascade(n_throws=60, noise=.0005, seed=2973)
+    rows = [d for d in sim.detections if d.frame_idx % 4 == 0]
+    ordinary = analyze_detections(rows)
+    retry = analyze_detections(rows, RECOVERY)
+    assert len(reported_catches(ordinary)) == 7
+    assert retry.drops == ordinary.drops
+    assert len(retry.runs) == 1
+    reports = reported_catches(retry)
+    # The 49th descent extends beyond the repeated support on both legs.
+    # Keep the earlier rethrows and stop before the uncertain landing.
+    assert len(reports) == 48
+    arcs = {a.id: a for a in retry.arcs}
+    for i, event in enumerate(reports):
+        assert event.t == pytest.approx(sim.catch_times[i], abs=.14)
+        arc = arcs[event.arc_id]
+        flight = scheduled_flight(sim.params, i, sim.throw_times[i], caught=True)
+        for t in (arc.t_start, arc.apex_t(), arc.t_end):
+            assert (arc.x_at(t), arc.y_at(t)) == pytest.approx(flight.pos(t, sim.params), abs=.002)
+
+
 @pytest.mark.parametrize("case", ["slip", "raised", "inside", "spare", "stray", "pause", "cut"])
 def test_sparse_retry_leaves_uncertain_cascades_alone(case):
     sim = simulate_cascade(n_throws=60)

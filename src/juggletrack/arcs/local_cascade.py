@@ -343,7 +343,9 @@ def recover_sparse_cascade(
     if prefix is None or prefix.arcs != group.arcs[:len(prefix.arcs)]:
         return None
     if replace:
-        if prefix.arcs == group.arcs[:-3] and len(prefix.arcs) > result.runs[0].catches:
+        # Keep the verified prefix when a later exchange has insufficient
+        # evidence. The final three launches still need later rethrows.
+        if result.runs[0].catches < len(prefix.arcs) <= len(group.arcs) - 3:
             return prefix
         return None
 

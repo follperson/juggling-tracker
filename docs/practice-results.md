@@ -749,9 +749,15 @@ retry now checks sideways reach and both box dimensions at contact.
 A ball can also fall inside that reach after a higher throw. When the
 tops vary more than the vertical fit error, the retry abstains.
 
-Only five of 48 repeats with position noise improved across four
-noise levels, three seeds and four sampling offsets. Neither familiar
-recording from [#42](https://github.com/follperson/juggling-tracker/issues/42)
+The first retry improved five of 48 repeats with position noise
+across four noise levels, three seeds and four sampling offsets.
+It discarded the whole replacement if one later landing lacked
+support. Keeping the verified catches up to that point improved one
+more repeat. With noise of 0.0005, seed 2973 and offset zero, the first
+48 catches matched instead of none, and all seven unsupported reports
+disappeared. The other 47 repeats were unchanged. These are simulations.
+
+Neither familiar recording from [#42](https://github.com/follperson/juggling-tracker/issues/42)
 changed at strides one through six. Both still returned zero at stride
 six. Use a smaller stride when possible. Default and live counts are
 unchanged.
