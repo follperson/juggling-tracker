@@ -203,10 +203,11 @@ def test_a_second_later_repeat_gets_out_of_a_save_that_hangs(tmp_path, monkeypat
 
 def test_an_ignored_signal_stays_ignored(tmp_path, monkeypatch, practice, stopped_after):
     """nohup starts the command with SIGHUP ignored, so that practice goes on."""
+    session, _ = stopped_after(IN_STREAK)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     at_picture(monkeypatch, BEFORE_CATCHES, lambda: os.kill(os.getpid(), signal.SIGHUP))
     practice(tmp_path, "--max-frames", str(IN_STREAK))
-    assert saved(tmp_path) == stopped_after(IN_STREAK)[0]
+    assert saved(tmp_path) == session
 
 
 def test_a_detector_error_saves_the_session_and_is_shown(tmp_path, monkeypatch, practice, stopped_after):

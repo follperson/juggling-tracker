@@ -24,8 +24,11 @@ setup, the commands, and the output files.
 
 ## Checks
 
-- CI runs `uv run pytest -q` and `uv run ruff check src tests scripts` on
-  Python 3.12. `.python-version` pins the same interpreter locally.
+- CI runs the tests of `uv run pytest -q` and `uv run ruff check src tests scripts`
+  on Python 3.12. `.python-version` pins the same interpreter locally.
+- CI splits the tests over several machines. `uv run pytest -q --part 2/5` runs the
+  tests of the check `part 2/5`. The check `test` appears when all parts have ended
+  and passes only when all of them passed.
 - CI renders CLI output in color. Reproduce a CLI assertion that fails only in
   CI with `FORCE_COLOR=1`.
 
