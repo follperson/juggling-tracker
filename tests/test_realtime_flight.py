@@ -321,6 +321,7 @@ def test_early_fragment_needs_an_alternating_beat_and_one_path(case):
     (62814, 45, 701, 21.845200, False),
     (62822, 28, 473, 14.191578, False),
     (208007, 22, 392, 11.470824, False),
+    (208016, 13, 269, 7.452720, False),
 ])
 def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, estimate, observed):
     from collections import defaultdict
@@ -395,6 +396,46 @@ def test_split_crossing_needs_one_approach_and_a_visible_return(case):
         if frame == 389:
             assert sum(abs(t - target) < .14 for t in tracker.pending_catch_times) == 2
     assert reports == [392, 392]
+
+
+@pytest.mark.parametrize("case", ["opposing-rise", "separate-incoming", "shifted-return"])
+def test_split_inside_fragment_requires_both_paths_and_a_centered_return(case):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=208016)
+    frames = defaultdict(list)
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if case == "opposing-rise" and d.frame_idx == 215 and ball == 3:
+            continue
+        if case == "shifted-return" and d.frame_idx in (231, 232) and ball == 2:
+            d = d.model_copy(update={"x": d.x - .024})
+        frames[d.frame_idx].append(d)
+    if case == "separate-incoming":
+        # A second incoming flight is visible on the short fit's early path.
+        for i in range(195, 198):
+            t = i / 30
+            dt = t - 208.02 / 30
+            frames[i].append(Detection(frame_idx=i, t=t, x=.5024 - .184 * dt,
+                                       y=.358 + 1.112 * dt**2))
+
+    analyzer = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    analyzer.preview_catches = True
+    target = sim.catch_times[13]
+    reports = []
+
+    def record(event, arc, hand):
+        if abs(event.t - target) < .14:
+            reports.append((frame, event.t))
+
+    analyzer.on_catch_confirmed = record
+    for frame in range(291):
+        analyzer.feed(frames[frame], frame / 30)
+        if frame == 266:
+            assert sum(abs(t - target) < .14 for t in analyzer.pending_catch_times) == 2
+    assert [frame for frame, _ in reports] == [269, 269]
+    assert [t for _, t in reports] == pytest.approx([7.433145, 7.452720])
 
 
 @pytest.mark.parametrize("case", ["other-ball", "release", "earlier", "second-center"])
