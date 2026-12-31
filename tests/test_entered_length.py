@@ -302,7 +302,8 @@ def test_the_score_window_shows_the_chosen_streak(words):
 
 def test_a_corrected_number_of_drops_is_no_longer_only_what_was_seen(words):
     score, state = practice(12)
-    for keys, label, total in (("", "Drops seen", "1"), ("a", "Drops", "2"), ("d", "Drops", "1"), ("uu", "Drops seen", "1")):
+    for keys, label, total in (("", "Drops seen", "1"), ("-", "Drops seen", "1"), ("a", "Drops", "2"),
+                               ("d", "Drops", "1"), ("uu", "Drops seen", "1")):
         said = words(score, state, keys)
         assert [line for line in said if line.startswith("Drops")] == [label]
         assert {total, "Automatic 1"} < {*said}
