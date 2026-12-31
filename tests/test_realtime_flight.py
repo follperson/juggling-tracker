@@ -342,10 +342,17 @@ def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, e
             reports.append((frame, event.t, arc))
 
     analyzer.on_catch_confirmed = confirmed
+    progress = []
     for frame in range(issue_frame + 22):
-        analyzer.feed(frames[frame], frame / 30)
+        state = analyzer.feed(frames[frame], frame / 30)
+        progress.append(state.catches_total + len(analyzer.pending_catch_times))
         if frame == issue_frame - 3:
             assert sum(abs(t - target) < .14 for t in analyzer.pending_catch_times) == 1
+    if seed in (208007, 208016):
+        # These later crossings lack two centers in the short fit. Removing
+        # a preview before the usual decision makes apparent progress fall.
+        before_decision = progress[issue_frame - 15:issue_frame - 6]
+        assert before_decision == sorted(before_decision)
     assert len(reports) == 1
     issued, t, arc = reports[0]
     assert issued == issue_frame
@@ -396,10 +403,17 @@ def test_paired_traces_both_centers_taken_by_the_short_fit(case):
 
     expected = 1 if case == "paired" else 2
     analyzer.on_catch_confirmed = confirmed
+    previews = []
     for frame in range(205):
         analyzer.feed(frames[frame], frame / 30)
-        if frame == 185:
-            assert sum(abs(t - target) < .14 for t in analyzer.pending_catch_times) == expected
+        previews.append(sum(abs(t - target) < .14 for t in analyzer.pending_catch_times))
+    assert previews[185] == expected
+    if case == "paired":
+        assert next(frame for frame, count in enumerate(previews) if count) == 143
+        assert previews[143:188] == [1] * 45
+    else:
+        # A broken evidence chain cannot merge the two previews early.
+        assert previews[167:188] == [2] * 21
     assert [issued for issued, _, _ in reports] == [188] * expected
     if case == "paired":
         _, estimate, arc = reports[0]

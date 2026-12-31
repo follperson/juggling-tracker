@@ -987,6 +987,33 @@ incorrectly confirmed four. Both previewed 273 of 289 catches. Median
 time from the scripted landing to the first preview rose from 62 to
 105 ms. Readability during practice on a new camera remains untested.
 
+### One pending catch at a crossing
+
+With `live --preview-catches --catch-matching paired`, a rising ball
+can cross a descending one and make the same landing appear twice
+on the pending line. The extra hint can disappear before confirmation,
+leaving the saved count correct even though the display jumped.
+
+When a short fit contains both centers at the crossing, the preview
+can now use throws seen on both sides of their peak and one preceding
+landing observed across the hand line. The flights must still show
+one descent, a single return and a regular alternating rhythm. The
+extra evidence affects only the preview.
+
+In a [simulated cascade](../tests/test_realtime_flight.py) at 30 fps,
+one landing appeared twice for 18 of the 45 frames before confirmation.
+It now appears once throughout. The first hint still arrives on
+frame 143 and the catch still confirms on frame 188. Only this replay
+changed in 24 noisy simulations. Frames showing duplicate hints fell from
+90 to 72. All 1,353 matched catches kept their paths, estimated times
+and confirmation frames.
+
+Two visible simultaneous catches kept both hints in a separate control.
+A completely hidden second ball can produce the same observations as
+one catch. In that case, the preview loses the second hint and the
+tracker still confirms only one catch. The default display is unchanged.
+These simulations do not measure readability during practice.
+
 ## Repeated catches when the same flight is fitted again
 
 Live mode fits the last eight seconds again about ten times a second. The
