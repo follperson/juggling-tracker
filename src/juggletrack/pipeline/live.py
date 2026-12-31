@@ -123,7 +123,7 @@ class PracticeScore:
     slowest_rate: float | None = None
     # The digits of a streak length before Enter.
     typed: str = ""
-    # When the latest digit of a number that was begun too early came.
+    # When the latest digit came of a number that an open streak spoiled. Enter ends the number.
     _early_t: float = float("-inf")
     # The run that the keys correct, when it can be another than the latest: while a number
     # is typed, and in the final review.
@@ -207,11 +207,13 @@ class PracticeScore:
 
     def handle_key(self, key: int, state: RealtimeState, *, final: bool = False) -> None:
         digit = ord("0") <= key <= ord("9")
+        if key in _ENTER:
+            self._early_t = float("-inf")
         if state.run_active:
+            if digit or self.typed:
+                self._early_t = state.t
             # A number without Enter must not reach the next streak.
             self.typed = ""
-            if digit:
-                self._early_t = state.t
         elif digit and not final and state.t - self._early_t < 1:
             # The rest of a number that was begun before the streak closed is another number.
             self._early_t = state.t

@@ -152,12 +152,13 @@ To fix a score between runs, focus the live window.
   digit. The other correction keys do nothing until you press Enter. Digits
   without Enter are not saved. As with all of these keys, a streak must have
   closed, about two seconds after its last flight. If you begin a number
-  before that, all of it is ignored. Wait a second and type it again.
+  before that, all of it is ignored. Press Enter and type it again.
 - Press `s` to subtract one from that streak and the practice total. The large
   number follows. The window shows the last five practice runs and your
   adjusted best. A run at zero stays at zero.
-- Press `-` to remove one catch from the session total alone. It counts in
-  addition to a length that you enter, also when the total already shows 0.
+- Press `-` to remove one catch from the session total alone. At 0 it does
+  nothing. Catches that you removed with `-` and a length that you enter later
+  both count, even if the total already shows 0.
 - Press `d` to subtract one false drop from the practice total. It belongs to
   no streak, so the large words stay as they are.
 - Press `u` to undo the latest correction, even during a later break.

@@ -188,10 +188,34 @@ def test_a_number_begun_before_the_streak_closes_is_saved_whole_or_not_at_all(ga
 def test_a_second_after_the_digits_that_came_too_early_a_number_counts_again():
     score, state = practice(45)
     press(score, state.model_copy(update={"t": 99.9, "run_active": True}), "4")
-    press(score, state.model_copy(update={"t": 100.1}), "7" + ENTER)
-    assert not score.edited
+    press(score, state.model_copy(update={"t": 100.1}), "7")
     press(score, state.model_copy(update={"t": 101.2}), "47" + ENTER)
     assert score.primary_run_catches == [47]
+
+
+def test_enter_ends_the_number_that_came_too_early():
+    """Nothing was saved, so the person types it again at once."""
+    score, state = practice(45)
+    press(score, state.model_copy(update={"t": 99.9, "run_active": True}), "4")
+    press(score, state.model_copy(update={"t": 100.1}), "7" + ENTER)
+    assert not score.edited
+    press(score, state.model_copy(update={"t": 100.3}), "47" + ENTER)
+    assert score.primary_run_catches == [47]
+
+
+def test_a_streak_between_two_digits_spoils_the_number():
+    score, state = practice(45)
+    press(score, state, "1")
+    score.handle_key(255, state.model_copy(update={"t": 100.2, "run_active": True}))
+    press(score, state.model_copy(update={"t": 100.4}), "47" + ENTER)
+    assert not score.edited
+
+
+def test_removed_catches_and_an_entered_length_both_count():
+    score, state = practice(3)
+    press(score, state, "----" + "0" + ENTER)      # the fourth does nothing, the total is 0
+    score.primary_runs = records(3, 40)
+    assert score.catch_total(state.model_copy(update={"catches_total": 43})) == 43 - 3 - 3
 
 
 def test_after_a_late_catch_the_keys_follow_the_large_number():
