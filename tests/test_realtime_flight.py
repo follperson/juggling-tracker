@@ -366,6 +366,101 @@ def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, e
         assert arc.t_start < arc.apex_t() < arc.t_end < t
 
 
+@pytest.mark.parametrize("seed, throw, issue, replace_hint, estimate", [
+    # Both centers on the longer fit, then one center on each fit.
+    (831038, 37, 593, 575, 18.218603),
+    (831040, 24, 419, 404, 12.379044),
+])
+@pytest.mark.parametrize("case", ["single", "restart", "earlier", "default"])
+def test_paired_follows_two_balls_through_one_shared_frame(
+    seed, throw, issue, replace_hint, estimate, case,
+):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=seed)
+    frames = defaultdict(list)
+    for d in sim.detections:
+        if case == "restart" and d.frame_idx < (398 if seed == 831038 else 222):
+            continue
+        frames[d.frame_idx].append(d)
+    if case == "restart":
+        # A fresh hand height can put the opposite landing just below
+        # the line. It still belongs to the other hand.
+        estimate = 18.218602 if seed == 831038 else 12.378189
+    if case == "earlier":
+        # Evidence for another approach before either incoming fit starts.
+        start = 515 if seed == 831038 else 339
+        x = .64 if seed == 831038 else .36
+        end = sim.catch_times[throw] + .035
+        hand = .404 if seed == 831038 else .596
+        launch = (start - 5) / 30
+        for i in range(start - 5, start):
+            t = i / 30
+            frames[i].append(Detection(
+                frame_idx=i, t=t, x=x + (hand - x) * (t - launch) / (end - launch),
+                y=.65 + (t - launch) * (t - end),
+            ))
+
+    mode = "flight" if case == "default" else "paired"
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching=mode))
+    tracker.preview_catches = True
+    reports = []
+    target = sim.catch_times[throw]
+
+    def record(event, arc, hand_line):
+        if abs(event.t - target) < .14:
+            reports.append((frame, event.t))
+
+    tracker.on_catch_confirmed = record
+    pending, progress = [], []
+    for frame in range(issue + 10):
+        state = tracker.feed(frames[frame], frame / 30)
+        pending.append(sum(abs(t - target) < .14 for t in tracker.pending_catch_times))
+        progress.append(state.catches_total + len(tracker.pending_catch_times))
+
+    single = case in ("single", "restart")
+    assert len(reports) == (1 if single else 2)
+    assert reports[0] == pytest.approx((issue, estimate))
+    if single:
+        assert pending[replace_hint - 1] == 2
+        assert pending[replace_hint:issue] == [1] * (issue - replace_hint)
+        assert pending[issue] == 0
+        # Credit for another visible landing replaces the extra hint.
+        window = progress[replace_hint - 1:issue + 1]
+        assert window == sorted(window)
+
+
+@pytest.mark.parametrize("case", ["extended", "held", "fall"])
+def test_paired_preserves_other_motion_near_a_shared_frame(case):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    seed, throw, issue = (831038, 37, 593) if case == "extended" else (831040, 24, 419)
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=seed)
+    frames = defaultdict(list)
+    for d in sim.detections:
+        frames[d.frame_idx].append(d)
+    if case == "extended":
+        # An earlier launch gets absorbed into the long fit.
+        frames[514].append(Detection(frame_idx=514, t=514 / 30, x=.6, y=.65))
+    elif case == "held":
+        for i in range(373, 375):
+            frames[i].append(Detection(frame_idx=i, t=i / 30, x=.51, y=.627 - .001 * (i - 373)))
+    else:
+        for i in range(373, 376):
+            frames[i].append(Detection(frame_idx=i, t=i / 30, x=.507, y=.663 + .034 * (i - 373)))
+
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    reports = []
+    tracker.on_catch_confirmed = lambda event, arc, hand_line: reports.append(event.t)
+    for frame in range(issue + 10):
+        tracker.feed(frames[frame], frame / 30)
+    assert sum(abs(t - sim.catch_times[throw]) < .14 for t in reports) == 2
+
+
 @pytest.mark.parametrize("case", ["clear", "nudge", "earlier", "extra", "fall", "hesitation"])
 def test_paired_traces_a_second_fit_starting_just_before_the_peak(case):
     from collections import defaultdict
