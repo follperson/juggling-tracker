@@ -1393,6 +1393,28 @@ All 11 reports on unfinished flights were unchanged. A completely
 hidden second arrival can still go uncounted. These results cover
 one simulated exercise. Default matching is unchanged.
 
+### When the tracker starts a second path near the peak
+
+In experimental `live --catch-matching paired`, one throw can look
+like two catches if another ball crosses it on the way up. Paired
+mode now checks for a continuous descent, a separate rising ball
+and one rethrow from the receiving hand. Keep filming through the
+rethrow. Stopping early can still leave both reports in the score.
+
+In a simulated cascade (60 throws, 30 fps, noise 0.008, seed 831022),
+the score fell from 58 to 57. All 57 matched catches kept their
+original paths and times. Three were still missing. For the 20.050 s
+catch, the longer path kept its 20.024 s estimate at frame 647.
+The discarded estimate of 20.040 s was closer in time. Two pending
+catches appeared for 30 frames instead of 42, so the preview can
+still overcount before it corrects itself.
+
+Across 24 simulations (seeds 831001–831024), duplicate reports fell
+from three to two. All 1,341 matches and 10 unsupported reports were
+unchanged. A second arrival hidden throughout the crossing could
+still be missed. This result covers simulated throws in paired mode.
+Default matching still counted this landing twice.
+
 ### When two different colors land close together
 
 If the last throw of a streak disappears into a neighboring flight, try
