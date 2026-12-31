@@ -1503,7 +1503,7 @@ class RealtimeAnalyzer:
         self, fragment: _CatchObservation, full: _CatchObservation,
         flights: list[_CatchObservation], last: tuple[float, float, float],
         beat: float, crossed: bool, throws: list[_CatchObservation] | None = None,
-        landing_x: float | None = None,
+        landing_x: float | None = None, *, allow_near_line: bool = False,
     ) -> bool:
         cfg = self.cfg.analyze
         whole = full.arc
@@ -1512,7 +1512,8 @@ class RealtimeAnalyzer:
                   and hypot(d.x - x, d.y - y) <= cfg.link_max_dist]
         if (self._now < end + beat or len(nearby) < 3
                 or nearby[0].t <= max(fragment.event.t, full.event.t)
-                or not nearby[-1].y < full.hand_line <= nearby[0].y):
+                or not nearby[-1].y < full.hand_line
+                or nearby[0].y < full.hand_line - (cfg.resid_tol if allow_near_line else 0.)):
             return False
         if any(b.frame_idx != a.frame_idx + 1 or not 0 < b.t - a.t <= cfg.link_max_dt
                or b.y >= a.y for a, b in pairwise(nearby)):
@@ -1522,13 +1523,16 @@ class RealtimeAnalyzer:
             # The hand may dip after a catch. Compare the release where
             # it crosses the line again on the way up.
             a, b = nearby[:2]
-            if b.y >= full.hand_line:
+            # A sampled return can begin just above the line. In that
+            # case use its first measured point without extrapolating.
+            hand = min(a.y, full.hand_line)
+            if b.y >= hand:
                 return False
-            release_x = a.x + (b.x - a.x) * (a.y - full.hand_line) / (a.y - b.y)
+            release_x = a.x + (b.x - a.x) * (a.y - hand) / (a.y - b.y)
             if (abs(release_x - x) > cfg.resid_tol
                     or (landing_x is not None and abs(release_x - landing_x) > cfg.resid_tol)):
                 return False
-            t = a.t + (b.t - a.t) * (a.y - full.hand_line) / (a.y - b.y)
+            t = a.t + (b.t - a.t) * (a.y - hand) / (a.y - b.y)
             release = (t, release_x)
         elif hypot(nearby[0].x - x, nearby[0].y - y) > cfg.resid_tol:
             return False
@@ -1567,6 +1571,14 @@ class RealtimeAnalyzer:
         shared_frame = len({t for t, _, _ in tail._members}) < len(tail._members)
         if (not use_pending or shared_frame) and self._now < tail.t_end + cfg.link_max_dt:
             return False
+        if (not use_pending and current_throws
+                and full.event.t < fragment.event.t <= tail.t_end
+                and abs(whole.y_at(whole.t_start) - full.hand_line) <= cfg.resid_tol
+                and self._same_apex(full, fragment, _SAME_APEX_TIME)
+                and self._one_landing_with_current_throws(
+                    fragment, full, current_throws, flights if mode == "preview" else None,
+                )):
+            return True
         # A single rethrow cannot rule out another ball held in the hand.
         # Require three consecutive, alternating launches in an established
         # cascade. A descent-only extrapolation is not a witnessed launch.
@@ -1800,9 +1812,84 @@ class RealtimeAnalyzer:
             return None
         return crossing
 
+    def _one_landing_with_current_throws(
+        self, fragment: _CatchObservation, full: _CatchObservation,
+        current_throws: list[_CatchObservation], pending: list[_CatchObservation] | None,
+    ) -> bool:
+        """The issued throw can be the fragment. Trace the current flights instead."""
+        whole, tail = full.arc, fragment.arc
+        cfg = self.cfg.analyze
+        throws = sorted((o for o in current_throws if isinstance(o.arc, SupportedArc)
+                         and o.arc.t_start < o.arc.apex_t() < o.arc.t_end),
+                        key=lambda o: o.arc.t_start)
+        nearby = [i for i, o in enumerate(throws) if self._same_members(o.arc, whole)]
+        if len(nearby) != 1 or not 3 <= nearby[0] < len(throws) - 3:
+            return False
+        i = nearby[0]
+        older, previous, _, rise, following, rethrow = throws[i - 2:i + 4]
+        if not (previous.arc.bx * whole.bx < 0 and rise.arc.bx * whole.bx < 0
+                and following.arc.bx * whole.bx > 0 and rethrow.arc.bx * whole.bx < 0
+                and rise.arc.t_start < whole.apex_t() < tail.t_start < rise.arc.apex_t()
+                and rise.arc.apex_t() < tail.t_end <= rise.arc.t_end
+                and following.arc.t_start <= whole.t_end < tail.t_end < rethrow.arc.t_start
+                and self._regular_cascade_support(following, throws[:i + 2])
+                and self._regular_cascade_support(rethrow, throws[:i + 3])):
+            return False
+
+        if pending is not None:
+            # Wait for the next throw after the crossing to earn its own
+            # catch hint before replacing the extra hint on this approach.
+            visible = self._visible_preview_times([(o.event.t, o.arc.t_end) for o in pending])
+            if not any(o.event.t in visible and self._same_members(o.arc, following.arc)
+                       for o in pending):
+                return False
+
+        # The neighboring fits can include points from each other. Check
+        # the number of observed centers from the preceding launch through
+        # the return so a fit cannot hide a second arrival or a fall.
+        beat = following.event.t - rise.event.t
+        neighbors = [o.arc for o in throws[i - 3:i] + throws[i + 1:i + 4]]
+        spans = [(a.t_start, a.t_end) for a in neighbors]
+        spans.append((whole.t_start, tail.t_end))
+        known = whole._members.union(tail._members, *(a._members for a in neighbors))
+        counts: dict[float, int] = {}
+        for d in self._buffer:
+            if previous.arc.t_start <= d.t < tail.t_end + beat and d.confidence > 0:
+                if (d.t, d.x, d.y) not in known:
+                    return False
+                counts[d.t] = counts.get(d.t, 0) + 1
+        if any(n != sum(start <= t <= end for start, end in spans) for t, n in counts.items()):
+            return False
+        traced = self._descent_past_throw(
+            whole, tail, rise.arc, older.arc, previous.arc, following.arc, borrowed=True,
+        )
+        if traced is None:
+            return False
+        path, _, _ = traced
+        before, last = path[-2:]
+        if not (whole.t_end < before.t < full.event.t <= fragment.event.t <= last.t
+                and before.y < full.hand_line and abs(last.y - full.hand_line) <= cfg.resid_tol
+                and all(abs(last.x - o.event.x) <= cfg.resid_tol for o in (full, fragment))):
+            return False
+        # The other ball can reach the opposite hand within this beat.
+        # A small change in hand height must not turn that landing into a
+        # fall. Keep both reports for any other motion below the hands.
+        for d in self._buffer:
+            if not (last.t < d.t < last.t + beat and d.confidence > 0
+                    and d.y >= full.hand_line
+                    and hypot(d.x - last.x, d.y - last.y) > cfg.link_max_dist):
+                continue
+            if not (d.t == rise.arc.t_end and (d.t, d.x, d.y) in rise.arc._members
+                    and hypot(d.x - whole.x_at(whole.t_start), d.y - full.hand_line) <= cfg.resid_tol):
+                return False
+        return self._single_return(
+            fragment, full, [rethrow], (last.t, last.x, last.y), beat,
+            crossed=True, throws=throws[:i + 3], allow_near_line=True,
+        )
+
     def _descent_past_throw(
         self, whole: SupportedArc, tail: SupportedArc, rise: SupportedArc,
-        older: SupportedArc, previous: SupportedArc, following: SupportedArc,
+        older: SupportedArc, previous: SupportedArc, following: SupportedArc, *, borrowed: bool = False,
     ) -> tuple[list[Detection], bool, bool] | None:
         """Trace two separate centers and mark a split within the shorter fit."""
         cfg = self.cfg.analyze
@@ -1812,6 +1899,9 @@ class RealtimeAnalyzer:
         # Count every visible center, even far from the two extrapolated
         # paths. A second incoming ball can have a different early velocity.
         others = older._members | previous._members | following._members
+        if borrowed:
+            # An older fit may also claim one of the two crossing balls.
+            others -= incoming | rise._members
         rows: dict[int, list[Detection]] = {}
         last_previous = None
         for d in self._buffer:
@@ -1868,20 +1958,24 @@ class RealtimeAnalyzer:
                         or any(max(abs(d.x - rise.x_at(d.t)), abs(d.y - rise.y_at(d.t)))
                                > cfg.resid_tol for d in centers)):
                     return None
-                # The incoming fits can take one center each at the
-                # crossing, or the short fit can take both. Require either
-                # center to fit both incoming tracks in these cases.
+                # The incoming fits may take one center each, or one
+                # fit may take both. A point borrowed from the rising
+                # flight needs independent support on either side.
                 split = not keys.isdisjoint(whole._members)
                 if a.t > tail.t_start:
                     shared = keys & whole._members & tail._members
                     split_between_fits = len(keys & whole._members) == len(keys & tail._members) == 1
                     both_in_fragment = keys <= tail._members
-                    if shared or not (split_between_fits or both_in_fragment):
+                    if shared or not (split_between_fits or both_in_fragment
+                                      or (borrowed and keys <= whole._members)):
                         return None
                     split = True
-                if split and (keys.isdisjoint(tail._members)
-                              or any(hypot(d.x - arc.x_at(d.t), d.y - arc.y_at(d.t)) > cfg.resid_tol
-                                     for d in centers for arc in (whole, tail))):
+                if borrowed:
+                    if not (keys <= incoming and a.t > tail.t_start):
+                        return None
+                elif split and (keys.isdisjoint(tail._members)
+                                or any(hypot(d.x - arc.x_at(d.t), d.y - arc.y_at(d.t))
+                                       > cfg.resid_tol for d in centers for arc in (whole, tail))):
                     return None
                 crossing = i
             elif len(keys & rise._members) == 1 and len(keys & incoming) == 1:
@@ -1920,6 +2014,18 @@ class RealtimeAnalyzer:
                        for a, b in zip(pairs[crossing - 1], pairs[crossing + 1])
                        for d in rows[crossing])):
             return None
+        if borrowed:
+            # At least one assignment of these two measured centers must
+            # link the falling and rising paths through the sampled crossing.
+            pair = rows[crossing]
+            before, after_crossing = pairs[crossing - 1], pairs[crossing + 1]
+            weight = (pair[0].t - before[0].t) / (after_crossing[0].t - before[0].t)
+            expected = [(a.x + weight * (b.x - a.x), a.y + weight * (b.y - a.y))
+                        for a, b in zip(before, after_crossing)]
+            if not any(all(max(abs(d.x - x), abs(d.y - y)) <= cfg.resid_tol
+                           for d, (x, y) in zip(order, expected))
+                       for order in (pair, pair[::-1])):
+                return None
         after = [pairs[i] for i in range(crossing + 1, end + 1)]
         if any(a.y <= b.y for a, b in after):
             return None
@@ -2298,7 +2404,7 @@ class RealtimeAnalyzer:
         self._pending_catches = current + vanished
         return accepted
 
-    def _update_preview(self, estimates: list[tuple[float, float]]) -> None:
+    def _visible_preview_times(self, estimates: list[tuple[float, float]]) -> tuple[float, ...]:
         """Require a second sighting before showing an unconfirmed catch."""
         previous = list(self._preview_previous)
         visible = []
@@ -2316,8 +2422,11 @@ class RealtimeAnalyzer:
                 if end > t + _CLOCK_EPS_S and t > self._last_state.t + _CLOCK_EPS_S:
                     continue
                 visible.append(t)
+        return tuple(visible)
+
+    def _update_preview(self, estimates: list[tuple[float, float]]) -> None:
+        self.pending_catch_times = self._visible_preview_times(estimates)
         self._preview_previous = tuple(t for t, _ in estimates)
-        self.pending_catch_times = tuple(visible)
 
     def _state(self) -> RealtimeState:
         return self._last_state.model_copy(update={"t": self._now})

@@ -1415,6 +1415,32 @@ unchanged. A second arrival hidden throughout the crossing could
 still be missed. This result covers simulated throws in paired mode.
 Default matching still counted this landing twice.
 
+### When a crossing mixes two balls in one frame
+
+A ball on the way up can pass close enough to a falling ball that
+the tracker assigns both centers to the incoming paths. Experimental
+`live --catch-matching paired` now checks the two balls on both sides
+of that frame. It looks for a single approach to the hand, an observed
+rethrow and the expected number of balls in view through the return.
+The preview waits for another landing to earn its own hint before
+removing the extra one.
+
+In 24 more simulated cascades (60 throws each, 30 fps, noise 0.008,
+seeds 831025–831048), two duplicate catches disappeared. All 1,336
+matches kept their paths and confirmation times. There were still
+104 misses and three reports without enough evidence to match.
+
+| Seed | Reports before and after | Scripted catch | Kept estimate | Frames with two hints before and after |
+| --- | --- | --- | --- | --- |
+| 831038 | 54 → 53 | 18.250 s | 18.219 s | 42 → 24 |
+| 831040 | 58 → 57 | 12.400 s | 12.379 s | 42 → 27 |
+
+Both discarded estimates were closer in time. The retained estimates
+followed the ball over more frames with smaller position errors.
+The default still counted both landings twice. A fully hidden second
+arrival can still go undetected. These simulations establish no gain
+on a new camera or performer.
+
 ### When two different colors land close together
 
 If the last throw of a streak disappears into a neighboring flight, try
