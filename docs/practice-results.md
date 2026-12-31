@@ -43,6 +43,28 @@ times disagree by more than a millisecond. This can limit coverage at
 high frame rates. It does not restore missed catches or change the
 default counter.
 
+## A drop while the other balls keep moving
+
+If you keep throwing after losing one ball, the next throw can hide
+the loss from the drop counter. In a saved recording,
+`analyze --recover-noisy-flights` can now confirm a drop when the incoming
+ball continues below the hands, bounces and settles. The pass checks
+that the descent and rebound meet at the same place and height. It
+leaves the catch count alone and dates the loss to the original
+hand crossing.
+
+In [simulated cascades](../tests/test_bouncing_fall.py) with a known
+loss and the other two balls still moving, this option found 52 of 112
+drops, up from 48. All four new reports came from sampling every third
+frame at 30 fps. Each was within 18 ms of the scripted loss. The same
+3,705 catch reports kept their paths and times. No new drop appeared
+in 112 corresponding takes without a loss.
+
+These are repeated views of simulated motion. A single point below
+a hand can fit either a falling ball or a different ball rising. That
+case remains unresolved. A hidden swap between identical props can
+also fool a continuous path. Live and default analysis are unchanged.
+
 ## Checking a fall to the floor
 
 An incoming ball can cross the estimated hand height and keep falling
