@@ -8,11 +8,11 @@ from typer.testing import CliRunner
 
 from juggletrack.analyze import AnalyzeConfig, analyze_detections
 from juggletrack.arcs.extract import extract_arcs
-from juggletrack.arcs.uncounted import lacks_catches, uncounted_stretches
-from juggletrack.cli import app
+from juggletrack.arcs.uncounted import around_missing, lacks_catches, uncounted_stretches
+from juggletrack.cli import _uncounted_notice, app
 from juggletrack.pipeline.offline import save_detections_jsonl
 from juggletrack.sim import CascadeParams, simulate_cascade
-from juggletrack.types import Arc, Run, SessionResult, UncountedPart
+from juggletrack.types import Arc, PartStreak, Run, SessionResult, UncountedPart
 
 FPS = 30.0
 NEAR = CascadeParams()
@@ -155,10 +155,132 @@ def test_the_suggested_options_show_the_missing_catches(analyze):
     messages, whole = analyze(dets, "whole")
     parts = _suggested(messages)
     assert [r.catches for r in whole.runs] == [40] and len(parts) == 2
+    assert re.findall(r"--out (\w+)", messages) == ["part1", "part2"]
     for part, options, catches in zip(whole.uncounted, parts, [14, 17]):
         messages, alone = analyze(dets, "part", *options)
         assert _suggested(messages) == [] and [r.catches for r in alone.runs] == [catches]
         assert part.catches == catches and [float(options[i]) for i in (1, 3)] == [part.start_t, part.end_t]
+
+
+def _two_places(first, pause):
+    """A counted streak, soon after it one from nearer, and later the longest one."""
+    both = _after(first, _streak(CLOSE, throws=20, seed=2), pause=pause)
+    return _after(both, _streak(NEAR, throws=30, seed=3), pause=6.)
+
+
+def test_the_options_leave_a_counted_streak_out_of_the_part(analyze):
+    dets = _two_places(_streak(NEAR, 11, drop=10), 1.)
+    messages, whole = analyze(dets, "whole")
+    assert [(r.catches, r.end_reason) for r in whole.runs] == [(10, "drop"), (30, "stop")]
+    options, = _suggested(messages)
+    assert float(options[1]) > whole.runs[0].end_t
+    assert "1 more streak of 20 catches" in messages and "does not show" not in messages
+    _, alone = analyze(dets, "part", *options)
+    assert [r.catches for r in alone.runs] == [20]
+
+
+def test_the_message_names_a_streak_that_the_options_hide(analyze):
+    # Without a real pause the margin of the part reaches into the counted streak.
+    dets = _two_places(_streak(NEAR), .1)
+    messages, whole = analyze(dets, "whole")
+    counted = whole.runs[0]
+    assert counted.catches == 14 and whole.uncounted[0].start_t == 0
+    _, alone = analyze(dets, "part", *_suggested(messages)[0])
+    assert [r.catches for r in alone.runs] == [20]
+    assert "1 more streak of 20 catches" in messages and "--out part1." in messages
+    assert (f"does not show the whole streak of 14 catches from {counted.start_t:.1f}s "
+            f"to {counted.end_t:.1f}s.") in messages
+
+
+def test_a_shorter_part_must_show_the_missing_streak(monkeypatch):
+    dets = _two_places(_streak(NEAR), 1.)
+    assert analyze_detections(dets).uncounted[0].start_t > 7
+    monkeypatch.setattr("juggletrack.analyze.around_missing", lambda part, runs: (17., 19.))
+    part, = analyze_detections(dets).uncounted
+    assert part.start_t == 0 and part.catches == 20
+
+
+def test_a_shorter_part_must_show_every_missing_streak(monkeypatch):
+    # The shorter part cuts into the first of two missing streaks.
+    dets = _after(_streak(NEAR), _streak(CLOSE, throws=8, seed=4), pause=.1)
+    dets = _after(_after(dets, _streak(CLOSE, throws=20, seed=2), pause=1.8), _streak(NEAR, throws=30, seed=3), pause=6.)
+    monkeypatch.setattr("juggletrack.analyze.around_missing", lambda part, runs: (9.5, 21.))
+    part, = analyze_detections(dets).uncounted
+    assert part.start_t == 0 and [s.catches for s in part.streaks] == [8, 20]
+
+
+def test_a_part_that_hides_nothing_keeps_its_times(monkeypatch):
+    dets = _after(_streak(NEAR), _streak(CLOSE, throws=20, seed=2))
+    named = analyze_detections(dets)
+    monkeypatch.setattr("juggletrack.analyze.around_missing", lambda part, runs: (0., 7.5))
+    assert analyze_detections(dets) == named
+
+
+def _part(*streaks):
+    streaks = [PartStreak(start_t=a, end_t=b, catches=n) for a, b, n in streaks]
+    return UncountedPart(start_t=9, end_t=41, catches=sum(s.catches for s in streaks), streaks=streaks)
+
+
+def _run(start, end, catches):
+    return Run(start_t=start, end_t=end, catches=catches, throws=catches, end_reason="stop", arc_ids=[])
+
+
+@pytest.mark.parametrize("streaks, runs, adds", [
+    ([(10, 20, 14)], [], "has 1 more streak of 14 catches."),
+    ([(10, 20, 14)], [(10, 19, 0), (50, 60, 30)], "has 1 more streak of 14 catches."),
+    ([(10, 20, 14), (25, 30, 9), (35, 40, 3)], [], "has 3 more streaks of 14, 9 and 3 catches."),
+    ([(10, 20, 14), (25, 30, 1), (35, 36, 0)], [], "has 2 more streaks of 14 and 1 catches."),
+    ([(10, 20, 17)], [(10, 13, 4), (14, 16, 2), (25, 26, 0), (50, 60, 30)], "has 17 catches instead of 6."),
+    ([(10, 20, 17), (30, 31, 1)], [(10, 13, 4)],
+     "has 1 more streak of 1 catch and 17 catches instead of 4 in the others."),
+    ([(10, 20, 17), (30, 40, 14)], [(10, 13, 4)],
+     "has 1 more streak of 14 catches and 17 catches instead of 4 in the others."),
+    ([(10, 20, 17), (30, 40, 14)], [(11, 19, 17)], "has 1 more streak of 14 catches."),
+    ([(10, 20, 17), (30, 40, 14)], [(11, 19, 16)], "has 1 more streak of 14 catches."),
+])
+def test_the_message_says_what_the_part_adds(streaks, runs, adds):
+    message = _uncounted_notice(_part(*streaks), [_run(*run) for run in runs], 1)
+    assert f"between 9s and 41s, that part {adds}" in message and "does not show" not in message
+
+
+@pytest.mark.parametrize("streaks, times", [
+    ([(12, 15, 8), (20.04, 25, 9), (30, 35.02, 3)], (19., 36.)),
+    ([(9.5, 11.5, 8), (25, 40.5, 9)], (9, 41)),
+    ([(12, 15, 8)], None),
+])
+def test_the_shorter_part_reaches_around_all_missing_streaks(streaks, times):
+    assert around_missing(_part(*streaks), [_run(13, 14, 8)]) == times
+
+
+def test_the_message_names_each_streak_that_would_be_hidden():
+    runs = [_run(10, 15, 8), _run(20, 25, 12), _run(30, 35, 5), _run(45, 50, 9)]
+    message = _uncounted_notice(_part((10, 15, 30), (20, 25, 11)), runs, 2)
+    assert re.findall(r"whole streak of (\d+) catches from (\S+)s to (\S+)s", message) == [
+        ("12", "20.0", "25.0"), ("5", "30.0", "35.0")]
+    assert "--out part2." in message
+
+
+def test_a_streak_that_overlaps_a_counted_one_a_little_is_another_streak():
+    message = _uncounted_notice(_part((15, 30, 26)), [_run(-.1, 20, 13)], 1)
+    assert "has 1 more streak of 26 catches." in message
+    assert "does not show the whole streak of 13 catches from 0.0s to 20.0s." in message
+
+
+@pytest.mark.parametrize("start, adds", [(6, "1 more streak of 26 catches"), (3, "26 catches instead of 13")])
+def test_two_counts_of_one_streak_share_four_fifths_of_the_shorter_one(start, adds):
+    assert f" has {adds}." in _uncounted_notice(_part((start, 30, 26)), [_run(0, 20, 13)], 1)
+
+
+def test_a_part_without_missing_catches_is_not_named(monkeypatch, analyze):
+    # --recover-low-catches can raise a run after the parts were chosen.
+    monkeypatch.setattr("juggletrack.arcs.uncounted.lacks_catches", lambda part, runs: False)
+    messages, whole = analyze(_after(_streak(NEAR), _streak(CLOSE, throws=20, seed=2)), "whole")
+    assert whole.uncounted and "that part has" not in messages
+
+
+def test_a_part_saved_without_its_streaks_can_be_read():
+    part = UncountedPart.model_validate({"start_t": 1., "end_t": 2., "catches": 3})
+    assert part.streaks == []
 
 
 def test_the_suggested_options_stay_within_the_given_times(analyze):

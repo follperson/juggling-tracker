@@ -21,7 +21,7 @@ from juggletrack.data.practice_intake import (
 if TYPE_CHECKING:
     from juggletrack.pipeline.live import PracticeScore
     from juggletrack.practice.patterns import RunPattern
-    from juggletrack.types import Detection, SessionResult
+    from juggletrack.types import Detection, Run, SessionResult, UncountedPart
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 
@@ -516,14 +516,12 @@ def analyze(
             "free below your hands.",
             err=True,
         )
-    for number, part in enumerate(session.uncounted or [], 1):
-        typer.echo(
-            f"If you were juggling between {part.start_t:g}s and {part.end_t:g}s, catches can be missing from "
-            "the count, because the paths there do not fit the rest of the recording. To count this part "
-            f"alone, add --from-s {part.start_t:g} --to-s {part.end_t:g} and a new output directory such as "
-            f"--out part{number}.",
-            err=True,
-        )
+    from juggletrack.arcs.uncounted import lacks_catches
+
+    # Options such as --recover-low-catches can add the missing catches after the parts were chosen.
+    lacking = [part for part in session.uncounted or [] if lacks_catches(part, session.runs)]
+    for number, part in enumerate(lacking, 1):
+        typer.echo(_uncounted_notice(part, session.runs, number), err=True)
     if left := first_leaving_throws(analysed):
         # An answer at the side can come from balls carried out in the hands.
         edge = "top" if "top" in left else "side"
@@ -543,6 +541,32 @@ def analyze(
         typer.echo(f"making the marked video {out_dir / 'overlay.mp4'}", err=True)
         render_overlay(video, session, out_dir / "overlay.mp4",
                        detections=analysed, dots=dots.value, patterns=evidence, motion=motion)
+
+
+def _uncounted_notice(part: UncountedPart, runs: list[Run], number: int) -> str:
+    """What this part adds to ``runs`` when it is counted alone, and how to do that."""
+    from juggletrack.arcs.uncounted import clearly_more, hidden_streaks, missing_streaks, shown_catches
+
+    missing = [streak.catches for streak in missing_streaks(part, runs)]
+    shown = shown_catches(part, runs)
+    others = part.catches - sum(missing)
+    adds = []
+    if missing:
+        *first, last = map(str, missing)
+        adds.append(f"{len(missing)} more {'streaks' if first else 'streak'} of "
+                    f"{', '.join(first) + ' and ' if first else ''}{last} {'catch' if missing == [1] else 'catches'}")
+    if clearly_more(others, shown):
+        adds.append(f"{others} catches instead of {shown}{' in the others' if missing else ''}")
+    lost = "".join(
+        f" Counted alone, it does not show the whole streak of {run.catches} catches from "
+        f"{max(run.start_t, 0):.1f}s to {run.end_t:.1f}s."
+        for run in hidden_streaks(part, runs))
+    return (
+        f"If you were juggling between {part.start_t:g}s and {part.end_t:g}s, that part has {' and '.join(adds)}. "
+        "The count lacks catches there, because the paths do not fit the rest of the recording. To count this "
+        f"part alone, add --from-s {part.start_t:g} --to-s {part.end_t:g} and a new output directory such as "
+        f"--out part{number}.{lost}"
+    )
 
 
 def _read_analysis(analysis_json: Path, *, data: bytes | None = None) -> SessionResult:
