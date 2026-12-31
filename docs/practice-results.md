@@ -383,6 +383,22 @@ also fell from two to one. Both improvements came at 24 fps. The
 clipping, the prompt moved from the fourth throw to the sixth, when
 the ball had actually left the picture twice.
 
+At 30 fps, the ball and a nearby object sometimes touched at a
+single pixel corner. The preview now checks whether the full outline
+is visible when it connects pixels only along shared edges. It also
+checks two earlier pictures. Both must agree with the ball’s sideways
+motion and independently put the peak inside the frame. A single
+earlier picture could belong to a different ball and delay a needed
+warning.
+
+On the same 32 simulated warm-ups, the last unnecessary prompt
+disappeared in both the clear and single-high groups (one of eight
+to zero in each). The other two 30 fps warnings moved from throw
+four to throw six. All 16 endings with repeated clipping showed the
+warning by the second exit. These four changes share one camera
+angle and throw timing. A separate 30 fps test still missed five
+of 15 peaks that clipped between frames.
+
 These checks use scripted detections. Blurred edges, uneven lighting
 or inaccurate boxes can still confuse the preview. We haven't measured
 camera adjustments or setup time on physical devices.
