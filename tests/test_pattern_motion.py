@@ -414,6 +414,43 @@ def test_live_motion_checks_the_whole_launch_before_clearing(gap):
     assert labels[cut + 21:] == ["High right, low left"] * 14
 
 
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("fps", [29, 60])
+def test_live_motion_does_not_flash_the_old_cue_at_the_second_launch(fps, mirror):
+    cut = round(4.59 * fps)
+    points = [p for p in sequence(fps=fps, mirror=mirror) if p.frame_idx < cut]
+    fresh = sequence(fps=fps, mirror=not mirror)
+    shift = cut - fresh[0].frame_idx
+    for p in fresh:
+        i = p.frame_idx + shift
+        points.append(p.model_copy(update={"frame_idx": i, "t": i / fps}))
+
+    # The second ball appears at the same hand between analyses,
+    # while the first is still crossing toward the other hand.
+    second = ceil(33 * fps / 30) + shift
+    labels = _live_directions(points, fps, cut + 3 * fps)
+    old = "High left, low right" if mirror else "High right, low left"
+    new = "High right, low left" if mirror else "High left, low right"
+    assert labels[cut - 1] == old
+    assert labels[second - 1] is None
+    assert old not in labels[second:]
+    assert labels[second] is None
+    assert labels[-ceil(fps / 3):] == [new] * ceil(fps / 3)
+
+
+@pytest.mark.parametrize("fps", [30, 60])
+def test_live_motion_restores_the_cue_when_both_original_paths_return(fps):
+    # The original high ball comes back near the correction's fit
+    # at the same instant a low return starts at the launch hand.
+    cut, back = 132 * fps // 30, 144 * fps // 30
+    points = [p for p in sequence(fps=fps) if not cut <= p.frame_idx < back]
+    points.extend(p for p in sequence(fps=fps, mirror=True, lead=132, throws=1, returns=[])
+                  if p.frame_idx < back)
+    labels = _live_directions(sorted(points, key=lambda p: p.t), fps, back + 1)
+    assert labels[back - 1] is None
+    assert labels[back] == "High right, low left"
+
+
 def test_live_motion_keeps_the_original_cue_when_a_mask_lifts():
     # A correction is the only visible throw for 0.4 seconds.
     # The original pattern returns between fits, before a new low return.

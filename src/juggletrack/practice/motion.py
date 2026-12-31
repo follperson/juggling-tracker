@@ -54,8 +54,8 @@ class MotionCue:
             return False
         # The fit is refreshed less often than the display. A pickup can
         # interrupt a pending throw between two analyses.
-        # A lone reversed launch can be a correction. As soon as
-        # another ball reappears, let the usual cue checks run again.
+        # A lone reversed launch can be a correction. Recheck the
+        # current frame, since another ball can return between fits.
         if self.lone_high is not None and len(points) == 1:
             p = points[0]
             if (abs(p.x - self.lone_high.x_at(t)) <= tol
@@ -105,6 +105,8 @@ class MotionPreview:
         last_reversal, self.reversal_arc = self.reversal_arc, None
         self.previous_top = min((p.y for p in points), default=1.0) if cue else 1.0
         if cue is None or not cue.visible(t, points, tol):
+            return None
+        if cue.lone_high is not None and _second_ball_at_launch(cue.lone_high, prior, points, tol):
             return None
         if cue.pending is None and cue.hand_y is not None:
             # A refit can briefly lose an opposing throw. A new return
@@ -162,6 +164,28 @@ class MotionPreview:
 
 def _distance(a: Detection, b: Detection) -> float:
     return hypot(a.x - b.x, a.y - b.y)
+
+
+def _second_ball_at_launch(
+    arc: Arc, prior: tuple[Detection, ...], points: list[Detection], tol: float,
+) -> bool:
+    """One new point at the launch hand does not establish a return."""
+    if len(prior) != 1 or len(points) != 2 or arc.t_end <= arc.apex_t():
+        return False
+    # The reversed throw must still be descending toward the other
+    # hand. A different ball near its path can be the old exchange
+    # reappearing after an occlusion.
+    before = prior[0]
+    if hypot(before.x - arc.x_at(before.t), before.y - arc.y_at(before.t)) > tol:
+        return False
+    x, y = arc.x_at(arc.t_start), arc.y_at(arc.t_start)
+    for high, other in (points, points[::-1]):
+        if (high.frame_idx == before.frame_idx + 1 and high.t > before.t
+                and high.y > before.y and _matches_travel(before, high, arc)
+                and hypot(high.x - arc.x_at(high.t), high.y - arc.y_at(high.t)) <= tol
+                and hypot(other.x - x, other.y - y) <= tol):
+            return True
+    return False
 
 
 def _still_exchanging(

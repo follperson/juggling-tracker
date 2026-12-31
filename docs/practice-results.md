@@ -2035,6 +2035,31 @@ leave the preview blank while other balls are hidden. In 132 simulated
 interruptions, every cue after the original exchange came back matched
 the previous display. These checks used scripted detections.
 
+### When a second ball appears at the launch hand
+
+In the optional `live --pattern-motion` preview, the old direction
+could flash back for one frame when a second ball appeared at the
+hand that launched the first. The preview now stays blank for that
+frame if the reversed high throw is still moving down its path toward
+the other hand. A second ball elsewhere can still restore the cue.
+
+On the same 16 simulated first-launch switches, that removed four
+flashes, one per affected switch. At 29 and 60 fps in both directions,
+the last wrong cue ended about 0.30 seconds earlier in those four
+cases. The median across all 16 stayed at 0.18 seconds. Wrong frames
+fell from 134 to 130 of 3,780. The four became blanks. All 1,904
+correct frames stayed visible, and the median wait for a sustained
+new direction remained 2.48 seconds. The 16 switches in midair
+were unchanged.
+
+Across another 24 simulated switches with different timing, wrong
+frames fell from 372 to 366. Two switches cleared earlier. In four
+others the old cue still returned later. If the second ball stays by
+the hand, the next frame can still show the old direction. All cues
+in 236 simulated interruptions matched the previous display, including
+when the original throws came back into view. These simulations reuse
+one throw schedule. They do not establish accuracy on new performers.
+
 ## Comparing marked pattern changes with the tracker
 
 On a familiar mixed-pattern recording, the reviewer had marked 19 frames as
