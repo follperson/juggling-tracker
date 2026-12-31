@@ -15,12 +15,10 @@ from pathlib import Path
 import av
 import numpy as np
 
-from juggletrack.video.recording import HEADER
+from juggletrack.video.recording import HEADER, KEEP_FREE
 
 _TICK = Fraction(1, 90_000)
 _PER_PIECE = 30
-# The session file still has to fit on the disk.
-_KEEP_FREE = 10**9
 
 
 def encode(source, folder: Path) -> None:
@@ -68,7 +66,7 @@ def encode(source, folder: Path) -> None:
             rows.writerow((idx, f"{t:.6f}", ticks))
             log.flush()
             count += 1
-            if count % _PER_PIECE == 0 and shutil.disk_usage(folder).free < _KEEP_FREE:
+            if count % _PER_PIECE == 0 and shutil.disk_usage(folder).free < KEEP_FREE:
                 problem = "the disk is almost full"
                 break
         if stream is not None:

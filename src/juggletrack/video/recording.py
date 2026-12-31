@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -20,6 +21,8 @@ _TICKS_PER_S = 90_000
 # About a second of pictures. At 1920x1080 that is 190 MB.
 _WAITING = 30
 _FINISH_S = 8.0
+# The session file still has to fit on the disk.
+KEEP_FREE = 10**9
 _NO_ANSWER = "the program that writes it does not answer"
 
 
@@ -30,7 +33,8 @@ class LiveRecording:
     encoder is in a process group of its own, so Ctrl-C does not reach it. When this
     process is killed, the encoder finishes the video by itself.
 
-    ``before_first`` runs at the first picture. Until then the folder stays as it is.
+    ``before_first`` runs at the first picture, unless the disk is almost full. Before
+    that picture the folder stays as it is.
     """
 
     def __init__(self, folder: Path, before_first: Callable[[], object] = lambda: None) -> None:
@@ -83,7 +87,11 @@ class LiveRecording:
             self._last_ticks, self._last_put = ticks, time.monotonic()
 
     def _make_room(self) -> None:
+        folder = self.video.parent
         try:
+            folder.mkdir(parents=True, exist_ok=True)
+            if shutil.disk_usage(folder).free < KEEP_FREE:
+                raise OSError("the disk is almost full")
             self._before_first()
             for path in (self.video, self._clock):
                 if os.path.lexists(path):

@@ -1,6 +1,7 @@
 """`live --record` saves the pictures while it counts, and never disturbs the count."""
 import csv
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -345,28 +346,69 @@ def test_the_count_goes_on_when_the_recording_fails(tmp_path, practice, monkeypa
     assert "Not recording, still counting" in shown
 
 
+def contents(folder):
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+def numbered(session, n):
+    return {name.replace(".", f"-{n}."): content for name, content in session.items()}
+
+
+def newest(folder):
+    return {name: content for name, content in contents(folder).items() if "-" not in name}
+
+
 def test_every_recording_keeps_the_number_of_its_session(tmp_path, practice):
-    def files():
-        return {p.name: p.read_bytes() for p in tmp_path.iterdir()}
-
-    def numbered(session, n):
-        return {name.replace(".", f"-{n}."): content for name, content in session.items()}
-
     assert practice(tmp_path, "--record", "--max-frames", "60").exit_code == 0
-    first = files()
+    first = contents(tmp_path)
     assert set(first) == {"live_session.json", "raw.mp4", "frames.csv"}
     second = practice(tmp_path, "--record", "--max-frames", "90")
     assert "earlier session kept as " + ", ".join(
         str(tmp_path / name) for name in ("live_session-1.json", "raw-1.mp4", "frames-1.csv")) in second.output
-    second = {name: content for name, content in files().items() if "-" not in name}
+    second = newest(tmp_path)
     # A session without --record takes the names as well.
     assert practice(tmp_path, "--max-frames", "120").exit_code == 0
     third = {"live_session.json": (tmp_path / "live_session.json").read_bytes()}
-    assert files() == {**numbered(first, 1), **numbered(second, 2), **third}
+    assert contents(tmp_path) == {**numbered(first, 1), **numbered(second, 2), **third}
     # No video belongs to number 3.
     assert practice(tmp_path, "--record", "--max-frames", "60").exit_code == 0
-    assert files() == {**numbered(first, 1), **numbered(second, 2), **numbered(third, 3), **first,
-                       "live_session.json": (tmp_path / "live_session.json").read_bytes()}
+    assert contents(tmp_path) == {**numbered(first, 1), **numbered(second, 2), **numbered(third, 3), **first,
+                                  "live_session.json": (tmp_path / "live_session.json").read_bytes()}
+
+
+def test_a_session_without_room_for_a_video_leaves_the_earlier_one_together(tmp_path, practice, monkeypatch):
+    assert practice(tmp_path, "--record", "--max-frames", "60").exit_code == 0
+    first = newest(tmp_path)
+    assert set(first) == {"live_session.json", "raw.mp4", "frames.csv"}
+    with monkeypatch.context() as full:
+        full.setattr(shutil, "disk_usage", lambda _: SimpleNamespace(free=10**9 - 1))
+        result = practice(tmp_path, "--record", "--max-frames", "90")
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert lines.count("hint: the video is not being saved: the disk is almost full. The count goes on") == 1
+    assert lines.count("no video was saved: the disk is almost full") == 1
+    assert not any(line.startswith("video in") for line in lines)
+    second = newest(tmp_path)
+    assert set(second) == {"live_session.json"}
+    assert practice(tmp_path, "--record", "--max-frames", "120").exit_code == 0
+    third = newest(tmp_path)
+    assert set(third) == set(first)
+    assert contents(tmp_path) == {**numbered(first, 1), **numbered(second, 2), **third}
+
+
+def test_a_camera_without_a_picture_leaves_the_earlier_recording_together(tmp_path, practice, monkeypatch):
+    assert practice(tmp_path, "--record", "--max-frames", "60").exit_code == 0
+    first = newest(tmp_path)
+    assert set(first) == {"live_session.json", "raw.mp4", "frames.csv"}
+    monkeypatch.setattr("juggletrack.detect.yolo.YOLODetector", lambda **_: FakeDetector([]))
+    monkeypatch.setattr(live.cv2, "VideoCapture", lambda _: SimpleNamespace(
+        isOpened=lambda: True, read=lambda: (False, None), get=lambda _: 0., release=lambda: None))
+    result = CliRunner().invoke(cli.app, ["live", "0", "--model", "x.pt", "--no-display",
+                                          "--out", str(tmp_path), "--record"])
+    assert result.exit_code == 0, result.output
+    second = newest(tmp_path)
+    assert set(second) == {"live_session.json"}
+    assert contents(tmp_path) == {**numbered(first, 1), **second}
 
 
 def test_a_killed_session_keeps_its_video_too(tmp_path, practice):

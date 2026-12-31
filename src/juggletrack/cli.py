@@ -1965,12 +1965,17 @@ def live(
     # Until the command ends, so that no signal interrupts the saving.
     ctx.with_resource(stop.on_signals())
     earlier: list[Path] = []
+    own: list[Path] = []
     recording = None
     if record:
         from juggletrack.video.recording import LiveRecording
 
-        recording = ctx.with_resource(LiveRecording(
-            out, before_first=lambda: earlier.extend(_set_aside(out, protected))))
+        def make_room() -> None:
+            earlier.extend(_set_aside(out, protected))
+            # Only now. Without a picture or without room, these are the earlier session's.
+            own.extend((out / "raw.mp4", out / "frames.csv"))
+
+        recording = ctx.with_resource(LiveRecording(out, before_first=make_room))
     try:
         final, fps = run_live(
             src, detector, config=config,
@@ -2081,7 +2086,6 @@ def live(
                 else:
                     temporary.write_text(final.model_dump_json(indent=2))
                 # A practice session cannot be repeated, so never replace one.
-                own = [out / "raw.mp4", out / "frames.csv"] if record else []
                 earlier += _set_aside(out, protected + own)
     except OSError as exc:
         unsaved = exc.strerror or str(exc)
