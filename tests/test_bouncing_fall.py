@@ -66,3 +66,69 @@ def test_ordinary_analysis_does_not_apply_the_experiment(case, monkeypatch):
 
     monkeypatch.setattr(analyze, "_confirm_bouncing_fall", unexpected)
     analyze.analyze_detections(detections)
+
+
+def _low_flight(detections, start, x0, x1):
+    from juggletrack.types import Detection
+
+    first = next(d.frame_idx for d in detections if d.t >= start)
+    return [
+        Detection(frame_idx=first + 3 * i, t=(first + 3 * i) / 30,
+                  x=x0 + (x1 - x0) * i / 6, y=.65 - .01 * i * (6 - i))
+        for i in range(7)
+    ]
+
+
+@pytest.mark.parametrize(("offset", "x0"), [(-.45, .39), (.15, .41)])
+def test_separately_launched_ball_can_return_to_the_same_hand(case, offset, x0):
+    clip, detections, cfg, _ = case
+    points = _low_flight(detections, clip.missed_catch_t + offset, x0, .59)
+    dets = detections + [
+        d.model_copy(update={"w": .024 + i * .0005, "h": .026 - i * .0005})
+        for i, d in enumerate(points)
+    ]
+    baseline = analyze.analyze_detections(dets)
+    result = analyze.analyze_detections(dets, cfg)
+    drop, = [d for d in result.drops if d not in baseline.drops]
+    assert drop.t == pytest.approx(clip.missed_catch_t, abs=.02)
+    assert [d for d in result.drops if d != drop] == baseline.drops
+    assert reported_catches(result) == reported_catches(baseline)
+    assert [a for a in result.arcs if a.id != drop.arc_id] == [a for a in baseline.arcs if a.id != drop.arc_id]
+
+
+@pytest.mark.parametrize(("offset", "x0", "x1", "missing_launch"), [
+    (-.55, .41, .59, False),  # Close enough to the target for a swap near the hand.
+    (.15, .59, .59, False),   # The apparent return could be a save and rethrow.
+    (.15, .41, .59, True),    # The arc has no observed launch in the other hand.
+    (.25, .41, .59, False),   # The short flight was not independently tracked.
+])
+def test_ambiguous_competing_return_still_vetoes_a_drop(case, offset, x0, x1, missing_launch):
+    clip, detections, cfg, _ = case
+    points = _low_flight(detections, clip.missed_catch_t + offset, x0, x1)
+    dets = detections + (points[1:] if missing_launch else points)
+    baseline = analyze.analyze_detections(dets)
+    result = analyze.analyze_detections(dets, cfg)
+    assert result.drops == baseline.drops == []
+    assert reported_catches(result) == reported_catches(baseline)
+
+
+def test_size_change_on_competing_flight_still_vetoes_a_drop(case):
+    clip, detections, cfg, _ = case
+    spare = _low_flight(detections, clip.missed_catch_t + .15, .41, .59)
+    dets = detections + [
+        d.model_copy(update={"w": .02 if i < 3 else .05, "h": .03}) for i, d in enumerate(spare)
+    ]
+    assert not analyze.analyze_detections(dets, cfg).drops
+
+
+def test_later_competing_return_preserves_an_earlier_drop(case):
+    clip, detections, cfg, _ = case
+    spare = _low_flight(detections, clip.missed_catch_t + .15, .41, .59)
+    second = [
+        d.model_copy(update={"t": d.t + 32, "frame_idx": d.frame_idx + 960})
+        for d in detections + spare
+    ]
+    result = analyze.analyze_detections(detections + second, cfg)
+    drop, = result.drops
+    assert drop.t == pytest.approx(clip.missed_catch_t, abs=.02)
+    assert reported_catches(result) == reported_catches(analyze.analyze_detections(detections + second))
