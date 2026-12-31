@@ -197,14 +197,15 @@ error and exits with a failure code.
 
 Add `--record` to keep the video as well: `live 0 --out DIR --record` saves
 `raw.mp4` without drawings or sound, and `frames.csv` with the counter's time of
-each picture. A minute takes about 30 MB at 1280x720 and 50 to 95 MB at
+each picture. A minute takes up to about 35 MB at 1280x720 and 50 to 300 MB at
 1920x1080. The window shows `REC`. An earlier video keeps the number of its
 session, such as `raw-1.mp4`. A webcam's counter never waits for the recording.
 If the computer is too busy, the video loses pictures, and `live` says how many
 at the end. The recording stops when less than 1 GB of disk space is left. The
 count then goes on. If the detector fails, the last picture of the video is the
 one it failed on, which is not counted. Run `analyze DIR/raw.mp4` to count the
-practice again.
+practice again. To replay it with `live`, give another folder as `--out`, so
+that the new session does not take the number of the old one.
 
 With `live --out DIR`, sessions with completed runs include
 `primary_runs` in `live_session.json`. Version 1 records when each streak

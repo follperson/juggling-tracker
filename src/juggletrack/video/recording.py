@@ -14,8 +14,8 @@ from queue import Full, Queue
 
 import numpy as np
 
-# As in encode_recording.py, which this process must not import.
-_HEADER = struct.Struct("!IIIqd")
+# Width, height, index, time in ticks, time in seconds. The BGR picture follows.
+HEADER = struct.Struct("!IIIqd")
 _TICKS_PER_S = 90_000
 # About a second of pictures. At 1920x1080 that is 190 MB.
 _WAITING = 30
@@ -40,11 +40,13 @@ class LiveRecording:
         self._sent = 0
         self._before_first = before_first
         self._last_ticks = -1
+        self._last_put = time.monotonic()
         self._closed = False
         self._queue: Queue[tuple[bytes, np.ndarray] | None] = Queue(_WAITING)
         self._messages = tempfile.TemporaryFile()
         self._encoder = subprocess.Popen(
-            [sys.executable, "-m", "juggletrack.video.encode_recording", str(folder)],
+            # -P: never import from the folder in which somebody starts `live`.
+            [sys.executable, "-P", "-m", "juggletrack.video.encode_recording", str(folder)],
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._messages,
             start_new_session=True,
         )
@@ -63,21 +65,22 @@ class LiveRecording:
 
     def add(self, picture: np.ndarray, idx: int, t: float, *, wait: bool = False) -> None:
         """Take a copy of the picture. The video loses it when the encoder is a second
-        behind, unless ``wait``."""
+        behind, unless ``wait``. An encoder that takes nothing for 8 seconds is given up."""
         self.added += 1
         if self.added == 1:
             self._make_room()
         ticks = round(t * _TICKS_PER_S)
-        if self.error is not None or ticks <= self._last_ticks or (self._queue.full() and not wait):
+        if self.error is not None or ticks <= self._last_ticks:
             return
         height, width = picture.shape[:2]
-        item = _HEADER.pack(width, height, idx, ticks, t), picture.copy()
+        item = HEADER.pack(width, height, idx, ticks, t), picture.copy()
         try:
-            self._queue.put(item, timeout=_FINISH_S)
+            self._queue.put(item, wait, _FINISH_S)
         except Full:
-            self.error = _NO_ANSWER
+            if wait or time.monotonic() - self._last_put > _FINISH_S:
+                self.error = _NO_ANSWER
         else:
-            self._last_ticks = ticks
+            self._last_ticks, self._last_put = ticks, time.monotonic()
 
     def _make_room(self) -> None:
         try:

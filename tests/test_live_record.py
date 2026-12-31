@@ -6,6 +6,8 @@ import subprocess
 import sys
 import textwrap
 import time
+from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -13,9 +15,10 @@ import pytest
 from typer.testing import CliRunner
 
 from juggletrack import cli
+from juggletrack.detect.fake import FakeDetector
 from juggletrack.pipeline import live
 from juggletrack.pipeline.offline import save_detections_jsonl
-from juggletrack.video.recording import _HEADER, LiveRecording
+from juggletrack.video.recording import HEADER, LiveRecording
 from tests.helpers import write_test_video
 from tests.test_live_stop import at_picture, saved, streaks
 from tests.test_realtime import _two_run_stream
@@ -91,15 +94,20 @@ def test_an_encoder_that_stops_answering_is_given_up(tmp_path, monkeypatch, wait
         time.sleep(.01)
     recording._encoder.send_signal(signal.SIGSTOP)
     monkeypatch.setattr("juggletrack.video.recording._FINISH_S", .2)
-    for i in range(PICTURES, PICTURES + 40):
-        # A file waits for the encoder, but not forever.
+    for i in range(PICTURES, PICTURES + 500):
         recording.add(picture(i, (1280, 720)), i, i / 30, wait=wait)
+        if recording.error:
+            break
+        time.sleep(.01)
+    # Known while the counter still runs, so that the window can say it.
+    assert recording.error == "the program that writes it does not answer"
     recording.close()
     assert recording.error == "the program that writes it does not answer"
     assert recording._encoder.wait(5) == -signal.SIGKILL
     # The end is missing, and what was written before still plays.
     assert recording.saved
-    assert PICTURES - 60 <= len(played(recording.video)[0]) <= PICTURES
+    pictures = len(played(recording.video)[0])
+    assert PICTURES - 60 <= pictures <= len(clock(tmp_path)) <= i
 
 
 def test_without_a_picture_the_folder_stays_as_it_is(tmp_path):
@@ -123,22 +131,61 @@ def test_the_video_plays_after_kill_9(tmp_path):
         import os, signal, sys
         from pathlib import Path
         import numpy as np
-        from juggletrack.video.recording import _HEADER, LiveRecording
+        from juggletrack.video.recording import LiveRecording
         recording = LiveRecording(Path(sys.argv[1]))
         for i in range(100):
             recording.add(np.full((64, 80, 3), i, np.uint8), i, i / 30, wait=True)
         while recording.lost:
             pass
         print(recording._encoder.pid, flush=True)
-        os.kill(os.getpid(), signal.SIGKILL)
+        # A terminal sends its signals to the whole group.
+        os.killpg(0, signal.SIGKILL)
     """)
-    killed = subprocess.run([sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True)
+    killed = subprocess.run([sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True,
+                            start_new_session=True)
     assert killed.returncode == -signal.SIGKILL, killed.stderr
     until = time.monotonic() + 20
     while time.monotonic() < until and subprocess.run(["ps", "-p", killed.stdout.strip()],
                                                       stdout=subprocess.DEVNULL).returncode == 0:
         time.sleep(.05)
     assert len(played(tmp_path / "raw.mp4")[0]) == len(clock(tmp_path)) == PICTURES
+
+
+def test_a_request_to_stop_leaves_the_video_to_the_counter(tmp_path):
+    with LiveRecording(tmp_path) as recording:
+        for i in range(PICTURES):
+            recording.add(picture(i), i, i / 30, wait=True)
+            if i == 50:
+                while recording.lost or not (tmp_path / "raw.mp4").exists():
+                    time.sleep(.01)
+                recording._encoder.terminate()
+    assert (recording.error, recording.lost) == (None, 0)
+    assert len(played(recording.video)[0]) == PICTURES
+
+
+def test_a_new_picture_size_ends_the_video_whole(tmp_path):
+    with LiveRecording(tmp_path) as recording:
+        for i in range(PICTURES):
+            recording.add(picture(i, (80, 64) if i < 40 else (96, 64)), i, i / 30, wait=True)
+    assert recording.error == "the size of the pictures changed"
+    assert len(played(recording.video)[0]) == len(clock(tmp_path)) == 40
+
+
+@pytest.mark.parametrize("module,absent", [
+    ("juggletrack.pipeline.live, juggletrack.cli, juggletrack.video.recording", "av"),
+    ("juggletrack.video.encode_recording", "cv2")])
+def test_no_process_loads_both_video_libraries(module, absent):
+    subprocess.run([sys.executable, "-c", f"import sys, {module}; assert {absent!r} not in sys.modules"], check=True)
+
+
+def test_the_encoder_imports_nothing_from_the_current_folder(tmp_path, monkeypatch):
+    (tmp_path / "av.py").write_text("raise SystemExit('wrong file')")
+    # An empty entry in PYTHONPATH is the current folder, for the counter as well.
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.chdir(tmp_path)
+    with LiveRecording(tmp_path / "out") as recording:
+        recording.add(picture(0), 0, 0)
+    assert (recording.error, len(clock(tmp_path / "out"))) == (None, 1)
 
 
 def test_the_recording_stops_before_the_disk_is_full(tmp_path):
@@ -150,7 +197,7 @@ def test_the_recording_stops_before_the_disk_is_full(tmp_path):
         shutil.disk_usage = lambda _: SimpleNamespace(free=next(free))
         encode_recording.main()
     """)
-    sent = b"".join(_HEADER.pack(80, 64, i, 3000 * i, i / 30) + picture(i).tobytes() for i in range(PICTURES))
+    sent = b"".join(HEADER.pack(80, 64, i, 3000 * i, i / 30) + picture(i).tobytes() for i in range(PICTURES))
     ended = subprocess.run([sys.executable, "-c", script, str(tmp_path)], input=sent, capture_output=True)
     assert (ended.returncode, ended.stderr.decode().strip()) == (1, "the disk is almost full")
     assert len(played(tmp_path / "raw.mp4")[0]) == len(clock(tmp_path)) == 60
@@ -195,6 +242,33 @@ def test_recording_leaves_the_session_as_it_is(tmp_path, practice, source, monke
     assert times == pytest.approx(expected, abs=1e-4)
     # Without the counter, the boxes and the lines that live draws.
     assert max(np.abs(a.astype(int) - b).mean() for a, b in zip(pictures, originals, strict=True)) < 4
+
+
+def test_only_a_file_waits_for_the_recording(monkeypatch, source):
+    waits = []
+    recording = SimpleNamespace(error=None, add=lambda *_, wait: waits.append(wait))
+    monkeypatch.setattr(live, "_keep_screen_on", lambda: None)
+    capture = cv2.VideoCapture
+    monkeypatch.setattr(live.cv2, "VideoCapture", lambda _: capture(str(source[0])))
+    for camera_or_file in (0, "practice.mp4"):
+        live.run_live(camera_or_file, FakeDetector([]), display=False, max_frames=3, recording=recording)
+    assert waits == [False] * 3 + [True] * 3
+
+
+def test_the_end_says_how_many_pictures_are_missing(tmp_path, practice, monkeypatch):
+    add = LiveRecording.add
+
+    def busy(self, frame, idx, t, *, wait):
+        if idx % 10 == 5:
+            self.added += 1
+        else:
+            add(self, frame, idx, t, wait=wait)
+
+    monkeypatch.setattr(LiveRecording, "add", busy)
+    result = practice(tmp_path, "--record", "--max-frames", "60")
+    assert "the video lacks 6 of 60 pictures, because the computer was too busy" in result.output.splitlines()
+    assert [i for i, _ in clock(tmp_path)] == [i for i in range(60) if i % 10 != 5]
+    assert len(played(tmp_path / "raw.mp4")[0]) == 54
 
 
 def ctrl_c():
@@ -256,6 +330,45 @@ def test_every_recording_keeps_the_number_of_its_session(tmp_path, practice):
     assert practice(tmp_path, "--record", "--max-frames", "60").exit_code == 0
     assert files() == {**numbered(first, 1), **numbered(second, 2), **numbered(third, 3), **first,
                        "live_session.json": (tmp_path / "live_session.json").read_bytes()}
+
+
+def test_a_killed_session_keeps_its_video_too(tmp_path, practice):
+    # Neither of the two recordings has a live_session.json.
+    names = "raw-1.mp4", "frames-1.csv", "raw.mp4", "frames.csv"
+    for name in names:
+        (tmp_path / name).write_text(name)
+    assert practice(tmp_path, "--record", "--max-frames", "3").exit_code == 0
+    kept = {p.name: p.read_text() for p in tmp_path.iterdir() if "-" in p.name}
+    assert kept == {"raw-1.mp4": "raw-1.mp4", "frames-1.csv": "frames-1.csv",
+                    "raw-2.mp4": "raw.mp4", "frames-2.csv": "frames.csv"}
+
+
+@pytest.mark.parametrize("options", [[], ["--record"]])
+def test_a_video_that_cannot_be_renamed_costs_no_session(tmp_path, practice, monkeypatch, options):
+    for name in ("live_session.json", "raw.mp4", "frames.csv"):
+        (tmp_path / name).write_text(name)
+    rename = Path.rename
+
+    def locked(self, target):
+        if self.name == "raw.mp4":
+            raise PermissionError(1, "Operation not permitted")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", locked)
+    result = practice(tmp_path, *options, "--max-frames", "60")
+    assert result.exit_code == 0, result.output
+    assert saved(tmp_path)["throws_total"] > 0
+    assert (tmp_path / "live_session-1.json").read_text() == "live_session.json"
+    assert [(tmp_path / name).read_text() for name in ("raw.mp4", "frames.csv")] == ["raw.mp4", "frames.csv"]
+    assert "video in" not in result.output
+    assert ("no video was saved" in result.output) == bool(options)
+
+
+@pytest.mark.parametrize("name", ["raw.mp4", "frames.csv", "raw-1.mp4", "frames-1.csv"])
+def test_a_drop_timeline_never_replaces_a_recording(tmp_path, practice, name):
+    (tmp_path / name).write_text("precious")
+    assert practice(tmp_path, "--drop-timeline", str(tmp_path / name)).exit_code == 2
+    assert (tmp_path / name).read_text() == "precious"
 
 
 def test_a_replay_into_the_same_folder_leaves_its_source(tmp_path, practice):

@@ -194,7 +194,8 @@ def _result_name(video: Path) -> str:
 def _set_aside(out: Path, keep: list[Path]) -> list[Path]:
     """Rename what an earlier live session left to name-N, with N one above the highest
     number in the folder. The video and its clock stay together. A raw.mp4 without
-    frames.csv is not from ``live`` and stays."""
+    frames.csv is not from ``live`` and stays. So does a video that cannot be renamed:
+    it must not cost the new session."""
     video, clock = out / "raw.mp4", out / "frames.csv"
     files = [out / "live_session.json"]
     if clock.exists() and not {video.resolve(), clock.resolve()} & {path.resolve() for path in keep}:
@@ -205,7 +206,15 @@ def _set_aside(out: Path, keep: list[Path]) -> list[Path]:
     numbered = re.compile(r"(?:live_session|raw|frames)-(\d+)\.(?:json|mp4|csv)")
     numbers = [int(m[1]) for path in out.iterdir() if (m := numbered.fullmatch(path.name))]
     n = max(numbers, default=0) + 1
-    return [path.rename(path.with_stem(f"{path.stem}-{n}")) for path in files]
+    moved = []
+    for path in files:
+        try:
+            moved.append(path.rename(path.with_stem(f"{path.stem}-{n}")))
+        except OSError:
+            if path.suffix == ".json":
+                raise
+            break
+    return moved
 
 
 def _print_streaks(practice: PracticeScore) -> None:
@@ -1864,8 +1873,8 @@ def live(
         try:
             if drop_timeline is not None:
                 _check_report_output(drop_timeline, protected + (
-                    [out / "live_session.json", out / "raw.mp4", out / "frames.csv",
-                     *out.glob("live_session-*.json")] if out is not None else []
+                    [path for name in ("live_session.json", "raw.mp4", "frames.csv")
+                     for path in (out / name, *out.glob(name.replace(".", "-*.")))] if out is not None else []
                 ))
                 if out is not None and (out.resolve().is_relative_to(drop_timeline.resolve()) or
                         (out / "live_session.json").resolve() in drop_timeline.resolve().parents):

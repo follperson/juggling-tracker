@@ -6,7 +6,7 @@ from __future__ import annotations
 import csv
 import os
 import shutil
-import struct
+import signal
 import sys
 from contextlib import ExitStack
 from fractions import Fraction
@@ -15,8 +15,8 @@ from pathlib import Path
 import av
 import numpy as np
 
-# Width, height, index, time in ticks, time in seconds. The BGR picture follows.
-_HEADER = struct.Struct("!IIIqd")
+from juggletrack.video.recording import HEADER
+
 _TICK = Fraction(1, 90_000)
 _PER_PIECE = 30
 # The session file still has to fit on the disk.
@@ -27,14 +27,14 @@ def encode(source, folder: Path) -> None:
     """Write raw.mp4 and one row of frames.csv for each of its pictures, until the input ends.
 
     It also ends in the middle of a picture, when `live` was killed. If this process is
-    killed as well, the video still plays up to about the last second.
+    killed as well, the video still plays, except for the last second or two.
     """
-    disk_full = False
+    problem = None
     with ExitStack() as files:
         container = stream = rows = None
         count = 0
-        while len(head := source.read(_HEADER.size)) == _HEADER.size:
-            width, height, idx, ticks, t = _HEADER.unpack(head)
+        while len(head := source.read(HEADER.size)) == HEADER.size:
+            width, height, idx, ticks, t = HEADER.unpack(head)
             size = width * height * 3
             if len(data := source.read(size)) < size:
                 break
@@ -59,7 +59,8 @@ def encode(source, folder: Path) -> None:
                 stream.codec_context.thread_count = 2
                 stream.options = {"preset": "veryfast", "crf": "18"}
             if (width, height) != (stream.width, stream.height):
-                raise ValueError("the size of the pictures changed")
+                problem = "the size of the pictures changed"
+                break
             picture = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3)
             frame = av.VideoFrame.from_ndarray(picture, format="bgr24")
             frame.time_base, frame.pts = _TICK, ticks
@@ -68,15 +69,17 @@ def encode(source, folder: Path) -> None:
             log.flush()
             count += 1
             if count % _PER_PIECE == 0 and shutil.disk_usage(folder).free < _KEEP_FREE:
-                disk_full = True
+                problem = "the disk is almost full"
                 break
         if stream is not None:
             container.mux(stream.encode(None))
-    if disk_full:
-        raise OSError("the disk is almost full")
+    if problem:
+        raise OSError(problem)
 
 
 def main() -> None:
+    # It ends when the pictures end. A shutdown stops `live` as well, which closes the pipe.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     if hasattr(os, "nice"):  # Not on Windows.
         # The counter comes first when the computer is busy.
         os.nice(10)
