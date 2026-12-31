@@ -553,7 +553,7 @@ def _pair_frame(
     centers: np.ndarray, predictions: list[tuple[int, float, float]], max_dist: float,
 ) -> dict[int, tuple[int, float, float]]:
     """Maximize valid links, then minimize squared prediction error."""
-    from scipy.optimize import linear_sum_assignment  # lazy: keeps scipy out of the counting core
+    from scipy.optimize import linear_sum_assignment  # lazy: importing the counting core loads no scipy
 
     offsets = centers[:, None] - np.asarray(predictions)[None, :, 1:]
     distance = np.hypot(offsets[:, :, 0], offsets[:, :, 1])
