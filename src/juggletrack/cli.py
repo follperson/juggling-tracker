@@ -191,6 +191,10 @@ def _result_name(video: Path) -> str:
     return f"{take.name}{raw[1] or ''}" if take.name else video.stem
 
 
+# The files of ``live`` in its folder. The earlier ones have a number.
+_LIVE_FILE = re.compile(r"(?:live_session|raw|frames)(?:-(\d+))?\.(?:json|mp4|csv)", re.IGNORECASE)
+
+
 def _set_aside(out: Path, keep: list[Path]) -> list[Path]:
     """Rename what an earlier live session left to name-N, with N one above the highest
     number in the folder. The video and its clock stay together. A raw.mp4 without
@@ -203,8 +207,7 @@ def _set_aside(out: Path, keep: list[Path]) -> list[Path]:
     files = [path for path in files if path.exists()]
     if not files:
         return []
-    numbered = re.compile(r"(?:live_session|raw|frames)-(\d+)\.(?:json|mp4|csv)")
-    numbers = [int(m[1]) for path in out.iterdir() if (m := numbered.fullmatch(path.name))]
+    numbers = [int(m[1]) for path in out.iterdir() if (m := _LIVE_FILE.fullmatch(path.name)) and m[1]]
     n = max(numbers, default=0) + 1
     moved = []
     for path in files:
@@ -1875,9 +1878,15 @@ def live(
         try:
             if drop_timeline is not None:
                 _check_report_output(drop_timeline, protected + (
-                    [path for name in ("live_session.json", "raw.mp4", "frames.csv")
-                     for path in (out / name, *out.glob(name.replace(".", "-*.")))] if out is not None else []
+                    [out / "live_session.json", *(path for path in out.glob("*") if _LIVE_FILE.fullmatch(path.name))]
+                    if out is not None else []
                 ))
+                target = drop_timeline.resolve()
+                # Also a name that is still free: an earlier file may get it during the session.
+                if out is not None and _LIVE_FILE.fullmatch(target.name) and (
+                        target.parent == out.resolve() or
+                        (out.exists() and target.parent.exists() and target.parent.samefile(out))):
+                    raise ValueError(f"report output must not overwrite a file of live: {drop_timeline}")
                 if out is not None and (out.resolve().is_relative_to(drop_timeline.resolve()) or
                         (out / "live_session.json").resolve() in drop_timeline.resolve().parents):
                     raise ValueError("drop timeline and live session need distinct writable file paths")

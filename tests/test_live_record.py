@@ -28,6 +28,13 @@ PICTURES = 100
 HINT = "the video is not being saved"
 
 
+def wait_until(done):
+    end = time.monotonic() + 30
+    while not done():
+        assert time.monotonic() < end, "nothing happened for 30 seconds"
+        time.sleep(.01)
+
+
 def picture(number, size=(80, 64)):
     """Its brightness tells the pictures apart. The square is red."""
     width, height = size
@@ -90,8 +97,7 @@ def test_an_encoder_that_stops_answering_is_given_up(tmp_path, monkeypatch, wait
     recording = LiveRecording(tmp_path)
     for i in range(PICTURES):
         recording.add(picture(i, (1280, 720)), i, i / 30, wait=True)
-    while recording.lost:
-        time.sleep(.01)
+    wait_until(lambda: not recording.lost)
     recording._encoder.send_signal(signal.SIGSTOP)
     monkeypatch.setattr("juggletrack.video.recording._FINISH_S", .2)
     for i in range(PICTURES, PICTURES + 500):
@@ -142,7 +148,7 @@ def test_the_video_plays_after_kill_9(tmp_path):
         os.killpg(0, signal.SIGKILL)
     """)
     killed = subprocess.run([sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True,
-                            start_new_session=True)
+                            start_new_session=True, timeout=60)
     assert killed.returncode == -signal.SIGKILL, killed.stderr
     until = time.monotonic() + 20
     while time.monotonic() < until and subprocess.run(["ps", "-p", killed.stdout.strip()],
@@ -156,8 +162,7 @@ def test_a_request_to_stop_leaves_the_video_to_the_counter(tmp_path):
         for i in range(PICTURES):
             recording.add(picture(i), i, i / 30, wait=True)
             if i == 50:
-                while recording.lost or not (tmp_path / "raw.mp4").exists():
-                    time.sleep(.01)
+                wait_until(lambda: not recording.lost and recording.video.exists())
                 recording._encoder.terminate()
     assert (recording.error, recording.lost) == (None, 0)
     assert len(played(recording.video)[0]) == PICTURES
@@ -271,6 +276,22 @@ def test_the_end_says_how_many_pictures_are_missing(tmp_path, practice, monkeypa
     assert len(played(tmp_path / "raw.mp4")[0]) == 54
 
 
+def test_an_encoder_that_fails_after_the_last_picture_is_reported(tmp_path, practice, monkeypatch):
+    add = LiveRecording.add
+
+    def last(self, frame, idx, t, *, wait):
+        add(self, frame, idx, t, wait=wait)
+        if idx == 59:
+            wait_until(lambda: not self.lost and self.video.exists())
+            self._encoder.kill()
+
+    monkeypatch.setattr(LiveRecording, "add", last)
+    result = practice(tmp_path, "--record", "--max-frames", "60")
+    assert result.exit_code == 0, result.output
+    assert "the video ends early: the program that writes it has ended (-9)" in result.output.splitlines()
+    assert saved(tmp_path)["throws_total"] > 0
+
+
 def ctrl_c():
     os.kill(os.getpid(), signal.SIGINT)
 
@@ -366,11 +387,17 @@ def test_a_recording_that_cannot_be_renamed_costs_no_session(tmp_path, practice,
     assert ("no video was saved" in result.output) == bool(options)
 
 
-@pytest.mark.parametrize("name", ["raw.mp4", "frames.csv", "raw-1.mp4", "frames-1.csv"])
-def test_a_drop_timeline_never_replaces_a_recording(tmp_path, practice, name):
-    (tmp_path / name).write_text("precious")
-    assert practice(tmp_path, "--drop-timeline", str(tmp_path / name)).exit_code == 2
-    assert (tmp_path / name).read_text() == "precious"
+@pytest.mark.parametrize("name", ["raw.mp4", "frames.csv", "RAW.mp4",
+                                  # Free now. The earlier files would get these names.
+                                  "live_session-1.json", "raw-1.mp4", "frames-1.csv"])
+def test_a_drop_timeline_never_takes_the_name_of_a_recording(tmp_path, practice, name):
+    earlier = {"live_session.json", "raw.mp4", "frames.csv"}
+    for file in earlier:
+        (tmp_path / file).write_text(file)
+    for out in (tmp_path, tmp_path / "new"):
+        result = practice(out, "--record", "--drop-timeline", str(out / name))
+        assert result.exit_code == 2, result.output
+    assert {p.name: p.read_text() for p in tmp_path.iterdir()} == {file: file for file in earlier}
 
 
 def test_a_replay_into_the_same_folder_leaves_its_source(tmp_path, practice):
