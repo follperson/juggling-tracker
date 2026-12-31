@@ -155,6 +155,7 @@ def test_the_suggested_options_show_the_missing_catches(analyze):
     messages, whole = analyze(dets, "whole")
     parts = _suggested(messages)
     assert [r.catches for r in whole.runs] == [40] and len(parts) == 2
+    assert re.findall(r"--out (\w+)", messages) == ["part1", "part2"]
     for part, options, catches in zip(whole.uncounted, parts, [14, 17]):
         messages, alone = analyze(dets, "part", *options)
         assert _suggested(messages) == [] and [r.catches for r in alone.runs] == [catches]
@@ -263,6 +264,11 @@ def test_a_streak_that_overlaps_a_counted_one_a_little_is_another_streak():
     message = _uncounted_notice(_part((15, 30, 26)), [_run(-.1, 20, 13)], 1)
     assert "has 1 more streak of 26 catches." in message
     assert "does not show the whole streak of 13 catches from 0.0s to 20.0s." in message
+
+
+@pytest.mark.parametrize("start, adds", [(6, "1 more streak of 26 catches"), (3, "26 catches instead of 13")])
+def test_two_counts_of_one_streak_share_four_fifths_of_the_shorter_one(start, adds):
+    assert f" has {adds}." in _uncounted_notice(_part((start, 30, 26)), [_run(0, 20, 13)], 1)
 
 
 def test_a_part_without_missing_catches_is_not_named(monkeypatch, analyze):

@@ -79,7 +79,7 @@ def lacks_catches(part: UncountedPart, runs: list[Run]) -> bool:
 
 
 def missing_streaks(part: UncountedPart, runs: list[Run]) -> list[PartStreak]:
-    """The streaks of this part of which ``runs`` show no catch."""
+    """The streaks of this part that ``runs`` do not show."""
     return [s for s in part.streaks
             if s.catches and not any(run.catches and _same_streak(run, s) for run in runs)]
 
