@@ -1693,6 +1693,21 @@ stale frames remained out of 147. The first sighting can look the same
 as a returning throw. These tests measure the optional display. They do
 not establish accuracy on new performers.
 
+### Showing the new direction before the high throw lands
+
+After a short interruption, the tracker could wait until the next
+high throw landed to show that the juggler had reversed direction.
+With `live --pattern-motion`, it can now use a high throw still in
+flight after two distinct low returns. For this early cue, both the
+high ball and a lower ball must keep moving in opposite directions.
+This helps the preview stay blank when the juggler stops.
+
+In a simulated switch at 30 fps, the new direction first stayed
+visible for half a second starting 2.50 s after the restart, down
+from 2.70 s. With only one low return, the preview stayed blank.
+This describes motion on screen. It does not identify an exact
+pattern or change the catch count.
+
 ## Comparing marked pattern changes with the tracker
 
 On a familiar mixed-pattern recording, the reviewer had marked 19 frames as
