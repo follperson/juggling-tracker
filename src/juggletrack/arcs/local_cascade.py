@@ -250,10 +250,11 @@ def recover_held_cascade(
     tol = cfg.resid_tol
     group = _verify(arcs, tol)
     terminal = None
+    descent = None
     if group is None or len(group.arcs) != len(arcs):
         # A flight cut off in midair can explain the last few frames, but
         # cannot establish the hand line or earn a catch. Only remove that
-        # one flight from the check, never an unexplained interior gap.
+        # final fit from the check, never an unexplained interior gap.
         if (original.drops or original.runs[0].end_reason != "video_end"
                 or not arcs or arcs[-1].t_end != times[-1]):
             return None
@@ -261,9 +262,22 @@ def recover_held_cascade(
         if group is None or len(group.arcs) != len(arcs) - 1:
             return None
         terminal = arcs[-1]
-        if (terminal.y_at(terminal.t_end) >= group.hand_line - tol
-                or derive_events([terminal], group.hand_line)[1]):
+        if terminal.y_at(terminal.t_end) >= group.hand_line - tol:
             return None
+        if derive_events([terminal], group.hand_line)[1]:
+            # The descent can project a catch just beyond the cut. The
+            # original fit may still show a later launch that the second
+            # pass lost at the crossing. Require both up to the last frame.
+            crossing = hand_line_crossings(terminal, group.hand_line)
+            last = max(original.arcs, key=lambda a: a.t_start)
+            if (crossing is None or crossing[1] <= times[-1]
+                    or last.t_start <= terminal.t_start or last.t_end != times[-1]
+                    or last.y_at(last.t_end) >= group.hand_line - tol
+                    or derive_events([last], group.hand_line)[1]):
+                return None
+            descent = terminal
+            terminal = last.model_copy(update={"id": max(a.id for a in arcs) + 1})
+            arcs = [*arcs, terminal]
     hand = group.hand_line
     if (any(d.y > hand + tol for d in dets)
             or stable_cohort(arcs, hand, tol) is None
@@ -277,7 +291,9 @@ def recover_held_cascade(
         return None
 
     if not original.drops:
-        return _restore_held_arrivals(original, arcs, hand, frames, times, cfg, terminal=terminal)
+        return _restore_held_arrivals(
+            original, arcs, hand, frames, times, cfg, terminal=terminal, descent=descent,
+        )
     if hand <= original.hand_line_y + FLOOR_MARGIN:
         return None
 
@@ -451,7 +467,7 @@ def _observed_hold(
 def _restore_held_arrivals(
     original: SessionResult, proposals: list[Arc], hand: float,
     frames: dict[float, list[Detection]], times: list[float], cfg: AnalyzeConfig,
-    *, terminal: Arc | None = None,
+    *, terminal: Arc | None = None, descent: Arc | None = None,
 ) -> LocalFlightGroup | None:
     """Extend cut-off flights without moving any previously counted catch."""
     prior = landing_catches(original)
@@ -478,14 +494,37 @@ def _restore_held_arrivals(
     tracks = _observed_flights(proposals, frames, times, hand, cfg.resid_tol)
     if tracks is None:
         return None
+    if descent is not None and terminal is not None:
+        # The last launch must start at the previous hold of that ball,
+        # three beats back. Both balls must still be aloft at the cut.
+        falling = [tracks[descent.id][t] for t in sorted(tracks[descent.id])]
+        rising = [tracks[terminal.id][t] for t in sorted(tracks[terminal.id])]
+        previous = proposals[-4]
+        _, landing = hand_line_crossings(previous, hand)
+        if (len(falling) < 2 or not rising or falling[-1].y - falling[-2].y <= cfg.resid_tol / 2
+                or max(falling[-1].y, rising[-1].y) >= hand - cfg.resid_tol
+                or hypot(rising[0].x - previous.x_at(landing), rising[0].y - hand) > cfg.resid_tol
+                or _size_step(falling) or _size_step(rising)):
+            return None
     owners = {id(d): a for a in proposals for d in tracks[a.id].values()}
     used_holds: set[int] = set()
     next_id = max(a.id for a in original.arcs) + 1
     flights = []
     pending = None
+    # Normally the last report bounds the retry. Two distinct flights
+    # still in the air can instead witness a later boundary.
+    boundary = prior[-1].t if prior else None
+    if descent is not None:
+        boundary = times[-1]
     for trial in proposals:
         old = matches.get(trial.id)
         trial_id = old.id if old is not None else next_id
+        if trial is descent:
+            # Its path accounted for the third ball but its catch lies
+            # outside the recording. Never discard an existing fit.
+            if old is not None:
+                return None
+            continue
         if trial is terminal:
             if trial_id in caught:
                 return None
@@ -494,9 +533,8 @@ def _restore_held_arrivals(
         if old is not None and old.id in caught:
             flights.append(old)
             continue
-        # If there are earlier reports, keep the last one as the boundary.
         crossing = hand_line_crossings(trial, event_hand)
-        if crossing is None or (prior and crossing[1] >= prior[-1].t):
+        if crossing is None or (boundary is not None and crossing[1] >= boundary):
             return None
         hold = _observed_hold(
             trial, tracks[trial.id], frames, times, hand, cfg, owners,
