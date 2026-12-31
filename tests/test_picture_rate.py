@@ -15,12 +15,12 @@ from juggletrack.pipeline.framing import PictureRate
 from juggletrack.sim import simulate_cascade
 
 
-def _feed(gaps):
+def _feed(gaps, worked=0.):
     rate, t = PictureRate(), 0.
     answers = [rate.feed(t, 0.)]
     for gap in gaps:
         t += gap
-        answers.append(rate.feed(t, worked=0.))
+        answers.append(rate.feed(t, worked))
     return rate, answers
 
 
@@ -44,13 +44,33 @@ def test_pictures_that_come_in_pairs_are_judged_by_their_average():
     # Most gaps are short, but only 15 pictures a second arrive.
     _, answers = _feed([1 / 60, 1 / 60, 1 / 6] * 60)
     assert answers[-1].per_second == pytest.approx(15, abs=.5)
-    assert not answers[-1].computer_busy
+    assert answers[-1].cause == "unclear"
+
+
+def test_a_camera_that_gets_slower_is_named_after_both_advices():
+    _, answers = _feed([1 / 30] * 600 + [1 / 15] * 300, worked=.029)
+    causes = [answer.cause for answer in answers if answer]
+    assert set(causes) == {"unclear", "camera"}
+    assert set(causes[-150:]) == {"camera"}
+
+
+@pytest.mark.parametrize("too_long,cause", [(6, "computer"), (4, "camera")])
+def test_most_of_the_late_pictures_name_the_cause(too_long, cause):
+    rate = PictureRate()
+    answers = [rate.feed(i / 15, .04 if i % 10 < too_long else .02) for i in range(200)]
+    assert answers[-1].cause == cause
+
+
+@pytest.mark.parametrize("in_time,cause", [(1, "camera"), (3, "unclear")])
+def test_a_slow_camera_may_be_in_time_now_and_then(in_time, cause):
+    _, answers = _feed(([1 / 14] * (10 - in_time) + [1 / 21] * in_time) * 20, worked=.02)
+    assert answers[-1].cause == cause
 
 
 def test_pictures_with_the_same_time_do_not_end_the_session():
     rate = PictureRate()
     answers = [rate.feed(t, worked) for step in range(100) for t, worked in [(step * .12, .05), (step * .12, .001)]]
-    assert answers[-1].computer_busy
+    assert answers[-1].cause == "computer"
 
 
 def test_the_answer_ends_with_the_slow_time_and_the_slowest_rate_stays():
@@ -66,20 +86,26 @@ def test_a_few_slow_seconds_are_not_enough():
     assert not any(answers)
 
 
-def _webcam(monkeypatch, rate, work=.02, detector=None, keeps_newest=False):
-    """A webcam and a clock. Each picture takes `work` seconds, and the next comes when the camera sends it."""
+def _webcam(monkeypatch, rate, work=.02, detector=None, keeps_newest=False, uneven=(0.,)):
+    """A webcam and a clock. Each picture takes `work` seconds, and the next comes when the camera
+    sends it. `uneven` is by how many seconds its pictures are late, in turn."""
     work = cycle(work if isinstance(work, tuple) else [work])
     now, left, last = [0.], [round(15 * rate)], [0]
+
+    def sent(number):
+        return number / rate + uneven[number % len(uneven)]
 
     def read():
         if not left[0]:
             return False, None
         left[0] -= 1
-        newest = int(now[0] * rate + 1e-6)
+        newest = last[0]
+        while sent(newest + 1) <= now[0] + 1e-6:
+            newest += 1
         # OpenCV on a Mac hands over only a picture that comes after the call.
         if not keeps_newest or newest == last[0]:
             newest += 1
-            now[0] = newest / rate
+            now[0] = sent(newest)
         last[0] = newest
         return True, np.zeros((240, 320, 3), np.uint8)
 
@@ -115,6 +141,36 @@ def test_live_names_the_cause_once_and_shows_it_in_the_break(monkeypatch, capsys
     shown = {text for text in drawn if "pictures a second" in text}
     assert shown == ({f"Only {hint.split('only ')[1][:2]} pictures a second: {hint.split(': ')[-1]}"}
                      if hint else set())
+
+
+@pytest.mark.parametrize("uneven", [(0., .004, .008, .002, .006), (0., .012, .003, .009)])
+@pytest.mark.parametrize("rate,work,causes", [
+    # Work around 1/30 s already misses many pictures.
+    (30, (.031, .036, .039, .034, .038, .033, .037), {"this computer", "the counter"}),
+    (30, (.032, .05, .03, .07, .031, .06, .03), {"this computer", "the counter"}),
+    # Work just under 1/30 s does as well, and then the camera looks like a slow one.
+    (30, .031, {"the counter"}),
+    (15, (.02, .024, .022), {"the camera"}),
+    (15, (.027, .031, .029), {"the camera"}),
+    # One picture in four takes too long, but the camera is late for the others as well.
+    (15, (.02, .024, .05, .022), {"the camera"}),
+    (15, (.036, .044, .04), {"this computer"}),
+])
+def test_an_uneven_camera_is_blamed_only_when_it_is_slow(monkeypatch, capsys, uneven, rate, work, causes):
+    live.run_live(0, _webcam(monkeypatch, rate, work, uneven=uneven), display=False)
+    printed = capsys.readouterr().err.splitlines()
+    assert printed
+    assert {" ".join(line.split()[1:3]) for line in printed} <= causes
+
+
+def test_live_gives_the_advice_for_both_when_it_cannot_tell(monkeypatch, capsys):
+    drawn = []
+    monkeypatch.setattr(live, "draw_hud", lambda frame, text, y: drawn.append(text))
+    live.run_live(0, _webcam(monkeypatch, 30, .031, uneven=(0., .004)), display=False)
+    assert capsys.readouterr().err.splitlines() == [
+        "hint: the counter gets only 15 pictures a second, which can cost catches and drops: "
+        "close other programs first, then add light"]
+    assert "Only 15 pictures a second: close other programs first, then add light" in drawn
 
 
 @pytest.mark.parametrize("rate,work,hint", [

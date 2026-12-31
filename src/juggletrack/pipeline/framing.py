@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import deque
 from itertools import groupby, pairwise
 from math import gcd, hypot
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from juggletrack.arcs.extract import _STATIC_RUN_GAP_S
 from juggletrack.types import Detection, Run, run_hand_line
@@ -30,6 +30,9 @@ _FEW_PICTURES = 19.5
 _RATE_WINDOW_S = 10.
 # How long a picture of a 30 fps camera lasts. Work that takes longer can cost the next one.
 _BUSY_S = 1 / 30
+# After shorter work the computer usually gets the next picture of such a camera. In between,
+# it depends on how evenly the pictures come.
+_READY_S = .03
 
 
 def hands_too_low(hand_line_y: float, catches: int) -> bool:
@@ -229,7 +232,7 @@ class LeavingThrows:
 
 class FewPictures(NamedTuple):
     per_second: float
-    computer_busy: bool
+    cause: Literal["computer", "camera", "unclear"]
 
 
 class PictureRate:
@@ -260,10 +263,14 @@ class PictureRate:
         self.slowest = rate if self.slowest is None else min(self.slowest, rate)
         if rate >= _FEW_PICTURES:
             return None
-        # What the camera can send shows only where the computer was ready in time. If it
-        # never was, the computer is the cause.
-        ready = [gap for gap, work in steps if work <= _BUSY_S]
-        return FewPictures(rate, len(ready) >= _FEW_PICTURES * sum(ready))
+        late = [work for gap, work in steps if gap * _FEW_PICTURES > 1]
+        if sum(work > _BUSY_S for work in late) > len(late) / 2:
+            return FewPictures(rate, "computer")
+        ready = [gap for gap, work in steps if work <= _READY_S]
+        waited = sum(gap * _FEW_PICTURES > 1 for gap in ready)
+        if waited > len(late) / 2 and waited > .8 * len(ready):
+            return FewPictures(rate, "camera")
+        return FewPictures(rate, "unclear")
 
 
 def first_leaving_throws(detections: list[Detection]) -> dict[str, float]:
