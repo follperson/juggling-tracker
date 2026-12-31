@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 
@@ -37,6 +38,16 @@ def test_overlay_writes_decodable_video(tmp_path, setup):
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
                     reason="encoded frame timestamps require FFmpeg")
+def test_overlay_imports_nothing_from_the_current_folder(tmp_path, setup, monkeypatch):
+    _sim, video, session, _n_frames = setup
+    (tmp_path / "av.py").write_text("raise SystemExit('wrong file')")
+    # An empty entry in PYTHONPATH is the current folder, for every import.
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep))))
+    monkeypatch.chdir(tmp_path)
+    render_overlay(video, session, tmp_path / "overlay.mp4")
+    assert (tmp_path / "overlay.mp4").exists()
+
+
 def test_overlay_playback_preserves_a_camera_stall(tmp_path):
     from juggletrack.data.review import _source_frame_pts
     from juggletrack.types import SessionResult
