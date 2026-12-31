@@ -1897,6 +1897,30 @@ to stay visible for half a second.
 These replays reused one throw schedule with scripted detections.
 We have yet to measure the effect on new performers.
 
+### When the switch begins with one throw
+
+Sometimes the old exchange disappears and the only ball in view
+rises from the receiving hand in the opposite direction. With
+`live --pattern-motion`, the preview can now go blank while that
+ball continues along its fitted path. It must be the only detection
+in every frame from the hand through a sustained rise. If another
+ball comes back into view, the preview immediately checks the
+original direction again. Showing a new direction still takes two
+low returns.
+
+In the 16 simulated switches that began with one launch, the old
+direction appeared on 134 of 3,780 frames, down from 226. Eight
+switches had fewer wrong frames. The last wrong cue disappeared
+earlier in four. The median time to clear fell from 0.30 s to 0.18 s.
+All 1,904 correct frames stayed in place. The new direction still took
+a median 2.48 s to stay visible for half a second.
+
+The 16 switches that began in midair were unchanged. A second ball
+can still bring back the old cue for a frame. A correction can also
+leave the preview blank while other balls are hidden. In 132 simulated
+interruptions, every cue after the original exchange came back matched
+the previous display. These checks used scripted detections.
+
 ## Comparing marked pattern changes with the tracker
 
 On a familiar mixed-pattern recording, the reviewer had marked 19 frames as
