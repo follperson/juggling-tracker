@@ -955,7 +955,8 @@ def test_crossed_descent_respects_the_original_decision_and_fall_evidence(case):
 @pytest.mark.parametrize("case", [
     "single", "shifted", "second-approach", "held-center", "missing-release", "shifted-release", "default",
 ])
-def test_paired_traces_a_known_throw_past_one_interleaved_descent(case):
+@pytest.mark.parametrize("stop_early", [False, True], ids=["running", "finalize"])
+def test_paired_traces_a_known_throw_past_one_interleaved_descent(case, stop_early):
     from collections import defaultdict
 
     from juggletrack.sim import simulate_cascade
@@ -992,23 +993,37 @@ def test_paired_traces_a_known_throw_past_one_interleaved_descent(case):
     analyzer.on_catch_confirmed = confirmed
     hints = []
     progress = []
-    for frame in range(534):
+    # Stop just before the regular confirmation, with the rethrow in view.
+    last = 511 + offset if stop_early else 533
+    for frame in range(last + 1):
         state = analyzer.feed(frames[frame], frame / 30)
         hints.append(sum(abs(t - target) < .14 for t in analyzer.pending_catch_times))
         progress.append(state.catches_total + len(analyzer.pending_catch_times))
 
+    if stop_early:
+        assert not reports
+        state = analyzer.finalize()
+        assert state == analyzer.finalize()
+        assert not analyzer.pending_catch_times
+
     if case in ("single", "shifted"):
         (issued, estimate, arc), = reports
-        assert issued == (515 if offset else 512)
-        assert estimate == pytest.approx(15.579444 if offset else 15.545708)
         assert arc.n_points == 24
         assert arc.t_start == pytest.approx((434 + offset) / 30)
         assert arc.t_end == pytest.approx((462 + offset) / 30)
+        if stop_early:
+            assert issued == last
+            assert hints[-1] == 1
+            assert abs(estimate - target) < .01
+            return
+        assert issued == (515 if offset else 512)
+        assert estimate == pytest.approx(15.579444 if offset else 15.545708)
         assert hints[issued - 45:issued] == [1] * 45
         assert hints[issued] == 0
         # Shifting by a frame separates confirmation from the next hint.
         assert progress[issued] >= progress[issued - 1]
     else:
-        assert [frame for frame, _, _ in reports] == [512, 512]
+        expected = last if stop_early else 512
+        assert [frame for frame, _, _ in reports] == [expected, expected]
         if case in ("second-approach", "default"):
             assert hints[470:512] == [2] * 42

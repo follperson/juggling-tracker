@@ -1352,10 +1352,22 @@ their original times and paths. The 15.550 s landing kept the
 
 Across 12 simulations (seeds 426201–426212), this was the only
 confirmed change. All 672 matched catches stayed in place. Seven
-controls with two visible arrivals kept both catches. The duplicate
-can still count if recording stops a frame early. If a second ball
-is completely hidden, it can go uncounted. These are simulated
-results for the experimental matcher. Default matching is unchanged.
+controls with two visible arrivals kept both catches.
+
+Stopping one frame before confirmation used to turn one pending
+catch into two on the final score. Paired mode now applies the same
+crossing check to catches that become eligible when recording stops.
+It still needs the throwing rhythm and the rethrow. At frame 511,
+the final score fell from 35 to 34. All 34 matched catches kept
+their paths and times. An earlier catch was still missing.
+
+We stopped that same simulation at each frame from 480 through 512.
+The duplicate appeared at 22 of the 33 stops, down from 32. At the
+ten stops that improved (502–511), the longer fit kept its original
+estimate. Earlier endings can leave too little of the rethrow in view.
+All 11 reports on unfinished flights were unchanged. A completely
+hidden second arrival can still go uncounted. These results cover
+one simulated exercise. Default matching is unchanged.
 
 ### When two different colors land close together
 
