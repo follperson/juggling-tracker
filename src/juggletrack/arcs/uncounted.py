@@ -28,6 +28,8 @@ _MAX_MISSING = .05
 # A part to count alone begins and ends this far from its streak. Less than half a
 # pause, so that it does not reach the next one.
 _MARGIN_S = 1.
+# Two counts of one streak share at least this much of the shorter one.
+_SAME_STREAK = .8
 
 
 def _throws(flights: list[Arc]) -> list[Arc]:
@@ -52,12 +54,18 @@ def _catches(arcs: list[Arc], hand_line: float) -> int:
     return len(derive_events(arcs, hand_line)[1])
 
 
-def _clearly_more(most: int, shown: int) -> bool:
+def clearly_more(most: int, shown: int) -> bool:
     return most - shown > max(1, _MAX_MISSING * most)
 
 
 def _meet(a: Run | PartStreak | UncountedPart, b: Run | PartStreak | UncountedPart) -> bool:
     return a.start_t < b.end_t and a.end_t > b.start_t
+
+
+def _same_streak(a: Run | PartStreak, b: Run | PartStreak) -> bool:
+    """Whether two counts show the same streak. Neighbours can touch for a moment."""
+    shared = min(a.end_t, b.end_t) - max(a.start_t, b.start_t)
+    return shared >= _SAME_STREAK * min(a.end_t - a.start_t, b.end_t - b.start_t)
 
 
 def shown_catches(part: UncountedPart, runs: list[Run]) -> int:
@@ -67,23 +75,23 @@ def shown_catches(part: UncountedPart, runs: list[Run]) -> int:
 
 def lacks_catches(part: UncountedPart, runs: list[Run]) -> bool:
     """Whether ``runs`` show clearly fewer catches than this part does alone."""
-    return _clearly_more(part.catches, shown_catches(part, runs))
+    return clearly_more(part.catches, shown_catches(part, runs))
 
 
 def missing_streaks(part: UncountedPart, runs: list[Run]) -> list[PartStreak]:
     """The streaks of this part of which ``runs`` show no catch."""
     return [s for s in part.streaks
-            if s.catches and not any(run.catches and _meet(run, s) for run in runs)]
+            if s.catches and not any(run.catches and _same_streak(run, s) for run in runs)]
 
 
-def hidden_streaks(part: UncountedPart, runs: list[Run]) -> list[Run]:
+def hidden_streaks(part: UncountedPart, runs: list[Run | PartStreak]) -> list[Run | PartStreak]:
     """The streaks of ``runs`` that lose catches when this part is counted alone.
 
     Two streaks from different distances in quick succession are one part, and the
     gravity of the one hides the other.
     """
     return [run for run in runs if run.catches and _meet(run, part)
-            and not any(_meet(s, run) and s.catches >= run.catches for s in part.streaks)]
+            and not any(_same_streak(s, run) and s.catches >= run.catches for s in part.streaks)]
 
 
 def around_missing(part: UncountedPart, runs: list[Run]) -> tuple[float, float] | None:
@@ -134,6 +142,6 @@ def uncounted_stretches(flights: list[Arc], result: SessionResult) -> list[tuple
         possible = _catches(_with_gravity(here, gravity), result.hand_line_y)
         counted = sum(first <= t < last for t in caught)
         most = _catches(own, estimate_hand_line(own))
-        if _clearly_more(most, max(counted, possible)):
+        if clearly_more(most, max(counted, possible)):
             uncounted.append((round(max(start - _MARGIN_S, 0.), 1), round(end + _MARGIN_S, 1)))
     return uncounted

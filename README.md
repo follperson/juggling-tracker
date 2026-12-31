@@ -820,7 +820,7 @@ file holds the original detector proposals. Recovered runs carry their local
 Catches can be missing from the count when the paths do not fit the rest of the
 recording, for example after you move the camera between two streaks. `analyze`
 then names the time, the streaks or catches that this part has more, and the
-options that count it alone. The totals leave them out, because balls that you
+options that count it alone. The totals stay as they are, because balls that you
 move up and down in your hands can cause the same notice. When the count of the
 part alone would hide a streak that is already in the totals, `analyze` says so.
 `uncounted` in `analysis.json` holds the start and end of each such part in

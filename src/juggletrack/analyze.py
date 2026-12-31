@@ -21,7 +21,13 @@ from juggletrack.arcs.extract import (
     without_repeats,
     without_shadows,
 )
-from juggletrack.arcs.uncounted import around_missing, hidden_streaks, lacks_catches, uncounted_stretches
+from juggletrack.arcs.uncounted import (
+    around_missing,
+    hidden_streaks,
+    lacks_catches,
+    missing_streaks,
+    uncounted_stretches,
+)
 from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, catch_witness_margin
 from juggletrack.events.catches import derive_events, hand_line_crossings
@@ -687,7 +693,8 @@ def analyze_detections(
             # Someone who counts this part alone must not lose a streak that is counted here.
             if hidden_streaks(part, result.runs) and (span := around_missing(part, result.runs)):
                 shorter = alone(*span)
-                if lacks_catches(shorter, result.runs) and not hidden_streaks(shorter, result.runs):
+                wanted = [*result.runs, *missing_streaks(part, result.runs)]
+                if lacks_catches(shorter, result.runs) and not hidden_streaks(shorter, wanted):
                     part = shorter
             parts.append(part)
         result.uncounted = parts or None

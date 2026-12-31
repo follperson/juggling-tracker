@@ -187,7 +187,7 @@ def test_the_message_names_a_streak_that_the_options_hide(analyze):
     _, alone = analyze(dets, "part", *_suggested(messages)[0])
     assert [r.catches for r in alone.runs] == [20]
     assert "1 more streak of 20 catches" in messages
-    assert (f"does not show all 14 catches of the streak from {counted.start_t:.1f}s "
+    assert (f"does not show the whole streak of 14 catches from {counted.start_t:.1f}s "
             f"to {counted.end_t:.1f}s.") in messages
 
 
@@ -197,6 +197,15 @@ def test_a_shorter_part_must_show_the_missing_streak(monkeypatch):
     monkeypatch.setattr("juggletrack.analyze.around_missing", lambda part, runs: (17., 19.))
     part, = analyze_detections(dets).uncounted
     assert part.start_t == 0 and part.catches == 20
+
+
+def test_a_shorter_part_must_show_every_missing_streak(monkeypatch):
+    # The shorter part cuts into the first of two missing streaks.
+    dets = _after(_streak(NEAR), _streak(CLOSE, throws=8, seed=4), pause=.1)
+    dets = _after(_after(dets, _streak(CLOSE, throws=20, seed=2), pause=1.8), _streak(NEAR, throws=30, seed=3), pause=6.)
+    monkeypatch.setattr("juggletrack.analyze.around_missing", lambda part, runs: (9.5, 21.))
+    part, = analyze_detections(dets).uncounted
+    assert part.start_t == 0 and [s.catches for s in part.streaks] == [8, 20]
 
 
 def test_a_part_that_hides_nothing_keeps_its_times(monkeypatch):
@@ -226,6 +235,7 @@ def _run(start, end, catches):
     ([(10, 20, 17), (30, 40, 14)], [(10, 13, 4)],
      "has 1 more streak of 14 catches and 17 catches instead of 4 in the others."),
     ([(10, 20, 17), (30, 40, 14)], [(11, 19, 17)], "has 1 more streak of 14 catches."),
+    ([(10, 20, 17), (30, 40, 14)], [(11, 19, 16)], "has 1 more streak of 14 catches."),
 ])
 def test_the_message_says_what_the_part_adds(streaks, runs, adds):
     message = _uncounted_notice(_part(*streaks), [_run(*run) for run in runs], 1)
@@ -243,9 +253,23 @@ def test_the_shorter_part_reaches_around_all_missing_streaks(streaks, times):
 
 def test_the_message_names_each_streak_that_would_be_hidden():
     runs = [_run(10, 15, 8), _run(20, 25, 12), _run(30, 35, 5), _run(45, 50, 9)]
-    message = _uncounted_notice(_part((10, 15, 30), (20, 25, 11)), runs, 1)
-    assert re.findall(r"all (\d+) catches of the streak from (\S+)s to (\S+)s", message) == [
+    message = _uncounted_notice(_part((10, 15, 30), (20, 25, 11)), runs, 2)
+    assert re.findall(r"whole streak of (\d+) catches from (\S+)s to (\S+)s", message) == [
         ("12", "20.0", "25.0"), ("5", "30.0", "35.0")]
+    assert "--out part2." in message
+
+
+def test_a_streak_that_only_touches_a_counted_one_is_another_streak():
+    message = _uncounted_notice(_part((15, 30, 26)), [_run(-.1, 15.2, 13)], 1)
+    assert "has 1 more streak of 26 catches." in message
+    assert "does not show the whole streak of 13 catches from 0.0s to 15.2s." in message
+
+
+def test_a_part_without_missing_catches_is_not_named(monkeypatch, analyze):
+    # --recover-low-catches can raise a run after the parts were chosen.
+    monkeypatch.setattr("juggletrack.arcs.uncounted.lacks_catches", lambda part, runs: False)
+    messages, whole = analyze(_after(_streak(NEAR), _streak(CLOSE, throws=20, seed=2)), "whole")
+    assert whole.uncounted and "that part has" not in messages
 
 
 def test_a_part_saved_without_its_streaks_can_be_read():
