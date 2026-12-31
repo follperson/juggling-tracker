@@ -186,7 +186,7 @@ def test_the_message_names_a_streak_that_the_options_hide(analyze):
     assert counted.catches == 14 and whole.uncounted[0].start_t == 0
     _, alone = analyze(dets, "part", *_suggested(messages)[0])
     assert [r.catches for r in alone.runs] == [20]
-    assert "1 more streak of 20 catches" in messages
+    assert "1 more streak of 20 catches" in messages and "--out part1." in messages
     assert (f"does not show the whole streak of 14 catches from {counted.start_t:.1f}s "
             f"to {counted.end_t:.1f}s.") in messages
 
@@ -259,10 +259,10 @@ def test_the_message_names_each_streak_that_would_be_hidden():
     assert "--out part2." in message
 
 
-def test_a_streak_that_only_touches_a_counted_one_is_another_streak():
-    message = _uncounted_notice(_part((15, 30, 26)), [_run(-.1, 15.2, 13)], 1)
+def test_a_streak_that_overlaps_a_counted_one_a_little_is_another_streak():
+    message = _uncounted_notice(_part((15, 30, 26)), [_run(-.1, 20, 13)], 1)
     assert "has 1 more streak of 26 catches." in message
-    assert "does not show the whole streak of 13 catches from 0.0s to 15.2s." in message
+    assert "does not show the whole streak of 13 catches from 0.0s to 20.0s." in message
 
 
 def test_a_part_without_missing_catches_is_not_named(monkeypatch, analyze):
