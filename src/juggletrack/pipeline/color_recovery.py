@@ -7,6 +7,7 @@ from pathlib import Path
 
 from juggletrack.analyze import AnalyzeConfig, _events_from_arcs
 from juggletrack.arcs.local_cascade import recover_local_flights
+from juggletrack.arcs.uncounted import lacks_catches
 from juggletrack.detect.discover import discover_profiles
 from juggletrack.detect.registered import BallProfile, registered_proposals
 from juggletrack.events.catches import reported_catches
@@ -180,6 +181,7 @@ def add_color_runs(base: SessionResult, colors: list[Detection],
     return base.model_copy(update={
         "arcs": [*base.arcs, *extra_arcs], "runs": sorted([*base.runs, *extra_runs], key=lambda r: r.start_t),
         "catches": catches,
+        "uncounted": [p for p in base.uncounted or [] if lacks_catches(p, [*base.runs, *extra_runs])] or None,
         "meta": {**base.meta, "color_recovered_runs": sum(isinstance(r, ColorRecoveredRun) for r in base.runs)
                  + len(extra_runs),
                  "color_recovered_catches": sum(r.catches for r in [*base.runs, *extra_runs]

@@ -21,6 +21,13 @@ from juggletrack.arcs.extract import (
     without_repeats,
     without_shadows,
 )
+from juggletrack.arcs.uncounted import (
+    around_missing,
+    hidden_streaks,
+    lacks_catches,
+    missing_streaks,
+    uncounted_stretches,
+)
 from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, catch_witness_margin
 from juggletrack.events.catches import derive_events, hand_line_crossings
@@ -30,7 +37,7 @@ from juggletrack.events.handline import estimate_hand_line
 from juggletrack.events.missed import mark_missed_flights
 from juggletrack.events.runs import TOGETHER, segment_runs
 from juggletrack.events.validate import is_drift_cohort
-from juggletrack.types import Arc, Detection, Run, SessionResult
+from juggletrack.types import Arc, Detection, PartStreak, Run, SessionResult, UncountedPart
 
 
 class AnalyzeConfig(BaseModel):
@@ -518,6 +525,20 @@ def _remove_split_descents(
     return candidate
 
 
+def _confirm_bouncing_fall(result: SessionResult, dets: list[Detection], cfg: AnalyzeConfig) -> SessionResult:
+    from juggletrack.arcs.bouncing_fall import mark_bouncing_falls
+
+    arcs = mark_bouncing_falls(result, dets, cfg)
+    if arcs is result.arcs:
+        return result
+    drops, runs = detect_drops(arcs, result.runs, result.hand_line_y)
+    changed = {a.id for a, old in zip(arcs, result.arcs, strict=True) if a != old}
+    if ({d.arc_id for d in drops if d.arc_id in changed} != changed
+            or [d for d in drops if d.arc_id not in changed] != result.drops):
+        return result
+    return result.model_copy(update={"arcs": arcs, "drops": drops, "runs": runs})
+
+
 def analyze_detections(
     dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True,
     recover_merged_flights: bool = True, rejected_parallel: list[Arc] | None = None,
@@ -552,8 +573,7 @@ def analyze_detections(
         whole = partial(extract, joined_pairs=joined_pairs)
         if revisit:
             relink = cache(partial(whole, smooth_velocity=True))
-        initial = (whole(before_stitch=before_stitch, before_gravity=before_gravity, used=used)
-                   if revisit else whole(used=used))
+        initial = whole(before_stitch=before_stitch, before_gravity=before_gravity, used=used)
     else:
         initial = extract(used=used)
     dedup = partial(dedup_parallel_arcs, overlap_frac=cfg.arc_dedup_overlap_frac,
@@ -601,7 +621,7 @@ def analyze_detections(
         if repaired is result and len(result.runs) > 1 and not result.drops:
             repaired = _recover_restarts(result, dets, t_last, cfg, relink)
         result = repaired
-    if before_gravity:
+    if revisit and before_gravity:
         from juggletrack.arcs.recover import crossing_flights, witnessed_cascade
 
         flights = crossing_flights(before_gravity, result, cfg)
@@ -672,4 +692,28 @@ def analyze_detections(
     # raw count when this stage briefly rebound `dets` before recording it.
     result.meta["n_detections"] = len(raw)
     result.meta["n_detections_clustered"] = len(dets)
+    if whole_recording and recover_merged_flights:
+        def alone(start: float, end: float) -> UncountedPart:
+            runs = analyze_detections([d for d in raw if start <= d.t < end], cfg,
+                                      join_short_falls=join_short_falls).runs
+            streaks = [PartStreak(start_t=r.start_t, end_t=r.end_t, catches=r.catches) for r in runs]
+            return UncountedPart(start_t=start, end_t=end, catches=sum(s.catches for s in streaks), streaks=streaks)
+
+        parts = []
+        for span in uncounted_stretches(before_gravity, result):
+            part = alone(*span)
+            if not lacks_catches(part, result.runs):
+                continue
+            # Someone who counts this part alone must not lose a streak that is counted here.
+            if hidden_streaks(part, result.runs) and (span := around_missing(part, result.runs)):
+                shorter = alone(*span)
+                wanted = [*result.runs, *missing_streaks(part, result.runs)]
+                if lacks_catches(shorter, result.runs) and not hidden_streaks(shorter, wanted):
+                    part = shorter
+            parts.append(part)
+        result.uncounted = parts or None
+    # Finish all catch recovery first. A rebound can confirm a loss on
+    # an uncounted flight without changing any later catches.
+    if revisit and result.runs:
+        result = _confirm_bouncing_fall(result, event_dets, cfg)
     return result

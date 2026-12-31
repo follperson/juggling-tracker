@@ -13,14 +13,18 @@ _UPPER_EDGE = ("high-save", "turning-spare", "hidden-spare", "passing-spare")
 
 def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False, *, faint=False):
     contact_x = 400 if faint else 420
+    clear_next = scene.startswith("clear-next")
     outward_speed = 350 if faint else 230
+    if clear_next:
+        outward_speed = 370
     boxes = []
     times = []
     pictures = []
     for i in range(6 * fps):
         t = i / fps
         if ((scene == "gap" and 2.51 < t < 2.61)
-                or (scene == "late_gap" and 2.78 < t < 2.84)):
+                or (scene == "late_gap" and 2.78 < t < 2.84)
+                or (scene == "clear-next-late-gap" and i == 67)):
             continue
         image = np.full((360, 480, 3), 210, np.uint8)
         if faint:
@@ -45,6 +49,9 @@ def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False, *, faint=
             y = 184 + 490 * dt * (dt + .75)
             if j % 2 == 0:
                 x = 480 - x
+            if clear_next and scene != "clear-next-busy" and j == 5:
+                # Keep a later catch in the ledger, away from the exit band.
+                x -= 65
             if dt <= 0:
                 boxes.append(Detection(frame_idx=len(times), t=t, x=(479-x if mirror else x) / 480,
                                        y=y / 360, w=16 / 480, h=16 / 360))
@@ -112,6 +119,29 @@ def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False, *, faint=
         if scene in ("crescent-return", "crescent-high") and 172 <= i <= 178:
             start_y = 160 if scene == "crescent-high" else 322
             cv2.circle(image, (482 - 4 * (i - 172), start_y - 6 * (i - 172)), 8, (30, 30, 30), -1)
+        # At 24 fps the border clears in a single frame. The nearby
+        # ball keeps descending and leaves through the bottom.
+        if clear_next and 63 <= i <= 73:
+            image[250:325, 340:420] = 210
+            spare = ((407, 221), (432, 246), (440, 272), (431, 282),
+                     (437, 305), (446, 332), (452, 352))
+            if (i < 63 + len(spare) and not (scene == "clear-next-gap" and i == 64)
+                    and not (scene == "clear-next-occluded" and i >= 68)):
+                center = (446, 295) if scene == "clear-next-reversal" and i == 68 else spare[i - 63]
+                cv2.circle(image, center, 8, (30, 30, 30), -1)
+            if scene == "clear-next-hold" and i == 66:
+                cv2.circle(image, (477, 303), 8, (30, 30, 30), -1)
+            if scene == "clear-next-split" and i >= 68:
+                cv2.circle(image, (471, 306), 8, (30, 30, 30), -1)
+            if scene == "clear-next-palm" and i == 66:
+                cv2.ellipse(image, (473, 291), (7, 11), 0, 0, 360, (195, 196, 203), -1)
+            if scene == "clear-next-return" and 68 <= i <= 70:
+                cv2.circle(image, (478 - 11 * (i - 68), 252 - 4 * (i - 68)),
+                           8, (30, 30, 30), -1)
+        if scene == "clear-next-high" and 75 <= i <= 79:
+            # The first visible position is already inward of the narrow edge strip.
+            cv2.circle(image, (458 - 11 * (i - 75), 201 - 4 * (i - 75)),
+                       8, (30, 30, 30), -1)
         # The falling ball clips the right border at frame 82. A second
         # ball approaches the same border from inside.
         if scene.startswith("neighbor") and 80 <= i <= 85:
@@ -279,6 +309,23 @@ def test_return_above_a_clear_exit(monkeypatch, scene, mirror):
     events, state = _practice(monkeypatch, scene, 24, mirror=mirror)
     assert len(prior) == 6
     expected = prior if scene == "high-save" else prior[:3] + prior[4:]
+    assert events == expected
+    assert state.catches_total == len(expected)
+    assert state.drops_total == 0
+
+
+@pytest.mark.parametrize("scene,mirror", [
+    ("clear-next", False), ("clear-next", True), ("clear-next-gap", False),
+    ("clear-next-hold", False), ("clear-next-split", False),
+    ("clear-next-palm", False), ("clear-next-return", True), ("clear-next-high", False),
+    ("clear-next-busy", False), ("clear-next-occluded", False),
+    ("clear-next-reversal", True), ("clear-next-late-gap", False),
+])
+def test_side_exit_with_a_spare_when_the_next_frame_has_no_crescent(monkeypatch, scene, mirror):
+    prior, _ = _practice(monkeypatch, scene, 24, "flight", mirror, faint=True)
+    events, state = _practice(monkeypatch, scene, 24, mirror=mirror, faint=True)
+    assert len(prior) == 6
+    expected = prior[:3] + prior[4:] if scene == "clear-next" else prior
     assert events == expected
     assert state.catches_total == len(expected)
     assert state.drops_total == 0

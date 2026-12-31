@@ -601,14 +601,18 @@ class RealtimeAnalyzer:
                     self._same_members(a, o.arc) for a in self._paired_decisions
                 )]
             self._confirm_flights("throw", thrown, self._now - freeze)
-            accepted = self._confirm_flights("catch", caught, self._now - freeze)
+            accepted = self._confirm_flights(
+                "catch", caught, self._now - freeze, current_throws=thrown,
+            )
             if self.preview_catches:
                 pending = [
                     o for o in caught if o.event.t > self._now - freeze + _CLOCK_EPS_S
                     and not any(self._same_event(o, k) for k in self._issued_flights["catch"])
                 ]
                 if self.cfg.catch_matching == "paired":
-                    pending = [pending[i] for i in self._paired_indices(pending, range(len(pending)))]
+                    pending = [
+                        pending[i] for i in self._paired_indices(pending, range(len(pending)), thrown)
+                    ]
                 self._update_preview([(o.event.t, o.arc.t_end) for o in pending])
             if self.on_catch_confirmed is not None:
                 for index in accepted:
@@ -1453,7 +1457,7 @@ class RealtimeAnalyzer:
 
     def _one_landing_past_throw(
         self, fragment: _CatchObservation, full: _CatchObservation,
-        flights: list[_CatchObservation],
+        flights: list[_CatchObservation], current_throws: list[_CatchObservation] | None,
     ) -> bool:
         """Two fits keep exchanging a descent after it crosses a known throw."""
         tail, whole = fragment.arc, full.arc
@@ -1468,10 +1472,17 @@ class RealtimeAnalyzer:
         # A single rethrow cannot rule out another ball held in the hand.
         # Require three consecutive, alternating launches in an established
         # cascade. A descent-only extrapolation is not a witnessed launch.
-        throws = sorted((o for o in self._issued_flights["throw"]
-                         if isinstance(o.arc, SupportedArc) and o.event.t < whole.t_end
-                         and o.arc.t_start < o.arc.apex_t() < o.arc.t_end),
-                        key=lambda o: o.event.t)
+        launches = [o for o in self._issued_flights["throw"]
+                    if isinstance(o.arc, SupportedArc)
+                    and o.arc.t_start < o.arc.apex_t() < o.arc.t_end]
+        throws = sorted((o for o in launches if o.event.t < whole.t_end), key=lambda o: o.event.t)
+        # A following throw can already be visible in the last frame
+        # of the long fit, even if its predicted release is later.
+        if (len(throws) >= 2 and self._same_members(throws[-2].arc, whole)
+                and len({t for t, _, _ in tail._members}) < len(tail._members)):
+            boundary = [o for o in launches if o.arc.t_start == whole.t_end <= o.event.t]
+            if len(boundary) == 1:
+                throws.extend(boundary)
         if len(throws) < 9:
             return False
         older, previous, launch, rise, following = throws[-5:]
@@ -1489,12 +1500,19 @@ class RealtimeAnalyzer:
         )
         if traced is None:
             return False
-        path, late_split = traced
+        path, late_split, both_in_fragment = traced
+        if following.event.t >= whole.t_end and not both_in_fragment:
+            return False
+        if both_in_fragment and not self._regular_cascade_support(
+            full, self._issued_flights["catch"],
+        ):
+            return False
         if not self._regular_cascade_support(launch, throws[:-3]):
             # An earlier launch can be observed only on its rise. Allow
             # that interrupted observation to restore a missing beat when
             # the incoming catch also agrees with the confirmed catch rhythm.
-            if not (late_split and self._regular_cascade_support(full, self._issued_flights["catch"])
+            if not (late_split and not both_in_fragment
+                    and self._regular_cascade_support(full, self._issued_flights["catch"])
                     and any(self._regular_cascade_support(launch, [*throws[:-3], old])
                             for old in self._issued_flights["throw"]
                             if isinstance(old.arc, SupportedArc) and old.event.t < launch.event.t
@@ -1525,6 +1543,12 @@ class RealtimeAnalyzer:
             return False
 
         contact = (last.t, full.event.x, full.hand_line)
+        if both_in_fragment and current_throws:
+            # A witnessed release can belong to a fit with no catch
+            # estimate in the current window.
+            catch_ids = {o.arc.id for o in flights}
+            return_throws = [o for o in current_throws if o.arc.id not in catch_ids]
+            flights = flights + return_throws
         return self._single_return(
             fragment, full, flights, contact, beat, crossed=True, throws=throws, landing_x=landing_x,
         )
@@ -1532,7 +1556,7 @@ class RealtimeAnalyzer:
     def _descent_past_throw(
         self, whole: SupportedArc, tail: SupportedArc, rise: SupportedArc,
         older: SupportedArc, previous: SupportedArc, following: SupportedArc,
-    ) -> tuple[list[Detection], bool] | None:
+    ) -> tuple[list[Detection], bool, bool] | None:
         """Trace two separate centers and mark a split within the shorter fit."""
         cfg = self.cfg.analyze
         incoming = whole._members | tail._members
@@ -1582,6 +1606,7 @@ class RealtimeAnalyzer:
         pairs: dict[int, tuple[Detection, Detection]] = {}
         crossing = None
         split = False
+        both_in_fragment = False
         for i, centers in rows.items():
             if centers[0].t < rise.t_start:
                 continue
@@ -1596,14 +1621,17 @@ class RealtimeAnalyzer:
                         or any(max(abs(d.x - rise.x_at(d.t)), abs(d.y - rise.y_at(d.t)))
                                > cfg.resid_tol for d in centers)):
                     return None
-                # Sometimes the incoming fits take one center each at the
-                # start of the fragment. Each must fit either observation.
+                # The incoming fits can take one center each at the
+                # crossing, or the short fit can take both. Require either
+                # center to fit both incoming tracks in these cases.
                 split = not keys.isdisjoint(whole._members)
-                if a.t > tail.t_start and (
-                    len(keys & whole._members) != 1 or len(keys & tail._members) != 1
-                    or not keys.isdisjoint(whole._members & tail._members)
-                ):
-                    return None
+                if a.t > tail.t_start:
+                    shared = keys & whole._members & tail._members
+                    split_between_fits = len(keys & whole._members) == len(keys & tail._members) == 1
+                    both_in_fragment = keys <= tail._members
+                    if shared or not (split_between_fits or both_in_fragment):
+                        return None
+                    split = True
                 if split and (keys.isdisjoint(tail._members)
                               or any(hypot(d.x - arc.x_at(d.t), d.y - arc.y_at(d.t)) > cfg.resid_tol
                                      for d in centers for arc in (whole, tail))):
@@ -1654,11 +1682,25 @@ class RealtimeAnalyzer:
         rising_pause = any(a.y <= b.y for a, b in pairwise(up))
         if not vertical_progress(path, 1, allow_pause=split and not rising_pause):
             return None
-        owners = [(d.t, d.x, d.y) in whole._members for d in path]
-        return (path, late_split) if sum(not a and b for a, b in pairwise(owners)) >= 2 else None
+        ownership_path = path
+        if both_in_fragment:
+            # A fragment already follows the descent before the crossing.
+            # Count that preceding ownership only when the opposite
+            # directions are witnessed through the ambiguous frame.
+            before_down, before_up = pairs[crossing - 1]
+            after_down, after_up = pairs[crossing + 1]
+            if any(not (before_down.y < d.y < after_down.y and after_up.y < d.y < before_up.y)
+                   for d in rows[crossing]):
+                return None
+            ownership_path = [before_down, *path]
+        owners = [(d.t, d.x, d.y) in whole._members for d in ownership_path]
+        if sum(not a and b for a, b in pairwise(owners)) < 2:
+            return None
+        return path, late_split, both_in_fragment
 
     def _paired_indices(self, observations: list[_CatchObservation],
-                        candidates: list[int] | range) -> list[int]:
+                        candidates: list[int] | range,
+                        current_throws: list[_CatchObservation] | None = None) -> list[int]:
         caught = [observations[i] for i in candidates]
         keep = [i for i in candidates if not self._split_descent(observations[i], caught)]
         # The preview may include several more beats. Pair only isolated
@@ -1677,7 +1719,9 @@ class RealtimeAnalyzer:
                 or self._one_landing_after_overlap(observations[i], observations[j])
                 or self._one_terminal_descent(observations[i], observations[j])
                 or self._one_landing_before_return(observations[i], observations[j], observations)
-                or self._one_landing_past_throw(observations[i], observations[j], observations)
+                or self._one_landing_past_throw(
+                    observations[i], observations[j], observations, current_throws,
+                )
             ):
                 keep.remove(i)
         return keep
@@ -1737,7 +1781,8 @@ class RealtimeAnalyzer:
                 caught[i] = replacement
 
     def _confirm_flights(self, kind: str, observations: list[_CatchObservation],
-                         horizon: float) -> list[int]:
+                         horizon: float, *,
+                         current_throws: list[_CatchObservation] | None = None) -> list[int]:
         """Confirm each flight once, however its fit and hand crossing move.
 
         Compare times and places only with earlier cycles. In paired mode,
@@ -1765,7 +1810,7 @@ class RealtimeAnalyzer:
             accepted = retained
         if kind == "catch" and self.cfg.catch_matching == "paired":
             # A rejected landing must never suppress a surviving one.
-            accepted = self._paired_indices(observations, accepted)
+            accepted = self._paired_indices(observations, accepted, current_throws)
         accepted.sort(key=lambda i: observations[i].event.t)
         # Remember the original fits for the next window. A corrected
         # landing can have a different apex and still be the same catch.

@@ -224,7 +224,7 @@ def test_a_detector_error_saves_the_session_and_is_shown(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize(("later", "shown", "exit_code"), [
-    (OSError("disk full"), "disk full", 1),
+    (ValueError("not finite"), "not finite", 1),
     (cli.typer.BadParameter("source changed"), "source changed", 2),
     (KeyboardInterrupt(), "130", 130)])
 @pytest.mark.parametrize(("owner", "name"), [(RealtimeAnalyzer, "finalize"), (cli, "_set_aside")])
@@ -240,6 +240,17 @@ def test_a_later_error_does_not_hide_the_one_of_the_detector(
     everything = f"{result.output}{result.exception!r}"
     assert everything.count("RuntimeError: out of memory") == 1
     assert everything.index("RuntimeError: out of memory") < everything.index(shown)
+
+
+def test_a_full_disk_does_not_hide_the_error_of_the_detector(tmp_path, monkeypatch, practice):
+    def fail(error):
+        raise error
+
+    at_picture(monkeypatch, IN_PAUSE, lambda: fail(RuntimeError("out of memory")))
+    before(monkeypatch, cli, "_set_aside", lambda: fail(OSError(28, "No space left on device")))
+    result = practice(tmp_path)
+    assert (result.exit_code, str(result.exception)) == (1, "out of memory")
+    assert "this session could not be saved: No space left on device" in result.output
 
 
 def test_a_window_error_saves_the_session(tmp_path, monkeypatch, practice, stopped_after):

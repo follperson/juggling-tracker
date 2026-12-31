@@ -43,6 +43,28 @@ times disagree by more than a millisecond. This can limit coverage at
 high frame rates. It does not restore missed catches or change the
 default counter.
 
+## A drop while the other balls keep moving
+
+If you keep throwing after losing one ball, the next throw can hide
+the loss from the drop counter. In a saved recording,
+`analyze --recover-noisy-flights` can now confirm a drop when the incoming
+ball continues below the hands, bounces and settles. The pass checks
+that the descent and rebound meet at the same place and height. It
+leaves the catch count alone and dates the loss to the original
+hand crossing.
+
+In [simulated cascades](../tests/test_bouncing_fall.py) with a known
+loss and the other two balls still moving, this option found 52 of 112
+drops, up from 48. All four new reports came from sampling every third
+frame at 30 fps. Each was within 18 ms of the scripted loss. The same
+3,705 catch reports kept their paths and times. No new drop appeared
+in 112 corresponding takes without a loss.
+
+These are repeated views of simulated motion. A single point below
+a hand can fit either a falling ball or a different ball rising. That
+case remains unresolved. A hidden swap between identical props can
+also fool a continuous path. Live and default analysis are unchanged.
+
 ## Checking a fall to the floor
 
 An incoming ball can cross the estimated hand height and keep falling
@@ -749,9 +771,15 @@ retry now checks sideways reach and both box dimensions at contact.
 A ball can also fall inside that reach after a higher throw. When the
 tops vary more than the vertical fit error, the retry abstains.
 
-Only five of 48 repeats with position noise improved across four
-noise levels, three seeds and four sampling offsets. Neither familiar
-recording from [#42](https://github.com/follperson/juggling-tracker/issues/42)
+The first retry improved five of 48 repeats with position noise
+across four noise levels, three seeds and four sampling offsets.
+It discarded the whole replacement if one later landing lacked
+support. Keeping the verified catches up to that point improved one
+more repeat. With noise of 0.0005, seed 2973 and offset zero, the first
+48 catches matched instead of none, and all seven unsupported reports
+disappeared. The other 47 repeats were unchanged. These are simulations.
+
+Neither familiar recording from [#42](https://github.com/follperson/juggling-tracker/issues/42)
 changed at strides one through six. Both still returned zero at stride
 six. Use a smaller stride when possible. Default and live counts are
 unchanged.
@@ -1129,8 +1157,22 @@ to 57 reports. Two fits counted throw 13 twice. Keeping just the
 longer fit preserved all 53 matched catches and their confirmation frames, including
 the estimate at 7.453 s for a 7.450 s landing. Seven misses and four
 unsupported reports remained. An extra ball hidden until the landing
-could look the same. The earlier duplicate on seed 208007 remains,
-and the default matcher is unchanged.
+could look the same.
+
+On the earlier landing in seed 208007, the short fit took both
+centers at the crossing. The paired matcher can now follow the rise
+and fall through that frame. It checks the rhythm of both throws
+and catches and looks for a release from the same hand. The ball
+can be visible on its next throw before the tracker can predict
+where it will land.
+
+This took the replay from 58 reports to 57. All 57 matched catches
+kept their estimates and confirmation frames. Three catches were
+still missing. For the 4.750 s landing, the longer fit gave 4.723 s.
+The discarded copy was closer in time at 4.742 s, but it included a
+point from the rising ball. A second incoming ball hidden behind the
+first could still lose a catch. These results are from simulation
+with experimental paired matching. Default matching is unchanged.
 
 ### When two different colors land close together
 
@@ -1260,6 +1302,19 @@ tracker could not rule out a save or follow the spare reliably.
 All 72 simulated saves and rethrows kept their catches. These are
 different views of one exercise. A catch entirely outside the frame
 can still look like a miss.
+
+At 24 fps, the slipping ball can disappear between two frames while
+the spare is still falling. The experimental paired matcher now
+checks whether the last visible edge of the slipping ball was moving
+fast enough to clear the picture. It follows the spare until it can
+leave through the bottom. A ball that comes back higher up the side,
+even between two views of the border, can still be a save.
+
+Replaying the same 24 views reduced false credits from eight to four.
+All four corrections were at 24 fps. At 25 fps the remaining ball was
+close enough to be the original coming back, so the tracker kept the
+catch. All 72 saves and rethrows kept their confirmation times.
+These are simulated results. Default matching is unchanged.
 
 Keep recording after a miss. In the corrected replays, the tracker
 would have credited the miss 1.52 to 1.61 seconds after contact. A shorter
