@@ -324,3 +324,44 @@ def test_last_center_can_move_within_a_settled_hold(change, mirror):
     state = analyzer.finalize()
     assert state.catches_total == 6
     assert state.drops_total == (1 if change == "hold" else 2)
+
+
+@pytest.mark.parametrize("fps,mirror", [(24, True), (30, False), (60, True)])
+@pytest.mark.parametrize("finish", ["lift", "release", "rebound", "gap", "neighbor", "late gap"])
+def test_stop_during_a_lift_after_a_low_save(fps, mirror, finish):
+    frames = _after_miss("hold", mirror, fps)
+    stop = round(11 * fps / 3)
+    # The low hand rests, then lifts the retained ball back up to reset.
+    for i in range(3 * fps + 1, stop + 1):
+        dt = max(0.0, i / fps - 3.48)
+        frames[i][0].y -= 1.5 * dt**2
+    if finish == "release":
+        frames[stop][0].y = frames[stop - 1][0].y + 1.3 / fps**2
+    if finish == "rebound":
+        for i in range(3 * fps + 1, stop + 1):
+            dt = max(0.0, i / fps - 3.48)
+            if dt:
+                frames[i][0].y = 0.63 - 0.55 * dt + 1.3 * dt**2
+    if finish == "gap":
+        frames[stop - 2].clear()
+    if finish == "late gap":
+        frames[stop].clear()
+    if finish == "neighbor":
+        ball = frames[stop - 2][0]
+        frames[stop - 2].append(ball.model_copy(update={"x": ball.x + 0.025}))
+
+    reports = []
+    for mode in ("flight", "paired"):
+        analyzer = RealtimeAnalyzer(RealtimeConfig(catch_matching=mode))
+        catches = []
+        analyzer.on_catch_confirmed = lambda e, a, _: catches.append((frame, e.t, a.model_dump()))
+        for frame in range(stop + 1):
+            analyzer.feed(frames[frame], frame / fps)
+        assert not analyzer.confirmed_drop_times
+        state = analyzer.finalize()
+        assert state.drops_total == sum(r.drops for r in analyzer.run_records)
+        reports.append((analyzer.confirmed_drop_times, catches))
+    (ordinary, catches), (paired, retained) = reports
+    assert len(ordinary) == 2
+    assert paired == (ordinary[:1] if finish == "lift" else ordinary)
+    assert retained == catches and len(catches) == 6
