@@ -255,8 +255,7 @@ def recover_held_cascade(
         # A flight cut off in midair can explain the last few frames, but
         # cannot establish the hand line or earn a catch. Only remove that
         # final fit from the check, never an unexplained interior gap.
-        if (original.drops or original.runs[0].end_reason != "video_end"
-                or not arcs or arcs[-1].t_end != times[-1]):
+        if original.drops or not arcs or arcs[-1].t_end != times[-1]:
             return None
         group = _verify(arcs[:-1], tol, allow_terminal_launch=True)
         if group is None or len(group.arcs) != len(arcs) - 1:
@@ -264,20 +263,32 @@ def recover_held_cascade(
         terminal = arcs[-1]
         if terminal.y_at(terminal.t_end) >= group.hand_line - tol:
             return None
+        ending = original.runs[0].end_reason
         if derive_events([terminal], group.hand_line)[1]:
-            # The descent can project a catch just beyond the cut. The
-            # original fit may still show a later launch that the second
-            # pass lost at the crossing. Require both up to the last frame.
+            # A descent can project a catch beyond the cut. Require a
+            # distinct later launch alongside it through the last frame.
             crossing = hand_line_crossings(terminal, group.hand_line)
+            if crossing is None or crossing[1] <= times[-1]:
+                return None
             last = max(original.arcs, key=lambda a: a.t_start)
-            if (crossing is None or crossing[1] <= times[-1]
-                    or last.t_start <= terminal.t_start or last.t_end != times[-1]
+            if ending != "video_end":
+                # If both passes missed the launch, the original run can
+                # look like a normal stop. Check the remaining centers.
+                if ending != "stop" or last.t_start >= terminal.t_start:
+                    return None
+                launch = _last_rethrow(arcs, frames, times, group.hand_line, cfg)
+                if launch is None:
+                    return None
+                last = launch
+            if (last.t_start <= terminal.t_start or last.t_end != times[-1]
                     or last.y_at(last.t_end) >= group.hand_line - tol
                     or derive_events([last], group.hand_line)[1]):
                 return None
             descent = terminal
             terminal = last.model_copy(update={"id": max(a.id for a in arcs) + 1})
             arcs = [*arcs, terminal]
+        elif ending != "video_end":
+            return None
     hand = group.hand_line
     if (any(d.y > hand + tol for d in dets)
             or stable_cohort(arcs, hand, tol) is None
@@ -361,8 +372,64 @@ def recover_held_cascade(
     return LocalFlightGroup(tuple(witnessed), hand)
 
 
+def _last_rethrow(
+    arcs: list[Arc], frames: dict[float, list[Detection]], times: list[float],
+    hand: float, cfg: AnalyzeConfig,
+) -> Arc | None:
+    """Look for a final launch interrupted before its apex."""
+    previous, arriving, falling = arcs[-3:]
+    tol = cfg.resid_tol
+    _, held_at = hand_line_crossings(previous, hand)
+    _, arrived = hand_line_crossings(arriving, hand)
+    tail = []
+    for t in times[bisect_right(times, previous.t_end):]:
+        frame = frames[t]
+        if len(frame) != 3 or t < max(arriving.t_start, falling.t_start):
+            return None
+        # The other two balls must account for distinct observations at
+        # every sample, including the arrival at the opposite hand.
+        predictions = [(falling.id, falling.x_at(t), falling.y_at(t))]
+        if t <= arriving.t_end:
+            predictions.append((arriving.id, arriving.x_at(t), arriving.y_at(t)))
+        else:
+            predictions.append((arriving.id, arriving.x_at(arrived), hand))
+        used = _pair_frame(values_of(frame, "x", "y"), predictions, tol)
+        if len(used) != 2:
+            return None
+        tail.extend(d for i, d in enumerate(frame) if i not in used)
+
+    # See the same ball at rest and then rising. Keep the held samples
+    # out of the ballistic fit, since the ball takes off between frames.
+    x = previous.x_at(held_at)
+    first = next((i for i, d in enumerate(tail) if d.y < hand - tol), len(tail))
+    rise = tail[first:]
+    if (first < 2 or len(rise) < max(6, cfg.min_points)
+            or any(hypot(d.x - x, d.y - hand) > tol for d in tail[:first])
+            or any(b.y >= a.y for a, b in pairwise(rise))
+            or _size_step(tail) or not consistent_box_size(tail, tol)):
+        return None
+    rows = points_array(rise)
+    path = fit_arc(rows)
+    # A late sideways motion can look like a launch. Require the same
+    # gravity and height as the completed flights and a path between hands.
+    cohort = stable_cohort(arcs[:-1], hand, tol)
+    if cohort is None or path.ay <= 0 or path.duration() < cfg.min_duration:
+        return None
+    gravity, apex, _, _ = cohort
+    if (abs(path.ay - gravity) > .2 * gravity or abs(path.apex_y() - apex) > tol
+            or path.apex_t() < path.t_end or not cfg.g_range[0] <= 2 * path.ay <= cfg.g_range[1]
+            or np.max(np.hypot(x_residuals(path, rows), y_residuals(path, rows))) > tol):
+        return None
+    start, end = hand_line_crossings(path, hand)
+    if (not tail[first - 1].t < start < path.t_start or abs(path.x_at(start) - x) > tol
+            or abs(path.x_at(end) - arriving.x_at(arrived)) > tol):
+        return None
+    return path
+
+
 def _observed_flights(
     arcs: list[Arc], frames: dict[float, list[Detection]], times: list[float], hand: float, tol: float,
+    *, check_rethrows: bool,
 ) -> dict[int, dict[float, Detection]] | None:
     """Match a distinct center to each fitted flight at every sample."""
     tracks: dict[int, dict[float, Detection]] = defaultdict(dict)
@@ -381,6 +448,7 @@ def _observed_flights(
         _, landing = hand_line_crossings(a, hand)
         for t in times[bisect_right(times, a.t_end):bisect_left(times, release)]:
             holds[t].append((a.id, a.x_at(landing), hand))
+    held = defaultdict(list)
     for t, frame in frames.items():
         active = predictions[t]
         pairs = _pair_frame(values_of(frame, "x", "y"), active, 2 * tol) if active else {}
@@ -400,6 +468,25 @@ def _observed_flights(
                 return None
             waiting = _pair_frame(values_of(remaining, "x", "y"), holds[t], tol)
             if len(waiting) != len(remaining):
+                return None
+            if check_rethrows:
+                for row, (owner, _, _) in waiting.items():
+                    held[owner].append(remaining[row])
+    if check_rethrows:
+        # A spare can take over during a hold whose boxes lack sizes.
+        # Compare the neighboring descent and launch across that gap.
+        for i, a in enumerate(arcs):
+            contact = sorted(tracks[a.id].values(), key=lambda d: d.t)[-3:]
+            contact.extend(sorted(held[a.id], key=lambda d: d.t))
+            if i + 3 < len(arcs):
+                launch = tracks[arcs[i + 3].id]
+                contact.extend(sorted(launch.values(), key=lambda d: d.t)[:3])
+            # One oversized detection on approach can otherwise supply
+            # the only overlap between two different balls.
+            if _size_step(contact) or any(
+                _size_step(contact[:j] + contact[j + 1:])
+                for j, d in enumerate(contact) if d.w > 0 or d.h > 0
+            ):
                 return None
     return tracks
 
@@ -491,7 +578,8 @@ def _restore_held_arrivals(
             return None
         matches[possible[0]] = a
 
-    tracks = _observed_flights(proposals, frames, times, hand, cfg.resid_tol)
+    inferred = descent is not None and original.runs[0].end_reason == "stop"
+    tracks = _observed_flights(proposals, frames, times, hand, cfg.resid_tol, check_rethrows=inferred)
     if tracks is None:
         return None
     if descent is not None and terminal is not None:
@@ -503,8 +591,12 @@ def _restore_held_arrivals(
         _, landing = hand_line_crossings(previous, hand)
         if (len(falling) < 2 or not rising or falling[-1].y - falling[-2].y <= cfg.resid_tol / 2
                 or max(falling[-1].y, rising[-1].y) >= hand - cfg.resid_tol
-                or hypot(rising[0].x - previous.x_at(landing), rising[0].y - hand) > cfg.resid_tol
                 or _size_step(falling) or _size_step(rising)):
+            return None
+        # The original fit starts at the hand. A newly fitted rethrow
+        # already passed the hold check just before its first point.
+        if (not inferred
+                and hypot(rising[0].x - previous.x_at(landing), rising[0].y - hand) > cfg.resid_tol):
             return None
     owners = {id(d): a for a in proposals for d in tracks[a.id].values()}
     used_holds: set[int] = set()
