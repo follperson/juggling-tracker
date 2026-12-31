@@ -525,6 +525,20 @@ def _remove_split_descents(
     return candidate
 
 
+def _confirm_bouncing_fall(result: SessionResult, dets: list[Detection], cfg: AnalyzeConfig) -> SessionResult:
+    from juggletrack.arcs.bouncing_fall import mark_bouncing_falls
+
+    arcs = mark_bouncing_falls(result, dets, cfg)
+    if arcs is result.arcs:
+        return result
+    drops, runs = detect_drops(arcs, result.runs, result.hand_line_y)
+    changed = {a.id for a, old in zip(arcs, result.arcs, strict=True) if a != old}
+    if ({d.arc_id for d in drops if d.arc_id in changed} != changed
+            or [d for d in drops if d.arc_id not in changed] != result.drops):
+        return result
+    return result.model_copy(update={"arcs": arcs, "drops": drops, "runs": runs})
+
+
 def analyze_detections(
     dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True,
     recover_merged_flights: bool = True, rejected_parallel: list[Arc] | None = None,
@@ -698,4 +712,8 @@ def analyze_detections(
                     part = shorter
             parts.append(part)
         result.uncounted = parts or None
+    # Finish all catch recovery first. A rebound can confirm a loss on
+    # an uncounted flight without changing any later catches.
+    if revisit and result.runs:
+        result = _confirm_bouncing_fall(result, event_dets, cfg)
     return result
