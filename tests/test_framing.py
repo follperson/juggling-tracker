@@ -317,6 +317,36 @@ def test_warmup_uses_visible_outlines_beside_a_moving_object(obscured, rim):
             assert hint.startswith("Step back" if warn else "Inconclusive")
 
 
+@pytest.mark.parametrize("case", ["clear", "missing", "different path", "clip", "wrong box"])
+def test_ball_touches_neighbor_at_one_pixel_corner(case):
+    import cv2
+
+    check = FramingCheck()
+    frame = np.empty((360, 640, 3), np.uint8)
+    for throw in range(2):
+        for k in range(-8, 9):
+            t = throw + (k + 8) / 30
+            x = 320 - round(100 * (k - 2.25) / 30)
+            y = 7 + round(990 * ((k - 2.25) / 30)**2)
+            if case in ("clip", "wrong box"):
+                # This throw clips the top. One unrelated observation
+                # three pixels lower makes its peak look safe.
+                y = 4 + round(0.76 * k**2 - 5.48 * k + 9.23)
+                if case == "wrong box" and k == -4:
+                    y += 3
+            if case == "different path" and k == -5:
+                x -= 12
+            frame.fill(114)
+            cv2.circle(frame, (341 + k, 13), 5, (134,) * 3, -1)
+            if case != "missing" or k != -5:
+                cv2.circle(frame, (x, y), 4, (134,) * 3, -1, cv2.LINE_AA)
+            boxes = [Detection(frame_idx=throw * 17 + k + 8, t=t, x=x/640, y=y/360,
+                               w=8/640, h=8/360)] if k <= 0 else []
+            hint = check.preview(frame, t, boxes)
+            warn = case != "clear" and throw and k > 0
+            assert hint.startswith("Step back" if warn else "Inconclusive")
+
+
 def test_biased_early_boxes_do_not_delay_a_clipped_throw():
     import cv2
 

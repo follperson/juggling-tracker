@@ -88,7 +88,7 @@ class FramingCheck:
 
     def __init__(self) -> None:
         self._path: deque[Detection] = deque(maxlen=4)
-        self._views: deque[_BallView | None] = deque(maxlen=4)
+        self._views: deque[_BallView | None] = deque(maxlen=6)
         self._exits: deque[tuple[float, str]] = deque()
         self._last_seen: float | None = None
         self._moved_at: float | None = None
@@ -176,7 +176,7 @@ class FramingCheck:
             self._views.append(_ball_view(frame, detections[0]))
             self._last_seen = t
             if frame is not None and len(self._path) == 4:
-                self._apex = _apex_patch(frame, self._path, (self._views[0], self._views[2]))
+                self._apex = _apex_patch(frame, self._path, tuple(self._views))
         else:
             # Never combine different balls or count a prolonged absence twice.
             self._clear_path()
@@ -350,6 +350,7 @@ def _on_the_way(path: deque[Detection], t: float, boxes: list[Detection]) -> boo
 
 
 class _BallView(NamedTuple):
+    t: float
     shape: tuple[int, ...]
     offset: int
     x: int
@@ -366,7 +367,7 @@ class _Rise(NamedTuple):
     second_top: float
     midpoint_baseline: float
     midpoint_to_last: float
-    earlier_views: tuple[_BallView | None, _BallView | None]
+    earlier_views: tuple[_BallView | None, ...]
 
     def clears_top(self, elapsed: float, top: int, width: int,
                    frame: ndarray, color: ndarray, contrast: float) -> bool:
@@ -382,13 +383,47 @@ class _Rise(NamedTuple):
         if self.uneven:
             return False
         duration = self.midpoint_to_last + elapsed
-        first_top, middle_top = (
-            _outline_top(view, frame, width, color, contrast) for view in self.earlier_views
-        )
-        if first_top is None or middle_top is None:
+        first, middle = self.earlier_views[-4], self.earlier_views[-2]
+        if first is None or middle is None:
             return False
-        return _clears_top(self.midpoint_baseline, duration, first_top - middle_top,
-                           middle_top - top, top)
+        first_top = _outline_top(first, frame, width, color, contrast)
+        if first_top is None:
+            return False
+        middle_top = _outline_top(middle, frame, width, color, contrast)
+        if middle_top is not None:
+            return _clears_top(self.midpoint_baseline, duration, first_top - middle_top,
+                               middle_top - top, top)
+
+        # A moving neighbor may touch the ball at just one corner.
+        # Check for a complete outline using only edge-sharing pixels.
+        if len(self.earlier_views) < 6:
+            return False
+        middle_top = _outline_top(middle, frame, width, color, contrast, connectivity=4)
+        if middle_top is None or middle_top >= first_top:
+            return False
+
+        # One earlier sighting could belong to a different ball.
+        # Require both to follow the same sideways motion to within
+        # pixel rounding and independently put the peak in frame.
+        oldest, prior = self.earlier_views[:2]
+        if oldest is None or prior is None:
+            return False
+        gaps = (prior.t - oldest.t, first.t - prior.t, self.first_gap,
+                self.midpoint_baseline - self.first_gap, self.midpoint_to_last)
+        if max(gaps) >= 1.5 * min(gaps):
+            return False
+        for view in (prior, oldest):
+            gap = first.t - view.t
+            x = view.x + (middle.x - view.x) * gap / (gap + self.midpoint_baseline)
+            if abs(first.x - x) > 1:
+                return False
+            earlier_top = _outline_top(view, frame, width, color, contrast)
+            if earlier_top is None or earlier_top <= first_top:
+                return False
+            if not _clears_top(gap, self.midpoint_baseline + duration, earlier_top - first_top,
+                               first_top - top, top):
+                return False
+        return True
 
 
 def _clears_top(first_gap: float, duration: float, first_rise: float, rise: float,
@@ -419,12 +454,12 @@ def _ball_view(frame, point: Detection) -> _BallView | None:
     margin = round(size) + 2
     if not (margin <= x < w - margin and margin <= y < h - margin):
         return None
-    return _BallView(frame.shape, y - margin, x,
+    return _BallView(point.t, frame.shape, y - margin, x,
                      frame[y - margin:y + margin + 1, x - margin:x + margin + 1].copy())
 
 
 def _outline_top(view: _BallView | None, frame: ndarray, width: int,
-                 color: ndarray, contrast: float) -> int | None:
+                 color: ndarray, contrast: float, *, connectivity: int = 8) -> int | None:
     """Confirm an earlier full outline against the color and size of the tracked ball."""
     import cv2
     import numpy as np
@@ -438,7 +473,9 @@ def _outline_top(view: _BallView | None, frame: ndarray, width: int,
     mask = 2 * np.max(np.abs(image - color), axis=2) < min(contrast, local_contrast)
     if not mask[center, center]:
         return None
-    _, labels, stats, centers = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+    _, labels, stats, centers = cv2.connectedComponentsWithStats(
+        mask.astype(np.uint8), connectivity=connectivity,
+    )
     label = labels[center, center]
     left, top, w, h, area = stats[label]
     centroid = centers[label]
@@ -457,7 +494,7 @@ def _outline_top(view: _BallView | None, frame: ndarray, width: int,
 
 
 def _apex_patch(frame, path: deque[Detection],
-                earlier_views: tuple[_BallView | None, _BallView | None]):
+                earlier_views: tuple[_BallView | None, ...]):
     """Save the last sighting near the top. Cameras may reuse buffers."""
     point = path[-1]
     if not (0 <= point.y <= .1 and 0 <= point.x <= 1):
