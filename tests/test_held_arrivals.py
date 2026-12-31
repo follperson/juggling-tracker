@@ -242,18 +242,19 @@ def test_cut_during_two_flights_keeps_the_streak_without_extrapolating_a_catch(n
 
 
 @pytest.mark.parametrize("case", ["descending", "launch", "gap", "spare", "fall"])
-def test_two_unfinished_flights_need_continuous_evidence(case):
+@pytest.mark.parametrize("cut", [27.58, 27.68])
+def test_two_unfinished_flights_need_continuous_evidence(case, cut):
     sim = simulate_cascade(60, fps=50, include_held=True, drop_at_throw=57 if case == "fall" else None)
     rows = []
     for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
-        if d.frame_idx % 5 != 4 or d.t > 27.68:
+        if d.frame_idx % 5 != 4 or d.t > cut:
             continue
         if case == "gap" and ball == 3 and d.t == 27.48:
             continue
         # Change one silhouette in the final frame or replace the ball
         # that reached the hand just before the video ended.
-        changed = ((case == "descending" and ball == 2 and d.t == 27.68)
-                   or (case == "launch" and ball == 3 and d.t == 27.68)
+        changed = ((case == "descending" and ball == 2 and d.t == cut)
+                   or (case == "launch" and ball == 3 and d.t == cut)
                    or (case == "spare" and ball == 1 and d.t > sim.catch_times[57]))
         rows.append(d.model_copy(update={"w": .05 if changed else .03, "h": .03}))
     result = analyze_detections(rows, AnalyzeConfig(recover_noisy_flights=True))
@@ -261,3 +262,67 @@ def test_two_unfinished_flights_need_continuous_evidence(case):
     assert all(abs(c.t - sim.catch_times[57]) > .14 for c in reported_catches(result))
     if case == "fall":
         assert len(result.drops) == 1
+
+
+@pytest.mark.parametrize("noise", [0, .001])
+def test_last_launch_cut_before_apex_still_explains_the_end_of_the_streak(noise):
+    sim = simulate_cascade(60, fps=50, include_held=True, noise=noise, seed=7239)
+    rows = [d for d in sim.detections if d.frame_idx % 5 == 4 and d.t <= 27.58]
+    before = analyze_detections(rows)
+    assert before.runs[0].end_reason == "stop"
+    assert max(a.t_start for a in before.arcs) < sim.throw_times[-2]
+    result = analyze_detections(rows, AnalyzeConfig(recover_noisy_flights=True))
+    run, = result.runs
+    assert run.end_reason == "video_end"
+    assert run.catches == 58
+    assert not result.drops
+    events = reported_catches(result)
+    assert [e.t for e in events] == pytest.approx(sim.catch_times[:58], abs=.14)
+    arcs = {a.id: a for a in result.arcs}
+    for event in reported_catches(before):
+        assert event in events
+        assert arcs[event.arc_id] in before.arcs
+    # Only the rising trajectory remains pending. Neither airborne
+    # ball can establish an arrival by extrapolating beyond this cut.
+    pending, = set(run.arc_ids) - {e.arc_id for e in events}
+    launch = arcs[pending]
+    assert launch.n_points == 6
+    assert sim.throw_times[-1] <= launch.t_start < launch.t_end == rows[-1].t
+    assert launch.apex_t() > launch.t_end
+    assert events[-1].t < rows[-1].t < sim.catch_times[-2]
+
+
+@pytest.mark.parametrize("speed", [-.001, -.9])
+def test_last_rise_must_travel_between_the_same_hands(speed):
+    sim = simulate_cascade(60, fps=50, include_held=True)
+    rows = []
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if d.frame_idx % 5 != 4 or d.t > 27.58:
+            continue
+        if ball == 3 and d.t >= sim.throw_times[-1]:
+            x = sim.params.hand_x(1) + speed * (d.t - sim.throw_times[-1])
+            d = d.model_copy(update={"x": x})
+        rows.append(d)
+    assert analyze_detections(rows, AnalyzeConfig(recover_noisy_flights=True)) == analyze_detections(rows)
+
+
+@pytest.mark.parametrize("target", [20, 56])
+@pytest.mark.parametrize("case", ["unknown", "early", "late"])
+def test_size_change_across_a_hold_cannot_validate_a_late_launch(target, case):
+    sim = simulate_cascade(60, fps=50, include_held=True)
+    rows = []
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if d.frame_idx % 5 != 4 or d.t > 27.58:
+            continue
+        size = .023
+        if ball == target % 3 + 1:
+            if d.t >= sim.catch_times[target]:
+                size = 0. if case == "unknown" and d.t < sim.throw_times[target + 3] else .035
+            elif ((case == "early" and .3 <= d.t - sim.throw_times[target] < .4)
+                  or (case == "late" and .1 < sim.catch_times[target] - d.t <= .2)):
+                # An outlier can make the two size ranges overlap
+                # even when checking only the last few boxes.
+                size = .035
+        rows.append(d.model_copy(update={"w": size, "h": size}))
+    result = analyze_detections(rows, AnalyzeConfig(recover_noisy_flights=True))
+    assert not any(abs(c.t - sim.catch_times[target]) < .14 for c in reported_catches(result))

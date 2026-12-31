@@ -901,9 +901,23 @@ a substitution blocks the retry. Neither unfinished flight earns a catch.
 In this simulation the tracker recovered 58 of 58 completed catches,
 up from zero with clean centers and 32 with noisy centers. It preserved
 the paths and times of all 32 prior reports. The 84 new reports were
-6–40 ms late. The clean recording still scored zero at 27.58 s.
-Mirroring the 27.68 s views left an existing extra catch in each.
-These checks do not establish a gain on real recordings.
+6–40 ms late.
+
+At 27.58 s, the last ball was still rising. Both passes missed its
+launch, so the run looked like a normal stop. The retry can now
+follow the third ball after accounting for the other two. It requires
+two held observations before the rise and at least six points on a
+path consistent with the preceding flights between the same hands.
+To guard against a spare replacing a missed ball, it checks box sizes
+across each hold, even when the hold itself has no size readings.
+
+At this earlier cut the same two simulated views again improved
+from zero and 32 to 58 of 58. All 32 prior catches retained their
+times and paths. No new extra catch or drop appeared. Cuts with
+fluctuating box sizes can still lose the streak. Mirroring either
+cut left an existing extra catch in each replay. Default and live
+counts are unchanged. These checks do not establish a gain on real
+recordings.
 
 ## Ending before a ball is parked
 
