@@ -536,6 +536,7 @@ class _ApexStep(NamedTuple):
     advances: int
     samples: int
     returned: bool
+    room_above: bool
 
 
 def _apex_masks(patch, frame):
@@ -637,6 +638,51 @@ def _separate_neighbors(labels, changed, overlap, x, predicted, diameter):
     return separated, check_peak
 
 
+def _trailing_neighbor(old, new, x, y, vx, diameter):
+    """Keep two shapes apart when they touch only across pictures."""
+    import cv2
+    import numpy as np
+
+    balls = []
+    neighbors = []
+    for mask in (old, new):
+        count, labels, stats, centers = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+        if count != 3:  # the ball, one neighbor and the background
+            return None
+        behind, ball = (1, 2) if (centers[1, 0] - centers[2, 0]) * vx < 0 else (2, 1)
+        left, top, w, h, _ = stats[behind]
+        if left == 0 or top == 0 or left + w == mask.shape[1] or top + h == mask.shape[0]:
+            return None
+        # Even in the later picture it must stay behind the last box.
+        gap = x - (left + w - 1) if vx > 0 else left - x
+        if gap < diameter / 2:
+            return None
+        balls.append(labels == ball)
+        neighbors.append(labels == behind)
+
+    # Require continuity of the neighbor and unambiguous ownership
+    # of every shared pixel, including at the trailing edge of the ball.
+    if (not balls[0][y, x] or not np.any(neighbors[0] & neighbors[1])
+            or np.any(balls[0] & neighbors[1]) or np.any(balls[1] & neighbors[0])):
+        return None
+    return balls
+
+
+def _clear_border(before, after, center, top) -> bool:
+    """Check the background above the ball for a faint rim."""
+    import numpy as np
+
+    # A light strip can hide a clipped rim in just the top row.
+    # Account for exposure row by row. One moving speck elsewhere
+    # in the picture must not hide a change just above the ball.
+    change = after[:top - 1].astype(float) - before[:top - 1]
+    drift = np.median(change, axis=1, keepdims=True)
+    residual = np.max(np.abs(change - drift), axis=2)
+    x = round(center[0])
+    above = residual[:, x - 1:x + 2]
+    return bool(np.all(above.max(axis=1) <= np.median(residual, axis=1)))
+
+
 def _clear_above(image, center, row: int, background, contrast) -> bool:
     """Allow one blended edge pixel, then check for a dim rim above the outline."""
     import numpy as np
@@ -686,8 +732,19 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
     if not moving[y, x]:
         return None
 
+    # A neighbor can move into the space the ball just left. Only
+    # follow a throw already advancing with a verified clear peak.
+    apart = None
+    masks = old & moving, new & moving
+    if (previous is not None and previous.room_above and previous.advances and previous.dy < 1
+            and continuous and diameter > 0):
+        apart = _trailing_neighbor(*masks, x, y, vx, diameter)
+        if apart is not None:
+            masks = apart
+            separated = check_peak = True
+
     boxes = []
-    for mask in (old & moving, new & moving):
+    for mask in masks:
         n, _, stats, centers = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
         if n != 2:
             return None
@@ -702,6 +759,7 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
     (a, w, h, size, upper, lower, edge), (b, bw, bh, other, top, bottom, leading) = boxes
     if not size / 2 < other < 2 * size:
         return None
+    room_above = False
     if check_peak:
         # A two-tone ball can lose its outer rim in the color mask.
         # Require a round outline matching the last box to the pixel.
@@ -712,6 +770,14 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
             return None
         if not (_clear_above(before, a, upper, background, contrast)
                 and _clear_above(frame[region], b, top, background, contrast)):
+            return None
+        # The bright core can be smaller than the ball. Only resolve
+        # cross-picture contact when a full radius of background fits
+        # above the blended edge on every sighting.
+        room_above = (min(upper, top) - 1 >= w // 2
+                      and (previous is None or previous.room_above)
+                      and _clear_border(before, frame[region], b, min(upper, top)))
+        if apart is not None and not room_above:
             return None
     if separated or (previous is None and has_clutter and top < upper):
         # Estimate vertical acceleration from the last two detections
@@ -742,7 +808,7 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
     samples = previous.samples + 1 if previous else 1
     if (previous is not None and below and previous.bottom > lower and previous.dy >= 1
             and dy >= previous.dy + 1 and abs(dx) <= w):
-        return _ApexStep(t, dx, dy, bottom, leading, 0, samples, True)
+        return _ApexStep(t, dx, dy, bottom, leading, 0, samples, True, room_above)
 
     along = abs(dx - vx * (t - seen)) <= w / 2
     if previous is None:
@@ -770,7 +836,7 @@ def _apex_step(patch, frame, t: float, previous: _ApexStep | None = None) -> _Ap
         turning = previous.bottom < lower and bottom > previous.bottom and dy >= previous.dy + 1
         level = advances >= 3 and below and dy >= previous.dy
         returned = samples >= 3 and (turning or level)
-    return _ApexStep(t, dx, dy, bottom, leading, advances, samples, returned)
+    return _ApexStep(t, dx, dy, bottom, leading, advances, samples, returned, room_above)
 
 
 def _background(frame):
