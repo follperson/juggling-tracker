@@ -13,6 +13,7 @@ from struct import pack
 from typing import Literal, NamedTuple
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 from juggletrack.arcs.fit import (
     fit_arc, points_array, record_members, values_of, x_residuals, y_residuals,
@@ -178,6 +179,7 @@ def extract_arcs(
     static_max_span_s: float = 1.5,
     recovery_mode: MergeRecoveryMode = "whole-recording",
     smooth_velocity: bool = False,
+    frame_assignment: bool = False,
     before_stitch: list[Arc] | None = None,
     before_gravity: list[Arc] | None = None,
     used: list[Detection] | None = None,
@@ -189,6 +191,8 @@ def extract_arcs(
     windows recover both distinct-apex constituents only after a stationary
     merge actually lost and restored one ancestor within this extraction.
     Off excludes all recovery, including calibration and enrollment prefixes.
+    Frame assignment gives each timestamp's detections and predictions a
+    one-to-one match, avoiding dependence on which box is considered first.
     When requested, save the fits before joining adjacent fragments for
     the optional offline check for two throws incorrectly joined as one.
     The first gravity check can discard every crossing throw. Keep its
@@ -219,7 +223,10 @@ def extract_arcs(
     order = np.lexsort((arr[:, 3], arr[:, 2], arr[:, 1], arr[:, 0]))
     arr = arr[order]
 
-    fragments = _link_fragments(arr, link_max_dt, link_max_dist, smooth_velocity=smooth_velocity)
+    fragments = _link_fragments(
+        arr, link_max_dt, link_max_dist,
+        smooth_velocity=smooth_velocity, frame_assignment=frame_assignment,
+    )
     cuts = [_cut_fragment(arr, frag, resid_tol) for frag in fragments]
     # One fragment's flights are too few and too noisy to say what gravity
     # is, so the fall test reads the median over every grown flight.
@@ -487,17 +494,19 @@ def crosses_too_fast(arc: Arc, shape: float) -> bool:
 
 
 def _link_fragments(
-    arr: np.ndarray, max_dt: float, max_dist: float, *, smooth_velocity: bool = False,
+    arr: np.ndarray, max_dt: float, max_dist: float, *,
+    smooth_velocity: bool = False, frame_assignment: bool = False,
 ) -> list[list[int]]:
-    """Greedy constant-velocity linker: detection cloud -> candidate fragments."""
+    """Link detections into fragments using constant-velocity predictions."""
     rows = arr[:, :3].tolist()
     # (indices, t, x, y, vx, vy) of each fragment that may still grow
     open_frags: list[tuple[list[int], float, float, float, float, float]] = []
     done: list[list[int]] = []
-    # (position in open_frags, x, y) of each at the time of the current frame,
-    # but for those that already have a point in it
+    # (position in open_frags, x, y) at the current timestamp.
     ahead: list[tuple[int, float, float]] = []
+    pairs: dict[int, tuple[int, float, float]] = {}
     now = -math.inf
+    first = 0
     for i, (t, x, y) in enumerate(rows):
         if t != now:
             now = t
@@ -505,20 +514,32 @@ def _link_fragments(
             open_frags = [fr for fr in open_frags if not t - fr[1] > max_dt]
             ahead = [(k, last_x + vx * (t - last_t), last_y + vy * (t - last_t))
                      for k, (_, last_t, last_x, last_y, vx, vy) in enumerate(open_frags)]
-        best, best_d = None, max_dist
-        for candidate in ahead:
-            dx = x - candidate[1]
-            if -best_d <= dx <= best_d:
-                d = math.hypot(dx, y - candidate[2])
-                if d < best_d:
-                    best, best_d = candidate, d
+            if frame_assignment:
+                first = i
+                pairs = {}
+                if ahead:
+                    stop = i + 1
+                    while stop < len(rows) and rows[stop][0] == t:
+                        stop += 1
+                    pairs = _pair_frame(arr[i:stop, 1:3], ahead, max_dist)
+        if frame_assignment:
+            best = pairs.get(i - first)
+        else:
+            best, best_d = None, max_dist
+            for candidate in ahead:
+                dx = x - candidate[1]
+                if -best_d <= dx <= best_d:
+                    d = math.hypot(dx, y - candidate[2])
+                    if d < best_d:
+                        best, best_d = candidate, d
         if best is None:
             open_frags.append(([i], t, x, y, 0.0, 0.0))
         else:
             # A jittery last step can swap balls at a crossing. The optional
             # second pass estimates velocity over up to four sample intervals.
             # Predict from the latest center and fit the original points.
-            ahead.remove(best)
+            if not frame_assignment:
+                ahead.remove(best)
             indices, t0, x0, y0, _, _ = open_frags[best[0]]
             if smooth_velocity:
                 t0, x0, y0 = rows[indices[max(0, len(indices) - 4)]]
@@ -527,6 +548,22 @@ def _link_fragments(
             open_frags[best[0]] = indices, t, x, y, (x - x0) / dt, (y - y0) / dt
     done.extend(fr[0] for fr in open_frags)
     return [f for f in done if len(f) >= 4]
+
+
+def _pair_frame(
+    centers: np.ndarray, predictions: list[tuple[int, float, float]], max_dist: float,
+) -> dict[int, tuple[int, float, float]]:
+    """Maximize valid links, then minimize squared prediction error."""
+    offsets = centers[:, None] - np.asarray(predictions)[None, :, 1:]
+    distance = np.hypot(offsets[:, :, 0], offsets[:, :, 1])
+    valid = distance < max_dist
+    # Scale valid distances to [0, 1) so one invalid pair costs more
+    # than all feasible links together.
+    scaled = np.divide(distance, max_dist, where=valid, out=np.zeros_like(distance))
+    squared = scaled ** 2
+    penalty = min(squared.shape) + 1
+    points, matches = linear_sum_assignment(np.where(valid, squared, penalty))
+    return {i: predictions[j] for i, j in zip(points, matches, strict=True) if valid[i, j]}
 
 
 # A closed-form statistic within this margin (per unit of coordinate scale) of

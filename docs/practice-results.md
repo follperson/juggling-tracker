@@ -797,6 +797,31 @@ changed at strides one through six. Both still returned zero at stride
 six. Use a smaller stride when possible. Default and live counts are
 unchanged.
 
+### When mirroring a video breaks the streak
+
+At a crossing, the first ball considered can take the only plausible
+match for another ball. Flipping the picture horizontally can change
+which ball goes first. In a [simulation with three visible balls](../tests/test_frame_assignment.py),
+one view gave 60 catches and its mirror gave zero and a false drop.
+
+For a sparse recording with apparent drops, `analyze --recover-noisy-flights`
+can retry the links for a whole frame together. The retry requires
+continuous flights, a lower hand line and a separate arrival followed
+by a visible hold for each catch. It checks that the earlier catches
+and apparent drops correspond to distinct flights. If a ball is
+already waiting in the hand at the last landing, that arrival can
+remain uncounted.
+
+In 20 simulated views of a 60-throw cascade, we kept every fifth frame
+at 50 fps and varied the starting frame, orientation and position noise.
+With recovery enabled, matches rose from 1,003 to 1,117 of 1,200 and
+false drops fell from five to zero. Two views improved, from zero and
+four matches to 59 each. All four earlier matches stayed on the same
+throws. Their timing errors shrank from 62–118 ms to under 9 ms.
+There were no extra reports. All 20 corresponding views without held
+balls were unchanged. These are repeated samples of simulated throws.
+The default and live counters are unchanged.
+
 ## Ending before a ball is parked
 
 Holding a ball still after practice can remove earlier detections from

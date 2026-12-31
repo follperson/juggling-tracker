@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from juggletrack.arcs.extract import _GRAVITY_BAND
 from juggletrack.arcs.fit import fit_arc, points_array, values_of
-from juggletrack.arcs.parked_fall import _same_size
+from juggletrack.arcs.parked_fall import _same_size, consistent_box_size
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.events.catches import hand_line_crossings, landing_catches
 from juggletrack.events.drops import is_floor_bound
@@ -110,11 +110,8 @@ def _separate_return(
             or min(d.y for d in points) >= min(launch.y, arrival.y) - tol
             or any(hypot(a.x - b.x, a.y - b.y) > cfg.link_max_dist for a, b in pairwise(points))):
         return False
-    # A detector need not give the same box at both ends. Reject changes
-    # as large as a whole prop or the path tolerance, whichever is smaller.
-    for side in ([d.w for d in points if d.w > 0], [d.h for d in points if d.h > 0]):
-        if side and max(side) - min(side) >= min(tol, min(side)):
-            return False
+    if not consistent_box_size(points, tol):
+        return False
 
     if rival.t_start > crossing:
         # An opposite-hand launch after the miss needs simultaneous evidence
