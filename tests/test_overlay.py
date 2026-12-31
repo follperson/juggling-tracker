@@ -292,10 +292,18 @@ def test_final_number_and_ending_stay_until_the_next_run(tmp_path, monkeypatch):
     )
     lines = _shown(monkeypatch, tmp_path, session, seconds=6)
 
-    assert lines[36] == "run 1/2  catches 1  drops 1"
+    assert lines[36] == "run 1/2  catches 1  drops seen 1"
     assert set(lines[46:105]) == {"run 1/2  catches 2  end=drop"}
-    assert set(lines[106:119]) == {"run 2/2  catches 0  drops 0"}
+    assert set(lines[106:119]) == {"run 2/2  catches 0  drops seen 0"}
     assert set(lines[121:]) == {"run 2/2  catches 1  no drop seen"}
+
+
+def test_before_the_first_run_the_video_does_not_say_that_nothing_drops(tmp_path, monkeypatch):
+    from juggletrack.types import Run, SessionResult
+
+    session = SessionResult(arcs=_flights(1.5), hand_line_y=.65,
+                            runs=[Run(start_t=1, end_t=1.5, arc_ids=[0], catches=1, throws=1)])
+    assert set(_shown(monkeypatch, tmp_path, session, seconds=2)[:30]) == {"runs 1  drops seen 0"}
 
 
 def test_last_picture_of_a_run_shows_the_final_number(tmp_path, monkeypatch):
@@ -309,9 +317,9 @@ def test_last_picture_of_a_run_shows_the_final_number(tmp_path, monkeypatch):
     )
     lines = _shown(monkeypatch, tmp_path, session, seconds=2)
 
-    assert lines[28:31] == ["run 1/2  catches 1  drops 0", "run 1/2  catches 2  no drop seen",
-                            "run 2/2  catches 0  drops 0"]
-    assert lines[-2:] == ["run 2/2  catches 0  drops 0", "run 2/2  catches 1  end=video_end"]
+    assert lines[28:31] == ["run 1/2  catches 1  drops seen 0", "run 1/2  catches 2  no drop seen",
+                            "run 2/2  catches 0  drops seen 0"]
+    assert lines[-2:] == ["run 2/2  catches 0  drops seen 0", "run 2/2  catches 1  end=video_end"]
 
 
 def test_analyzed_span_ends_with_the_final_number(tmp_path, monkeypatch):

@@ -139,7 +139,7 @@ def test_the_ending_stands_below_the_number_and_the_hint_below_the_ending():
 
 # More than a break after corrections can show at once without color recovery.
 LINES = [
-    "REC  runs 12  catches 1145  drops 12  fps 30", "Pending catches: 3", "[u] undo catch edit",
+    "REC  runs 12  catches 1145  drops seen 12  fps 30", "Pending catches: 3", "[u] undo catch edit",
     "Practice drops 11", "[d] drop -1", "Practice 1143 catches", "[-] catch -1  [s] last primary run & total -1",
     "history: 17, 28, 45, 102, 128", "catches in earlier runs: 131", "other catches: 4",
     "Best primary run: 128 catches", "Practice runs: 17, 28, 45, 102, 126  best 126",
@@ -150,7 +150,7 @@ LINES = [
 
 
 @pytest.mark.parametrize("size,lines", [
-    ((1280, 720), LINES), ((1920, 1080), LINES), ((1080, 1920), [line for line in LINES if len(line) < 45]),
+    ((1280, 720), LINES), ((1920, 1080), LINES), ((1080, 1920), [line for line in LINES if len(line) < 50]),
     # Beside the number, a small 4:3 picture has room for short lines only.
     ((640, 480), [line for line in LINES
                   if len(line) < 22 or line.startswith(("REC", "[-]", "history", "Best", "Hands"))]),

@@ -733,8 +733,22 @@ def test_live_names_every_streak_before_the_totals(tmp_path):
         f"run 3: {spans[2]}  catches 7  no drop seen",
         f"results in {out / 'live_session.json'}",
     ]
-    assert totals.startswith("3 runs, 38 catches, 1 drops @ ")
+    assert totals.startswith("3 runs, 38 catches, 1 drop seen @ ")
     assert best == "Primary runs: last 7 catches, best 20 catches"
+
+
+@pytest.mark.parametrize("drops,words", [(0, "0 drops seen"), (1, "1 drop seen"), (2, "2 drops seen")])
+def test_live_ends_with_the_drops_it_saw(workspace, monkeypatch, drops, words):
+    import juggletrack.pipeline.live as live
+    from juggletrack.cli import app
+    from juggletrack.pipeline.realtime import RealtimeState
+
+    state = RealtimeState(t=15, runs_completed=2, catches_total=5, drops_total=drops)
+    monkeypatch.setattr(live, "run_live", lambda *args, **kwargs: (state, 30.0))
+    _, video, dets, _ = workspace
+    result = runner.invoke(app, ["live", str(video), "--detections", str(dets), "--no-display"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == [f"2 runs, 5 catches, {words} @ 30 fps"]
 
 
 def test_live_names_the_streaks_when_saving_fails(workspace, monkeypatch):
@@ -762,7 +776,7 @@ def test_live_names_the_streaks_when_saving_fails(workspace, monkeypatch):
     assert result.stdout.splitlines() == [
         "run 1: 1.00s to 7.00s  catches 5  no drop seen",
         "run 2: 12.00s  catches 0  drops 1",
-        "2 runs, 5 catches, 1 drops @ 30 fps",
+        "2 runs, 5 catches, 1 drop seen @ 30 fps",
         "Primary runs: last 5 catches, best 5 catches",
     ]
     assert result.stderr.splitlines()[-1] == "this session could not be saved: no space left on device"
@@ -853,7 +867,7 @@ def test_live_command_saves_the_drop_that_ended_a_streak(tmp_path):
         "live", str(video), "--detections", str(dets), "--no-display", "--out", str(out),
     ])
     assert result.exit_code == 0, result.output
-    assert "1 runs, 11 catches, 1 drops" in result.output
+    assert "1 runs, 11 catches, 1 drop seen @ " in result.output
     saved = json.loads((out / "live_session.json").read_text())
     record, = saved["primary_runs"]["records"]
     assert record["end_reason"] == "close"
@@ -1128,7 +1142,7 @@ def test_live_hands_a_stream_or_image_sequence_to_the_capture(monkeypatch, sourc
     result = runner.invoke(app, ["live", source, "--model", "x.pt", "--no-display"])
     assert result.exit_code == 0, result.output
     assert opened == [source]
-    assert "0 runs, 0 catches, 0 drops" in result.output
+    assert "0 runs, 0 catches, 0 drops seen @ " in result.output
 
 
 @pytest.mark.parametrize("source", ["http://127.0.0.1:8765/clip.mp4", "seq/f_%03d.png"])
@@ -1278,7 +1292,7 @@ def test_analyze_summary_reports_each_run_and_the_totals(tmp_path):
     ]
     catches, throws = (sum(r.catches for r in session.runs), sum(r.throws for r in session.runs))
     assert f"total: {catches} catches, {throws} throws" in lines
-    assert lines[-1] == f"{len(session.runs)} run(s), {len(session.drops)} drop(s); results in {out}"
+    assert lines[-1] == f"{len(session.runs)} run(s), 1 drop seen; results in {out}"
 
 
 @pytest.mark.parametrize("until,saved,printed", [
@@ -1713,7 +1727,7 @@ def test_live_drop_correction_keeps_automatic_counts(tmp_path, monkeypatch, undo
 
     def press(_delay):
         idle_after_drop = any(
-            line.startswith("runs ") and "drops 1" in line for line in frame_lines
+            line.startswith("runs ") and "drops seen 1" in line for line in frame_lines
         )
         lines.extend(frame_lines)
         frame_lines.clear()

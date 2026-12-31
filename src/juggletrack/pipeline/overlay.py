@@ -227,9 +227,9 @@ def render_overlay(
                     caught = bisect_right(catch_times_by_run[latest], t)
                     # Only this run's drops, or the count could contradict its ending.
                     dropped = sum(d.t <= t and d.arc_id in run.arc_ids for d in session.drops)
-                    hud += f"  catches {caught}  drops {dropped}"
+                    hud += f"  catches {caught}  drops seen {dropped}"
             else:
-                hud = f"runs {len(session.runs)}  drops {sum(d.t <= t for d in session.drops)}"
+                hud = f"runs {len(session.runs)}  drops seen {sum(d.t <= t for d in session.drops)}"
             texts = [(hud, 24)]
             if dots == "tracked" and dets:
                 texts.append(("Orange rings = estimates", 72 if by_run else 48))
