@@ -1,8 +1,9 @@
 """Confirm an uncounted descent that visibly rebounds and comes to rest."""
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from itertools import pairwise
 from math import hypot
 from typing import TYPE_CHECKING
 
@@ -61,10 +62,83 @@ def _rebound(path: list[Detection], flight: Arc, cfg: AnalyzeConfig) -> Detectio
     return path[rest] if _same_size(*sizes) else None
 
 
+def _separated(a: Arc, b: Arc, first: float, last: float, gap: float) -> bool:
+    """Certify that one coordinate separates the two residual tubes throughout."""
+    xs = [a.x_at(t) - b.x_at(t) for t in (first, last)]
+    if min(xs) > gap or max(xs) < -gap:
+        return True
+    ts = [first, last]
+    curvature = a.ay - b.ay
+    if curvature:
+        extremum = first - (a.vy_at(first) - b.vy_at(first)) / (2 * curvature)
+        if first < extremum < last:
+            ts.append(extremum)
+    ys = [a.y_at(t) - b.y_at(t) for t in ts]
+    return min(ys) > gap or max(ys) < -gap
+
+
+def _separate_return(
+    rival: Arc, flight: Arc, crossing: float, path: list[Detection],
+    times: list[float], frames: dict[float, list[Detection]], hand: float,
+    lowest_hand: float, cfg: AnalyzeConfig,
+) -> bool:
+    """Verify a separately launched, observed flight into the receiving hand."""
+    tol = cfg.resid_tol
+    x = flight.x_at(crossing)
+    if (abs(rival.ay - flight.ay) > _GRAVITY_BAND * flight.ay
+            or not rival.t_start < rival.apex_t() < rival.t_end
+            or rival.t_end < crossing):
+        return False
+
+    begin = bisect_left(times, rival.t_start)
+    end = bisect_right(times, rival.t_end)
+    observed = times[begin:end]
+    if any(b - a > cfg.link_max_dt for a, b in pairwise(observed)):
+        return False
+    points = []
+    for t in observed:
+        matches = [d for d in frames[t] if _on(rival, d, tol)]
+        if len(matches) != 1:
+            return False
+        points.append(matches[0])
+    if len(points) < 4:
+        return False
+    launch, arrival = points[0], points[-1]
+    if (launch.t != rival.t_start or arrival.t != rival.t_end
+            or abs(launch.y - hand) > tol or abs(arrival.y - hand) > tol
+            or abs(launch.x - x) <= cfg.link_max_dist or abs(arrival.x - x) > cfg.link_max_dist
+            or min(d.y for d in points) >= min(launch.y, arrival.y) - tol
+            or any(hypot(a.x - b.x, a.y - b.y) > cfg.link_max_dist for a, b in pairwise(points))):
+        return False
+    # A detector need not give the same box at both ends. Reject changes
+    # as large as a whole prop or the path tolerance, whichever is smaller.
+    for side in ([d.w for d in points if d.w > 0], [d.h for d in points if d.h > 0]):
+        if side and max(side) - min(side) >= min(tol, min(side)):
+            return False
+
+    if rival.t_start > crossing:
+        # An opposite-hand launch after the miss needs simultaneous evidence
+        # of the target already below any observed reception height.
+        if not any(d.t == rival.t_start and d.y > lowest_hand + FLOOR_MARGIN for d in path):
+            return False
+    elif not any(rival.apex_t() < d.t < crossing for d in points):
+        return False
+
+    # Exclude a hand-off between fits even if the nearest observations fall
+    # on opposite sides of the crossing. After the target fit ends, _trace
+    # already requires the continuation to stay below the hands.
+    first, last = max(rival.t_start, flight.t_start), min(rival.t_end, flight.t_end)
+    if first > last:
+        return True
+    spans = [(first, crossing), (crossing, last)] if first < crossing < last else [(first, last)]
+    return all(_separated(flight, rival, start, stop, 2 * tol) for start, stop in spans)
+
+
 def _trace(
     arc: Arc, arcs: list[Arc], times: list[float], frames: dict[float, list[Detection]],
     hand: float, lowest_hand: float, cfg: AnalyzeConfig,
-) -> Detection | None:
+) -> tuple[Detection, bool] | None:
+    """Return the rest point and whether it relies on a separate return."""
     crossing = hand_line_crossings(arc, hand)
     if crossing is None:
         return None
@@ -105,20 +179,30 @@ def _trace(
            for t in times[before:start + 1] for d in frames[t]):
         return None
 
-    # While the candidate falls, a visible save could leave a second
-    # unexplained detection at the receiving hand. Only already-tracked
-    # competing flights can explain observations in that corridor.
+    # A visible save could leave a second unexplained detection at the hand.
+    # A tracked flight outside the original timing window needs independent
+    # evidence that it launched separately before it can explain the box.
     x = arc.x_at(crossing[1])
+    returns: dict[int, bool] = {}
     for d in path:
         if d.t > result.t:
             break
         for other in frames[d.t]:
-            if (other is not d and abs(other.x - x) <= cfg.link_max_dist
-                    and other.y >= hand - FLOOR_MARGIN
-                    and not any(a.t_start <= crossing[1] <= other.t <= a.t_end
-                                and _on(a, other, tol) for a in rivals)):
+            if other is d or abs(other.x - x) > cfg.link_max_dist or other.y < hand - FLOOR_MARGIN:
+                continue
+            matching = [a for a in rivals if a.t_start <= other.t <= a.t_end and _on(a, other, tol)]
+            if any(a.t_start <= crossing[1] <= other.t for a in matching):
+                continue
+            if len(matching) != 1:
                 return None
-    return result
+            rival = matching[0]
+            if rival.id not in returns:
+                returns[rival.id] = _separate_return(
+                    rival, arc, crossing[1], path, times, frames, hand, lowest_hand, cfg,
+                )
+            if not returns[rival.id]:
+                return None
+    return result, bool(returns)
 
 
 def mark_bouncing_falls(result: SessionResult, dets: list[Detection], cfg: AnalyzeConfig) -> list[Arc]:
@@ -141,8 +225,20 @@ def mark_bouncing_falls(result: SessionResult, dets: list[Detection], cfg: Analy
     times = sorted(frames)
     hand_heights = [y for a in result.arcs if a.id in counted for y in a.peer_hand_heights()]
     lowest_hand = max(hand, max(hand_heights, default=hand))
-    found = [(a, point) for a in candidates
-             if (point := _trace(a, result.arcs, times, frames, hand, lowest_hand, cfg)) is not None]
+    found = []
+    with_return = []
+    for arc in candidates:
+        trace = _trace(arc, result.arcs, times, frames, hand, lowest_hand, cfg)
+        if trace is not None:
+            point, needs_return = trace
+            if needs_return:
+                with_return.append((arc, point))
+            else:
+                found.append((arc, point))
+    # Keep the original decision if one or more isolated falls already
+    # qualify. A second run must not erase a previously confirmed drop.
+    if not found:
+        found = with_return
     if len(found) != 1:
         return result.arcs
     arc, point = found[0]

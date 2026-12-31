@@ -60,6 +60,19 @@ frame at 30 fps. Each was within 18 ms of the scripted loss. The same
 3,705 catch reports kept their paths and times. No new drop appeared
 in 112 corresponding takes without a loss.
 
+A second ball can reach that same hand while the first ball falls.
+The offline check can now follow the drop if it also sees the second
+ball launch away from the receiving hand and travel back on a
+separate path. A gap in the evidence can still hide the loss.
+
+In a second simulation, one of the two remaining balls made a short
+throw early or late. With recovery enabled, the tracker found 84 of
+216 scripted drops, up from 66. All 18 additional reports came from
+the delayed throw and were within 19 ms of the loss. All 9,349 catch
+reports kept their paths and times. The 216 matching takes without
+a loss produced no drops. The trials varied the missed throw, frame
+rate, sampling phase and position noise.
+
 These are repeated views of simulated motion. A single point below
 a hand can fit either a falling ball or a different ball rising. That
 case remains unresolved. A hidden swap between identical props can
