@@ -1288,6 +1288,27 @@ point from the rising ball. A second incoming ball hidden behind the
 first could still lose a catch. These results are from simulation
 with experimental paired matching. Default matching is unchanged.
 
+### One catch after two balls pass between frames
+
+With `live --catch-matching paired`, a rising ball can come close
+enough to a falling ball to make one landing look like two. When
+the tracker can follow both centers through the crossing, it can
+show a single pending catch. To count just one, it also checks the
+confirmed throwing rhythm and looks for a release from the same hand.
+
+On a simulated 60-throw cascade at 30 fps with noise 0.008 and seed
+426212, the tally fell from 57 to 56. All 56 matched catches kept
+their original times and paths. The 15.550 s landing kept the
+15.546 s estimate at frame 512. Its duplicate disappeared from
+42 preview frames. Four catches were still missing.
+
+Across 12 simulations (seeds 426201–426212), this was the only
+confirmed change. All 672 matched catches stayed in place. Seven
+controls with two visible arrivals kept both catches. The duplicate
+can still count if recording stops a frame early. If a second ball
+is completely hidden, it can go uncounted. These are simulated
+results for the experimental matcher. Default matching is unchanged.
+
 ### When two different colors land close together
 
 If the last throw of a streak disappears into a neighboring flight, try

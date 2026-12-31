@@ -950,3 +950,65 @@ def test_crossed_descent_respects_the_original_decision_and_fall_evidence(case):
     # A new view of the same source fit cannot produce a second credit.
     assert analyzer._issued_flights["catch"][-1].arc == arc
     assert analyzer._confirm_flights("catch", [original], 29.) == []
+
+
+@pytest.mark.parametrize("case", [
+    "single", "shifted", "second-approach", "held-center", "missing-release", "shifted-release", "default",
+])
+def test_paired_traces_a_known_throw_past_one_interleaved_descent(case):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=426212)
+    offset = int(case == "shifted")
+    frames = defaultdict(list)
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if offset:
+            d = d.model_copy(update={"frame_idx": d.frame_idx + offset, "t": (d.frame_idx + offset) / 30})
+        if ball == 2 and d.frame_idx == 474 and case == "missing-release":
+            continue
+        if ball == 2 and d.frame_idx in (474, 475, 476) and case == "shifted-release":
+            d = d.model_copy(update={"x": d.x - .024})
+        frames[d.frame_idx].append(d)
+    if case == "second-approach":
+        # A separate incoming center is visible before the shorter fit starts.
+        for i in range(443, 447):
+            frames[i].append(Detection(frame_idx=i, t=i / 30, x=.52, y=.5 + .01 * (i - 443)))
+    if case == "held-center":
+        # There is another center in the hand before the release.
+        frames[473].append(Detection(frame_idx=473, t=473 / 30, x=.41, y=.706))
+
+    mode = "flight" if case == "default" else "paired"
+    analyzer = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching=mode))
+    analyzer.preview_catches = True
+    target = sim.catch_times[31] + offset / 30
+    reports = []
+
+    def confirmed(event, arc, hand):
+        if abs(event.t - target) < .14:
+            reports.append((frame, event.t, arc))
+
+    analyzer.on_catch_confirmed = confirmed
+    hints = []
+    progress = []
+    for frame in range(534):
+        state = analyzer.feed(frames[frame], frame / 30)
+        hints.append(sum(abs(t - target) < .14 for t in analyzer.pending_catch_times))
+        progress.append(state.catches_total + len(analyzer.pending_catch_times))
+
+    if case in ("single", "shifted"):
+        (issued, estimate, arc), = reports
+        assert issued == (515 if offset else 512)
+        assert estimate == pytest.approx(15.579444 if offset else 15.545708)
+        assert arc.n_points == 24
+        assert arc.t_start == pytest.approx((434 + offset) / 30)
+        assert arc.t_end == pytest.approx((462 + offset) / 30)
+        assert hints[issued - 45:issued] == [1] * 45
+        assert hints[issued] == 0
+        # Shifting by a frame separates confirmation from the next hint.
+        assert progress[issued] >= progress[issued - 1]
+    else:
+        assert [frame for frame, _, _ in reports] == [512, 512]
+        if case in ("second-approach", "default"):
+            assert hints[470:512] == [2] * 42

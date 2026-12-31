@@ -1000,7 +1000,10 @@ class RealtimeAnalyzer:
         return all(hypot(whole.x_at(t) - tail.x_at(t), whole.y_at(t) - tail.y_at(t)) <= spread
                    for t in whole_times | tail_times if tail.t_start <= t <= whole.t_end)
 
-    def _split_descent(self, obs: _CatchObservation, caught: list[_CatchObservation]) -> bool:
+    def _split_descent(
+        self, obs: _CatchObservation, caught: list[_CatchObservation],
+        *, crossing: Detection | None = None, pending: list[_CatchObservation] | None = None,
+    ) -> bool:
         """An apex-spanning fit and a falling fragment can share one landing."""
         tail = obs.arc
         if not isinstance(tail, SupportedArc) or not tail._members or tail.apex_t() >= tail.t_start:
@@ -1022,7 +1025,10 @@ class RealtimeAnalyzer:
             if early:
                 # A short fit can predict an earlier landing. Discard it
                 # only on the next beat of an established cascade.
-                if not self._regular_cascade_support(other, self._issued_flights["catch"]):
+                history = self._issued_flights["catch"]
+                if pending:
+                    history = [*history, *(o for o in pending if o.event.t < obs.event.t)]
+                if not self._regular_cascade_support(other, history):
                     continue
                 if not self._interleaved_descent(whole, tail):
                     continue
@@ -1054,9 +1060,11 @@ class RealtimeAnalyzer:
                 if not all(on_path(t, a.x_at(t), a.y_at(t))
                            for a in (whole, tail) for t, _, _ in a._members):
                     continue
-            # For an early landing, any additional detection on the path
-            # is a reason to keep both. Otherwise allow one crossing frame.
-            extra = {d.t for d in self._buffer if tail.t_start <= d.t <= tail.t_end
+            # For an early landing, the only extra center allowed on the
+            # joint path is a witnessed crossing with a known rising ball.
+            if crossing is not None and not on_path(crossing.t, crossing.x, crossing.y):
+                continue
+            extra = {d.t for d in self._buffer if d is not crossing and tail.t_start <= d.t <= tail.t_end
                      and d.confidence > 0 and on_path(d.t, d.x, d.y)
                      and (d.t, d.x, d.y) not in whole._members
                      and (d.t, d.x, d.y) not in tail._members}
@@ -1470,10 +1478,10 @@ class RealtimeAnalyzer:
                 and tail.apex_t() < tail.t_start and whole.bx * tail.bx > 0
                 and whole.t_end < min(fragment.event.t, full.event.t)
                 and abs(fragment.event.x - full.event.x) <= cfg.resid_tol
-                and self._now >= tail.t_end + cfg.link_max_dt):
+                and self._now >= tail.t_end):
             return False
         shared_frame = len({t for t, _, _ in tail._members}) < len(tail._members)
-        if preview and not shared_frame:
+        if (not preview or shared_frame) and self._now < tail.t_end + cfg.link_max_dt:
             return False
         # A single rethrow cannot rule out another ball held in the hand.
         # Require three consecutive, alternating launches in an established
@@ -1493,6 +1501,20 @@ class RealtimeAnalyzer:
                             and not any(self._same_members(k.arc, o.arc)
                                         for k in self._issued_flights["throw"]))
         throws = sorted((o for o in launches if o.event.t < whole.t_end), key=lambda o: o.event.t)
+        if preview and not shared_frame:
+            # Before the next throw spans its apex, the falling ball and
+            # the opposing throw can already be traced across each other.
+            prior = [o for o in throws if o.event.t < tail.t_start]
+            if len(prior) < 8:
+                return False
+            older, previous, launch, rise = prior[-4:]
+            if not (self._same_members(launch.arc, whole) and rise.arc.bx * whole.bx < 0
+                    and rise.arc.t_start < whole.apex_t() < tail.t_start < rise.arc.apex_t() < tail.t_end
+                    and all(self._regular_cascade_support(prior[i], prior[:i]) for i in (-2, -1))):
+                return False
+            return bool(self._crossing_between_frames(
+                fragment, full, rise.arc, (older.arc, previous.arc), pending=flights,
+            ))
         # A following throw can already be visible in the last frame
         # of the long fit, even if its predicted release is later.
         if shared_frame and len(throws) >= 2 and self._same_members(throws[-2].arc, whole):
@@ -1515,8 +1537,18 @@ class RealtimeAnalyzer:
             whole, tail, rise.arc, older.arc, previous.arc, following.arc,
         )
         if traced is None:
-            return False
-        path, late_split, both_in_fragment = traced
+            # For scoring, require confirmed launches and a return through
+            # the hand line. The preview can use a shorter history.
+            if preview or full.event.t > self._now - self.cfg.freeze_s + _CLOCK_EPS_S:
+                return False
+            path = self._crossing_between_frames(
+                fragment, full, rise.arc, (older.arc, previous.arc, following.arc),
+            )
+            if not path:
+                return False
+            late_split = both_in_fragment = False
+        else:
+            path, late_split, both_in_fragment = traced
         # Additional preview evidence is only for the overlap where the
         # short fit includes both centers at the crossing.
         if preview and not both_in_fragment:
@@ -1598,6 +1630,90 @@ class RealtimeAnalyzer:
         return (earlier[0] <= landing.event.t <= later[0]
                 and 0 < later[0] - earlier[0] <= self.cfg.analyze.link_max_dt
                 and earlier[2] < landing.hand_line <= later[2])
+
+    def _crossing_between_frames(
+        self, fragment: _CatchObservation, full: _CatchObservation, rise: SupportedArc,
+        neighbors: tuple[SupportedArc, ...], *, pending: list[_CatchObservation] | None = None,
+    ) -> list[Detection]:
+        """One falling ball and a known throw pass without exchanging centers."""
+        whole, tail = full.arc, fragment.arc
+        cfg = self.cfg.analyze
+        if not tail.t_end < fragment.event.t < full.event.t:
+            return []
+        # Account for every center, including any second approach before
+        # the short fit starts. No neighboring fit can absorb a spare ball.
+        incoming = whole._members | tail._members
+        known = set()
+        for arc in (*neighbors, rise):
+            samples = [p for p in arc._members if whole.t_start <= p[0] <= tail.t_end]
+            if known.intersection(samples) or len(samples) != len({t for t, _, _ in samples}):
+                return []
+            known.update(samples)
+        if not incoming.isdisjoint(known):
+            return []
+        path: list[Detection] = []
+        up: dict[int, Detection] = {}
+        next_rise: list[Detection] = []
+        for d in self._buffer:
+            if not (whole.t_start <= d.t <= tail.t_end and d.confidence > 0):
+                continue
+            key = d.t, d.x, d.y
+            if key in incoming:
+                path.append(d)
+            elif key not in known:
+                if pending is None:
+                    return []
+                next_rise.append(d)
+            elif key in rise._members:
+                if d.frame_idx in up:
+                    return []
+                up[d.frame_idx] = d
+        if (len(path) < 3 or len(path) != len(incoming)
+                or any(not self._linked_centers(a, b) for a, b in pairwise(path))):
+            return []
+        owners = [(d.t, d.x, d.y) in whole._members for d in path]
+        if sum(not a and b for a, b in pairwise(owners)) < 2:
+            return []
+
+        crossing = self._opposing_center(path, up)
+        if (crossing is None or not tail.t_start < crossing.t < rise.apex_t()
+                or not self._split_descent(fragment, [full], crossing=crossing, pending=pending)):
+            return []
+        if pending is not None:
+            # The only remaining centers must trace a new throw from the
+            # opposite hand. A second descent or a hold breaks this trace.
+            if (len(next_rise) < 3 or not crossing.t < next_rise[0].t <= whole.t_end
+                    or next_rise[-1].t != tail.t_end
+                    or abs(next_rise[0].x - whole.x_at(whole.t_start)) > cfg.resid_tol
+                    or abs(next_rise[0].y - full.hand_line) > cfg.link_max_dist
+                    or any(not self._linked_centers(a, b) or a.y <= b.y for a, b in pairwise(next_rise))):
+                return []
+        last = path[-1]
+        if (abs(last.y - full.hand_line) > cfg.resid_tol
+                or full.event.t > 2 * last.t - path[-2].t + _CLOCK_EPS_S
+                or any(abs(last.x - o.event.x) > cfg.resid_tol for o in (fragment, full))):
+            return []
+        return path
+
+    def _opposing_center(
+        self, path: list[Detection], up: dict[int, Detection],
+    ) -> Detection | None:
+        """Return the first rising center above the descent at a single crossing."""
+        pairs = [(d, up[d.frame_idx]) for d in path if d.frame_idx in up]
+        if any(d.t != u.t for d, u in pairs):
+            return None
+        i = next((i for i, (d, u) in enumerate(pairs) if d.y > u.y), 0)
+        if not i or i + 1 >= len(pairs):
+            return None
+        if any(d.y >= u.y for d, u in pairs[:i]) or any(d.y <= u.y for d, u in pairs[i:]):
+            return None
+        for (a, u), (b, v) in pairwise(pairs[i - 1:i + 2]):
+            if not self._linked_centers(u, v) or u.y <= v.y or a.y >= b.y:
+                return None
+        crossing = pairs[i][1]
+        if any(a.y >= b.y for a, b in pairwise(path) if a.t >= crossing.t):
+            return None
+        return crossing
 
     def _descent_past_throw(
         self, whole: SupportedArc, tail: SupportedArc, rise: SupportedArc,
