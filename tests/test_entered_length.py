@@ -35,7 +35,8 @@ def press(score, state, keys, **options):
         score.handle_key(ord(key), state, **options)
 
 
-@pytest.mark.parametrize("enter", ["\r", "\n"])
+# The last is the Enter key of a number pad on a Mac.
+@pytest.mark.parametrize("enter", ["\r", "\n", "\x03"])
 def test_the_entered_length_replaces_the_count_of_the_last_streak(enter):
     score, state = practice(12, 45, other=2)
     press(score, state, "47")
@@ -68,8 +69,8 @@ def test_a_catch_that_the_counter_confirms_later_does_not_change_it():
     (f"45{ENTER}", 59, [12, 45]),           # the counter was right, and the person says so
     (f"0{ENTER}", 14, [12, 0]),
     (f"0{ENTER}s", 14, [12, 0]),
-    (f"0047{ENTER}", 61, [12, 47]),
-    (f"47{ENTER}-", 60, [12, 47]),          # one of the others
+    (f"00047{ENTER}", 61, [12, 47]),
+    (f"47{ENTER}-", 60, [12, 47]),
     (f"-47{ENTER}", 60, [12, 47]),
     (f"d47{ENTER}d", 61, [12, 47]),
 ])
@@ -80,37 +81,46 @@ def test_it_goes_together_with_the_other_corrections(keys, total, counts):
     assert score.drop_total(state) == 2 - keys.count("d")
 
 
-def test_the_total_holds_at_least_the_entered_length():
+def test_a_catch_off_the_total_stays_off_in_the_next_break():
     score, state = practice(45)
-    press(score, state, "---42" + ENTER)
-    assert score.primary_run_catches == [42]
-    assert score.catch_total(state) == 42
-    press(score, state, "-")
-    assert score.catch_total(state) == 42
-    press(score, state, "u")
-    assert score.catch_total(state) == 42 and score.primary_run_catches is None
+    press(score, state, "47" + ENTER + "-")
+    assert score.catch_total(state) == 46
+    score.primary_runs = records(45, 20)
+    assert score.catch_total(state.model_copy(update={"catches_total": 65})) == 66
 
 
 def test_any_order_of_corrections_adds_up_and_can_be_undone():
     rng = random.Random(0)
     for _ in range(400):
-        score, state = practice(*rng.choices(range(6), k=rng.randint(1, 4)), other=rng.randint(0, 3))
-        history = [(score.catch_total(state), score.drop_total(state), score.primary_run_catches)]
+        automatic = rng.choices(range(6), k=rng.randint(1, 4))
+        score, state = practice(*automatic, other=rng.randint(0, 3))
+        run = max((i for i, n in enumerate(automatic) if n), default=len(automatic) - 1)
+        # What the person sees, computed from the keys alone: total, drops, streaks. Then the
+        # streak that the edit changed.
+        history = [(state.catches_total, len(automatic), automatic, None)]
         for _ in range(rng.randint(1, 25)):
             key = rng.choice(["-", "s", "a", "d", "p", "n", "u", f"{rng.randint(0, 9)}{ENTER}"])
-            edits = len(score._edits)
             press(score, state, key, final=True)
-            now = (score.catch_total(state), score.drop_total(state), score.primary_run_catches)
-            if len(score._edits) > edits:
-                if key in "-s":
-                    assert now[0] == history[-1][0] - 1
-                history.append(now)
-            elif len(score._edits) < edits:
-                history.pop()
-            assert now == history[-1]
-            counts, entered = now[2] or [], score.primary_run_entered or []
-            assert now[0] >= sum(n for n, mine in zip(counts, entered) if mine)
-            assert min(*now[:2], *counts) >= 0
+            total, drops, streaks, changed = history[-1]
+            if key == "u":
+                if len(history) > 1:
+                    history.pop()
+                    run = run if changed is None else changed
+            elif key == "p":
+                run = max(run - 1, 0)
+            elif key == "n":
+                run = min(run + 1, len(automatic) - 1)
+            elif key == "a" or (key == "d" and drops):
+                history.append((total, drops + (1 if key == "a" else -1), streaks, None))
+            elif key == "-" and total > 0:
+                history.append((total - 1, drops, streaks, None))
+            elif key[0].isdigit() or (key == "s" and total > 0 and streaks[run]):
+                length = int(key[0]) if key[0].isdigit() else streaks[run] - 1
+                history.append((total + length - streaks[run], drops,
+                                [*streaks[:run], length, *streaks[run + 1:]], run))
+            total, drops, streaks, _ = history[-1]
+            assert (score.catch_total(state), score.drop_total(state), score.run) == (max(0, total), drops, run)
+            assert (score.primary_run_catches or automatic) == streaks
 
 
 def test_the_digits_can_be_taken_back_before_enter():
@@ -161,12 +171,48 @@ def test_the_keys_correct_the_streak_that_the_large_number_shows():
     assert large.number == 46
 
 
+def test_after_a_late_catch_the_keys_follow_the_large_number():
+    score, state = practice(2, 0)
+    press(score, state, "9" + ENTER)
+    score.primary_runs = records(2, 2)
+    later = state.model_copy(update={"catches_total": 4})
+    assert "[-] catch -1  [s] run 2 & total -1" in score.hints(later)
+    press(score, later, "3" + ENTER)
+    assert score.primary_run_catches == [9, 3]
+
+
+def test_a_late_catch_does_not_move_the_number_that_is_being_typed():
+    score, state = practice(2, 0)
+    press(score, state, "9")
+    score.primary_runs = records(2, 2)
+    press(score, state.model_copy(update={"catches_total": 4}), ENTER)
+    assert score.primary_run_catches == [9, 2]
+
+
+def test_a_break_offers_no_other_streak():
+    score, state = practice(12, 45)
+    press(score, state, "p47" + ENTER)
+    assert score.primary_run_catches == [12, 47]
+
+
 def test_a_streak_without_any_counted_catch_can_get_its_length():
     score, state = practice(0)
     press(score, state, "5" + ENTER)
     assert score.primary_run_catches == [5] and score.catch_total(state) == 5
+    assert "Practice 5 catches" in score.hints(state)
+    # Another one follows. The keys and the large number stay with the streak that has catches.
+    score.primary_runs = records(0, 0)
     large = LatestStreak().feed(0., 0, score.primary_runs, corrected=score.primary_run_catches)
     assert large.number == 5
+    press(score, state, "s")
+    assert score.primary_run_catches == [4, 0]
+
+
+def test_the_hint_does_not_offer_to_shorten_a_streak_at_zero():
+    score, state = practice(12, 45)
+    assert "[-] catch -1  [s] run 2 & total -1" in score.hints(state)
+    press(score, state, "0" + ENTER)
+    assert "[-] catch -1" in score.hints(state)
 
 
 def test_without_a_streak_there_is_nothing_to_enter():
@@ -174,6 +220,48 @@ def test_without_a_streak_there_is_nothing_to_enter():
     press(score, state, "47" + ENTER)
     assert not score.typed and not score.edited
     assert not any("[0-9]" in line for line in score.hints(state))
+
+
+@pytest.fixture()
+def words(monkeypatch):
+    """What the score window says after these keys, from top to bottom."""
+    def read(score, state, keys=""):
+        said = []
+        press(score, state, keys, final=True)
+        with monkeypatch.context() as patch:
+            patch.setattr(live.cv2, "putText", lambda _, message, place, *rest: said.append((place[1], message)))
+            live._score_view(score, state)
+        return [message for _, message in sorted(said)]
+    return read
+
+
+def test_the_score_window_shows_the_chosen_streak(words):
+    score, state = practice(12, 45, other=2)
+    assert words(score, state) == [
+        "[Enter] Done", "Practice score", "Catches", "Drops", "2", "59", "Automatic 2", "Automatic 59",
+        "Run 2 of 2:  45", "Automatic 45", "Best run 45",
+        "[-] Remove a catch", "[a] Add a missed drop", "[d] Remove a drop", "[s] This run and total -1",
+        "[0-9] Type this run's real length", "[p] [n] Previous, next run"]
+    typing = words(score, state, "47")
+    assert typing[0] == "[Enter] Save" and "Run 2 of 2:  45 -> 47_" in typing
+    assert [line for line in typing if line.startswith("[")] == ["[Enter] Save", "[Backspace] Delete a digit"]
+    entered = words(score, state, ENTER)
+    assert {"61", "Automatic 59", "Run 2 of 2:  47", "Automatic 45", "Best run 47", "[u] Undo last edit"} < {*entered}
+    first = words(score, state, "p0" + ENTER)
+    assert {"49", "Run 1 of 2:  0", "Automatic 12", "Best run 47"} < {*first}
+    assert not any("[s]" in line for line in first)
+
+
+def test_undo_in_the_score_window_shows_the_streak_that_it_changes(words):
+    score, state = practice(12, 20, 25)
+    assert "Run 2 of 3:  0" in words(score, state, f"47{ENTER}p0{ENTER}")
+    assert "Run 2 of 3:  20" in words(score, state, "u")
+    assert "Run 3 of 3:  25" in words(score, state, "u")
+
+
+def test_the_score_window_without_or_with_one_streak(words):
+    assert not any("run" in line.lower() for line in words(*practice(other=2)))
+    assert "[p] [n] Previous, next run" not in words(*practice(45))
 
 
 @pytest.fixture()
@@ -293,3 +381,19 @@ def test_undone_or_without_enter_the_file_is_the_automatic_one(session, keys):
     _, report, output = session("typed", {2: keys})
     assert report == automatic
     assert "entered" not in output and "Practice" not in output
+
+
+def test_the_summary_calls_the_streak_last_that_the_window_showed(tmp_path, monkeypatch):
+    def run(_source, _detector, *, practice, **_options):
+        score, state = PracticeScore(primary_runs=records(45, 0)), RealtimeState(t=20, catches_total=45, runs_completed=2)
+        press(score, state, "47" + ENTER)
+        practice.primary_runs, practice._edits = score.primary_runs, score._edits
+        return state, 30.
+
+    dets = tmp_path / "dets.jsonl"
+    write_test_video(tmp_path / "v.mp4", n_frames=2, fps=30.)
+    save_detections_jsonl([], dets)
+    monkeypatch.setattr(live, "run_live", run)
+    result = CliRunner().invoke(app, ["live", str(tmp_path / "v.mp4"), "--detections", str(dets), "--no-display"])
+    assert result.exit_code == 0, result.output
+    assert "Practice runs: last 47 catches, best 47 catches" in result.output

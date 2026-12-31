@@ -88,6 +88,11 @@ def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list
     return lines
 
 
+# The first is the Enter key of a number pad on a Mac.
+_ENTER = (3, 10, 13)
+_ESCAPE = 27
+
+
 @dataclass(frozen=True)
 class _Length:
     """The length of a streak as the person counted it."""
@@ -109,7 +114,8 @@ class PracticeScore:
     slowest_rate: float | None = None
     # The digits of a streak length before Enter.
     typed: str = ""
-    # The run that the keys correct, when it is not the latest with a catch.
+    # The run that the keys correct, when it can be another than the latest: while a number
+    # is typed, and in the final review.
     _chosen: int | None = None
     # Integers take a catch from a specific primary run. Total-only edits and streak
     # edits share a single undo order, even across breaks.
@@ -142,10 +148,6 @@ class PracticeScore:
         return state.drops_total + self.added_drops - self.removed_drops
 
     @property
-    def _entered(self) -> set[int]:
-        return {edit.run for edit in self._edits if isinstance(edit, _Length)}
-
-    @property
     def _counts(self) -> list[int]:
         """Practice counts in primary record order. An entered length replaces the count,
         so a catch that the counter confirms later does not change it."""
@@ -158,9 +160,7 @@ class PracticeScore:
         return counts
 
     def catch_total(self, state: RealtimeState) -> int:
-        """The practice total. It holds at least the streaks whose length the person entered."""
-        counts = self._counts
-        return max(state.catches_total - self.removed, sum(counts[run] for run in self._entered))
+        return max(0, state.catches_total - self.removed)
 
     @property
     def primary_run_catches(self) -> list[int] | None:
@@ -170,16 +170,21 @@ class PracticeScore:
     @property
     def primary_run_entered(self) -> list[bool] | None:
         """Whether the person entered the length of each primary run, only if they did."""
-        entered = self._entered
+        entered = {edit.run for edit in self._edits if isinstance(edit, _Length)}
         return [run in entered for run in range(len(self.primary_runs))] if entered else None
+
+    @property
+    def latest(self) -> int | None:
+        """The place of the primary run that the large number shows. Without any catch, the last."""
+        if not self.primary_runs:
+            return None
+        latest = latest_with_catch(self.primary_runs, self._counts)
+        return len(self.primary_runs) - 1 if latest is None else latest
 
     @property
     def run(self) -> int | None:
         """The place of the primary run that the keys correct."""
-        if self._chosen is not None or not self.primary_runs:
-            return self._chosen
-        latest = latest_with_catch(self.primary_runs, self._counts)
-        return len(self.primary_runs) - 1 if latest is None else latest
+        return self.latest if self._chosen is None else self._chosen
 
     @property
     def _catches_edited(self) -> bool:
@@ -192,23 +197,25 @@ class PracticeScore:
     def handle_key(self, key: int, state: RealtimeState, *, final: bool = False) -> None:
         if state.run_active:
             # A number without Enter must not reach the next streak.
-            self.typed, self._chosen = "", None
+            self.typed = ""
         elif ord("0") <= key <= ord("9"):
             if self.run is not None and len(self.typed) < 4:
-                # The number stays with this run, even if the end of the session adds another.
+                # A late catch can make another run the latest. The number stays with this one.
                 self._chosen = self.run
-                self.typed += chr(key)
+                self.typed = str(int(self.typed + chr(key)))
         elif self.typed:
-            # The other keys wait until the number is entered or gone.
-            if key in (10, 13):
+            # The other keys do nothing until the number is entered or gone.
+            if key in _ENTER:
                 self._edits.append(_Length(self.run, int(self.typed)))
                 self.typed = ""
             elif key in (8, 127, ord("u")):
                 self.typed = self.typed[:-1]
-            elif key == 27:
+            elif key == _ESCAPE:
                 self.typed = ""
         elif key == ord("u") and self._edits:
-            self._edits.pop()
+            match self._edits.pop():
+                case _Length(run=run) | int(run):
+                    self._chosen = run
         elif key == ord("a") and final:
             # A break can still have a late confirmation waiting to arrive.
             self._edits.append("add_drop")
@@ -222,6 +229,8 @@ class PracticeScore:
             self._edits.append("catch" if key == ord("-") else self.run)
             if self.catch_total(state) == before:
                 self._edits.pop()
+        if not self.typed and not final:
+            self._chosen = None
 
     def remove_hint(self) -> str:
         if self.can_shorten:
@@ -229,11 +238,11 @@ class PracticeScore:
         return "[-] catch -1"
 
     def hint(self, state: RealtimeState) -> str:
-        if state.run_active or not state.catches_total:
+        if state.run_active:
             return ""
-        if not self._catches_edited:
-            return self.remove_hint()
-        return f"Practice {self.catch_total(state)} catches"
+        if self._catches_edited:
+            return f"Practice {self.catch_total(state)} catches"
+        return self.remove_hint() if state.catches_total else ""
 
     def hints(self, state: RealtimeState) -> list[str]:
         if state.run_active:
@@ -301,7 +310,7 @@ def _score_view(practice: PracticeScore, state: RealtimeState) -> np.ndarray:
     if drops:
         text(380, 358, "[d] Remove a drop")
     if counts:
-        text(32, 396, "[0-9] Type its real length")
+        text(32, 396, "[0-9] Type this run's real length")
     if len(counts) > 1:
         text(380, 396, "[p] [n] Previous, next run")
     return image
@@ -314,7 +323,7 @@ def _review_score(practice: PracticeScore, state: RealtimeState, stop: SessionSt
         cv2.imshow(title, _score_view(practice, state))
         while stop is None or not stop.requested:
             key = cv2.waitKey(50) & 0xFF
-            done = key in (10, 13, 27) and not practice.typed
+            done = key in (*_ENTER, _ESCAPE) and not practice.typed
             if done or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                 break
             if key != 255:

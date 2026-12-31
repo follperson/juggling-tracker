@@ -2167,7 +2167,7 @@ def live(
         typer.echo(f"Practice total: {practice_total} catches "
                    f"({abs(change)} manually {'added' if change > 0 else 'removed'})")
     if practice_runs:
-        typer.echo(f"Practice runs: last {practice_runs[-1]} catches, best {max(practice_runs)} catches")
+        typer.echo(f"Practice runs: last {practice_runs[practice.latest]} catches, best {max(practice_runs)} catches")
     stop.raise_error()
     if unsaved is not None:
         raise typer.Exit(1)

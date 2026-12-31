@@ -149,23 +149,25 @@ To fix a score between runs, focus the live window.
 - Type the number of catches that you counted, such as `47`, and press Enter.
   The number replaces the count of the streak that the large number shows, and
   the practice total changes by the difference. Backspace or `u` removes a
-  digit. The other correction keys wait until you press Enter. Digits without
-  Enter are not saved. As with all of these keys, a streak must have closed,
-  about two seconds after its last flight.
+  digit. The other correction keys do nothing until you press Enter. Digits
+  without Enter are not saved. As with all of these keys, a streak must have
+  closed, about two seconds after its last flight.
 - Press `s` to subtract one from that streak and the practice total. The large
   number follows. The window shows the last five practice runs and your
   adjusted best. A run at zero stays at zero.
-- Press `-` to remove one catch from the session total alone.
+- Press `-` to remove one catch from the session total alone. Entering a
+  length later does not bring it back.
 - Press `d` to subtract one false drop from the practice total. It belongs to
   no streak, so the large words stay as they are.
 - Press `u` to undo the latest correction, even during a later break.
 
-The closing summary includes the practice total and, after a streak edit,
-the adjusted last and best runs. Automatic counts, run records, timestamps
-and color cohorts stay unchanged. With `--out`, `live_session.json` saves
-`practice.catches_total` and `practice.manually_removed` while corrections
-remain, or `practice.manually_added` when you entered more catches than you
-removed. If a streak correction remains, `practice.primary_run_catches`
+The closing summary includes the practice total if it differs from the
+automatic one and, after a streak edit, the adjusted last and best runs.
+Automatic counts, run records, timestamps and color cohorts stay unchanged.
+With `--out`, `live_session.json` saves `practice.catches_total` and
+`practice.manually_removed` while corrections remain. When you entered more
+catches than you removed, that is 0 and `practice.manually_added` holds the
+difference. If a streak correction remains, `practice.primary_run_catches`
 lists adjusted counts in the same order as `primary_runs.records`, which keep
 the automatic counts. In the same order, `practice.primary_run_entered` says
 which lengths you entered yourself, also when you entered the same number.
@@ -173,10 +175,11 @@ which lengths you entered yourself, also when you entered the same number.
 A number that you entered stays, even if the counter confirms another catch
 of that streak later. If the counter split a streak in two, enter the whole
 length for the last part. The first part stays in the total until you set it to
-0 in the score window. If the counter missed a streak completely, you cannot
-enter it: the number would replace the streak before it. While you type, the
-window names the run and its count. Catches that color recovery added stay in
-the total on top of the length that you enter.
+0, for which you need the score window of `--review-score`. If the counter
+missed a streak completely, you cannot enter it: the number would replace the
+streak before it. While you type, the window names the run and its count.
+Catches that color recovery added stay in the total on top of the length that
+you enter.
 
 During a break, the window shows the adjusted drop count. To correct
 the final score, run `juggletrack live 0 --review-score`. Press `q` to
@@ -186,9 +189,9 @@ including when a file ends or you reach `--max-frames`.
 Use the break keys above, plus `p` and `n` to go to the previous or next
 streak, and `a` to add a missed drop. For example, if the tracker counted
 your last slip as a catch, press `s` to subtract the catch from the last run
-and the total, then `a` to add the drop.
-Each press of `u` undoes one edit. Adding a drop is available only
-here because more drops can still come in during a break.
+and the total, then `a` to add the drop. Each press of `u` undoes one edit.
+Adding a drop is available only here because more drops can still come in
+during a break.
 
 With `--out`, drop edits save `practice.drops_total` and the applicable
 `practice.manually_added_drops` and `practice.manually_removed_drops`
