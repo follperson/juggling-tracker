@@ -12,6 +12,8 @@ from juggletrack.types import Arc, Detection
 Frame = tuple[int, float, np.ndarray]
 Sample = tuple[np.ndarray, int, int]
 
+_MIN_CONTRAST = 18  # 8-bit BGR
+
 
 def paint(frame: np.ndarray, idx: int, x: int, y: int, r: int) -> None:
     cv2.circle(frame, (x, y), r, (0, 170, 255), max(1, round(min(frame.shape[:2]) / 480)))
@@ -40,6 +42,77 @@ def _separated(samples: list[Sample], r: int) -> bool:
     return True
 
 
+def _moves_together(
+    start: np.ndarray, end: np.ndarray, at_start: np.ndarray, at_end: np.ndarray,
+    *, min_contrast: int = 0,
+) -> np.ndarray:
+    """Compare the aligned patches against staying at either fixed location."""
+    aligned = cv2.absdiff(start, end).max(axis=2)
+    fixed = np.minimum(cv2.absdiff(start, at_start).max(axis=2), cv2.absdiff(end, at_end).max(axis=2))
+    return (fixed >= min_contrast) & (2 * aligned.astype(int) < fixed)
+
+
+def _has_grip(point: Sample, following: Sample, r: int) -> bool:
+    """Look for a narrow grip moving with the ball into the next frame."""
+    im, x, y = point
+    other, u, v = following
+    pad = 3 * r
+    dy, dx = np.mgrid[-pad : pad + 1, -pad : pad + 1]
+    a = np.s_[y - pad : y + pad + 1, x - pad : x + pad + 1]
+    b = np.s_[v - pad : v + pad + 1, u - pad : u + pad + 1]
+    # A fingertip can be outvoted in every sector of _separated. Compare
+    # aligned pixels with the background at both ends of this step.
+    patches = im[a], other[b], other[a], im[b]
+    outside = (dx + x - u) ** 2 + (dy + y - v) ** 2 > r**2
+    outside &= (dx + u - x) ** 2 + (dy + v - y) ** 2 > r**2
+    moving = outside & _moves_together(*patches)
+
+    # Blurred edges can meet across a sliver of background. Require a
+    # continuous path of 2x2 blocks from the center through the outer ring.
+    solid = moving[:-1, :-1] & moving[:-1, 1:] & moving[1:, :-1] & moving[1:, 1:]
+    _, labels = cv2.connectedComponents(solid.astype(np.uint8))
+    center = labels[pad - 1 : pad + 1, pad - 1 : pad + 1].max()
+    distance = np.hypot(dx[:-1, :-1] + 0.5, dy[:-1, :-1] + 0.5)
+    if center and np.any((labels == center) & (distance >= pad - 1)):
+        return True
+
+    # Compression can break up a narrow strip of moving pixels. Retry on
+    # 3x3 patches only when the window is smaller than the ball radius.
+    if r <= 3:
+        return False
+    smoothed = [cv2.GaussianBlur(tile, (3, 3), 1) for tile in patches]
+    mask = outside & _moves_together(*smoothed, min_contrast=_MIN_CONTRAST)
+    _, labels = cv2.connectedComponents(mask.astype(np.uint8))
+    center = labels[pad, pad]
+    radius = np.hypot(dx, dy)
+    path = labels == center
+    if not center or not np.any(path & (radius >= pad - 1)):
+        return False
+
+    # Smoothing can join a finger to a nearby ball. Require two moving
+    # pixels at the rim that match the outer strip in both original frames.
+    outer = path & moving & (radius >= 1.5 * r) & (radius <= pad - 1)
+    if np.count_nonzero(outer) < 3:
+        return False
+    still = (radius >= 1.5 * r) & ~mask
+    if not np.any(still):
+        return False
+    rim = path & moving & (radius > r) & (radius <= r + 1)
+    for tile in (im[a], other[b]):
+        strip = np.median(tile[outer], axis=0)
+        ball = np.median(tile[radius < r / 2], axis=0)
+        # Two crossing balls can uncover similar background pixels at
+        # opposite ends. A grip must stand out from the local background.
+        background = np.median(tile[still], axis=0)
+        if np.max(np.abs(strip - background)) < _MIN_CONTRAST:
+            return False
+        # Overlapping color ranges could be a second ball crossing.
+        if np.max(np.abs(strip - ball)) <= 2 * _MIN_CONTRAST:
+            return False
+        rim &= np.abs(tile - strip).max(axis=2) <= _MIN_CONTRAST
+    return np.count_nonzero(rim) >= 2
+
+
 def _supported(samples: list[Sample], r: int) -> bool:
     """Reject weak contrast, shape changes and motion attached to the ball."""
     # Compare aligned prop pixels to a stationary patch at each location.
@@ -60,7 +133,7 @@ def _supported(samples: list[Sample], r: int) -> bool:
         center = delta[pad - inner : pad + inner + 1, pad - inner : pad + inner + 1]
         error = np.abs(patch - appearance).max(axis=2)
         # Contrast in 8-bit BGR must exceed noise and the variation between sightings.
-        if np.median(center) < max(18, 2 * np.median(error)):
+        if np.median(center) < max(_MIN_CONTRAST, 2 * np.median(error)):
             return False
         # Discard surrounding motion attached to the proposed prop.
         mask = (delta > 20).astype(np.uint8)
@@ -172,13 +245,20 @@ def tracked(
                 continue
             if not _supported(matched, r):
                 continue
-            for j, (_, cx, cy) in zip(indices, matched[1:-1], strict=True):
+            # A grip seen across one step covers both frames, including
+            # the last frame before release. Comparing nonconsecutive
+            # frames can confuse two balls passing each other with a grip.
+            grips = [_has_grip(a, b, r) for a, b in zip(matched, matched[1:])]
+            for i, j in enumerate(indices, start=1):
+                _, cx, cy = matched[i]
                 # Even a rejected detector box may be another prop.
                 if any(hypot(cx - d.x * w, cy - d.y * h) <= 2 * r for d in occupied[j]):
                     continue
-                pending[j].append((cx, cy, r))
+                held = grips[i - 1] or grips[i]
+                pending[j].append((cx, cy, r, held))
         marks = pending.pop(idx, [])
-        for x, y, r in marks:
-            if sum(hypot(x - u, y - v) <= r + s for u, v, s in marks) == 1:
+        for x, y, r, held in marks:
+            # A suppressed estimate still competes for the same pixels.
+            if not held and sum(hypot(x - u, y - v) <= r + s for u, v, s, _ in marks) == 1:
                 paint(frame, idx, x, y, r)
         yield idx, t, frame

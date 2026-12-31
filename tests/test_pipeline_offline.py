@@ -8,6 +8,7 @@ from juggletrack.pipeline.offline import (
     analyze_video,
     detect_video,
     load_detections_jsonl,
+    run_offline,
     save_detections_jsonl,
 )
 from juggletrack.sim import simulate_cascade
@@ -47,6 +48,93 @@ def test_detect_video_stride_skips_frames(video_path, sim):
     assert dets and all(d.frame_idx % 2 == 0 for d in dets)
 
 
+class BatchedFake(FakeDetector):
+    batch_size = 16
+
+    def __init__(self, detections):
+        super().__init__(detections)
+        self.batches = []
+
+    def detect_batch(self, frames):
+        self.batches.append([idx for idx, _, _ in frames])
+        return [d for idx, t, image in frames for d in self.detect(image, idx, t)]
+
+
+@pytest.mark.parametrize("stride", [1, 3])
+def test_detect_video_batches_every_sampled_frame_in_order(video_path, sim, stride):
+    detector = BatchedFake(sim.detections)
+    with VideoReader(video_path) as reader:
+        one_by_one = detect_video(reader, FakeDetector(sim.detections), stride=stride)
+        assert detect_video(reader, detector, stride=stride) == one_by_one
+        sampled = list(range(0, reader.info.frame_count, stride))
+    assert detector.batches == [sampled[i:i + 16] for i in range(0, len(sampled), 16)]
+    assert len(detector.batches[-1]) < 16
+
+
+@pytest.mark.parametrize("size", [1, 16])
+@pytest.mark.parametrize(("start", "stop"), [(1.61, 3.12), (0., 1.23), (4.8, None)])
+def test_selected_yolo_run_skips_whole_batches_only(video_path, sim, size, start, stop):
+    from juggletrack.detect.yolo import YOLODetector
+
+    # Stand in for model inference and record every group sent to it.
+    detector = object.__new__(YOLODetector)
+    detector.batch_size = size
+    observed = BatchedFake(sim.detections)
+    detector.detect_batch = observed.detect_batch
+    reference = BatchedFake(sim.detections)
+    reference.batch_size = size
+    options = dict(stride=3, from_s=start, to_s=stop)
+    expected = run_offline(video_path, reference, **options)
+    selected = run_offline(video_path, detector, **options)
+
+    assert selected == expected
+    with VideoReader(video_path) as reader:
+        times = {k: t for k, t, _ in reader.frames()}
+    batches = [
+        batch for batch in reference.batches
+        if (size > 1 and batch[0] == 0)
+        or any(times[i] >= start and (stop is None or times[i] < stop) for i in batch)
+    ]
+    assert 0 < len(batches) < len(reference.batches)
+    assert observed.batches == batches
+    assert selected.session.meta["frames_decoded"] == len(times)
+
+
+def test_selected_run_keeps_stateful_history_and_saved_stream(tmp_path, video_path, sim):
+    history = BatchedFake(sim.detections)
+    selected = run_offline(video_path, history, from_s=2., to_s=3., stride=2)
+    detector = BatchedFake(sim.detections)
+    detector.can_skip_batch = lambda first_idx: True
+    saved = run_offline(video_path, detector, from_s=2., to_s=3., stride=2,
+                        out_dir=tmp_path, save_intermediates=True)
+    assert saved.detections == selected.detections
+    assert detector.batches == history.batches
+    assert [i for batch in history.batches for i in batch] == list(
+        range(0, selected.info.frame_count, 2)
+    )
+    stream = load_detections_jsonl(tmp_path / "detections.jsonl")
+    assert stream == [d for d in sorted(sim.detections, key=lambda d: d.frame_idx)
+                      if d.frame_idx % 2 == 0]
+
+
+def test_window_uses_decoded_time_even_without_an_in_window_sample():
+    from juggletrack.pipeline.offline import detect_frames
+
+    class IrregularReader:
+        def frames(self, *, ahead):
+            for k, t in enumerate([0., .01, .03, .24, .29, .30, .32]):
+                yield k, t, None
+
+    detector = BatchedFake([])
+    detector.can_skip_batch = lambda first_idx: True
+    detector.batch_size = 2
+    # The skipped odd frames include .24. No even sample falls in this interval.
+    assert detect_frames(IrregularReader(), detector, 2, required_window=(.24, .29)) == ([], 7)
+    assert detector.batches == []
+    detect_frames(IrregularReader(), detector, 2, required_window=(.29, .30))
+    assert detector.batches == [[4, 6]]
+
+
 def test_detect_video_rejects_bad_stride(video_path, sim):
     with VideoReader(video_path) as reader:
         with pytest.raises(ValueError, match="stride"):
@@ -81,8 +169,8 @@ def test_analyze_video_end_to_end(tmp_path, video_path, sim):
 def decode_only_first(monkeypatch, n):
     frames = VideoReader.frames
 
-    def first_n(self):
-        for item in frames(self):
+    def first_n(self, **kwargs):
+        for item in frames(self, **kwargs):
             if item[0] >= n:
                 return
             yield item
@@ -130,7 +218,6 @@ def test_load_detections_names_the_file_line_and_field(tmp_path, bad_row, named)
 ])
 def test_source_pixel_recovery_defaults(video_path, sim, monkeypatch, saved, stride, enabled, expected):
     from juggletrack.pipeline import color_recovery
-    from juggletrack.pipeline.offline import run_offline
 
     calls = []
 

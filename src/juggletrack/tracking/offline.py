@@ -19,7 +19,9 @@ class TrackPoint:
     detection: Detection
 
 
-def _position(history: list[Detection], t: float, method: str) -> tuple[float, float]:
+def _position(
+    history: list[Detection], t: float, method: str, turn_gap_s: float | None = None,
+) -> tuple[float, float]:
     last = history[-1]
     if method == "nearest" or len(history) < 2:
         return last.x, last.y
@@ -31,7 +33,11 @@ def _position(history: list[Detection], t: float, method: str) -> tuple[float, f
     yfit = np.linalg.lstsq(linear, ys, rcond=None)[0]
     dt = t - last.t
     x, y = float(xfit @ [dt, 1]), float(yfit @ [dt, 1])
-    if len(recent) >= 4:
+    # Three centers determine a parabola but leave no residual to
+    # check. Only propose that turn across a gap when the caller will
+    # verify the descent independently.
+    early_turn = len(recent) == 3 and turn_gap_s is not None and dt > turn_gap_s
+    if len(recent) >= 4 or early_turn:
         ballistic = np.column_stack((times**2, times, np.ones(len(times))))
         fit = np.linalg.lstsq(ballistic, ys, rcond=None)[0]
         # The existing event core's normalized curvature range; this is only
@@ -44,6 +50,7 @@ def _position(history: list[Detection], t: float, method: str) -> tuple[float, f
 def associate_detections(
     detections: list[Detection], *, method: Literal["nearest", "motion"] = "motion",
     max_gap_s: float = .2, max_distance: float = .08,
+    turn_gap_s: float | None = None,
 ) -> list[TrackPoint]:
     """Associate observed centers and return one output per original input row.
 
@@ -52,12 +59,16 @@ def associate_detections(
     immediately start new IDs; unmatched tracks live until max_gap_s after
     their last observation. No centers are interpolated and IDs never recycle.
     The fixed-position nearest baseline uses the same assignment and gates.
+    With turn_gap_s set, motion can predict from three points over a longer
+    gap. The caller must check both sides of the proposed turn.
     """
     if method not in ("nearest", "motion"):
         raise ValueError("method must be nearest or motion")
     if (not math.isfinite(max_gap_s) or max_gap_s <= 0
             or not math.isfinite(max_distance) or max_distance <= 0):
         raise ValueError("max_gap_s and max_distance must be finite and positive")
+    if turn_gap_s is not None and (not math.isfinite(turn_gap_s) or turn_gap_s <= 0):
+        raise ValueError("turn_gap_s must be finite and positive")
     frames = defaultdict(list)
     for i, d in enumerate(detections):
         if (d.frame_idx < 0 or not all(math.isfinite(v) for v in (d.t, d.x, d.y))):
@@ -77,7 +88,7 @@ def associate_detections(
         ids = sorted(live)
         paired = {}
         if ids:
-            predicted = np.asarray([_position(live[i], t, method) for i in ids])
+            predicted = np.asarray([_position(live[i], t, method, turn_gap_s) for i in ids])
             current = np.asarray([(d.x, d.y) for _, d in rows])
             distances = np.linalg.norm(predicted[:, None] - current[None, :], axis=2)
             valid = distances <= max_distance

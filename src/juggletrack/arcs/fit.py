@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
+from itertools import chain
+from operator import attrgetter
 
 import numpy as np
 
+from juggletrack.step_memory import step_memory
 from juggletrack.types import Arc, Detection
 
 record_members = ContextVar("record_members", default=False)
@@ -16,17 +19,29 @@ class SupportedArc(Arc):
     _members: frozenset[tuple[float, float, float]] = frozenset()
 
 
+def values_of(dets: list[Detection], *names: str) -> np.ndarray:
+    """One row a detection, one column a name (two or more)."""
+    values = chain.from_iterable(map(attrgetter(*names), dets))
+    return np.fromiter(values, float, len(dets) * len(names)).reshape(-1, len(names))
+
+
 def points_array(dets: list[Detection]) -> np.ndarray:
     """(N, 4) array of [t, x, y, confidence], sorted by t."""
-    arr = np.array([[d.t, d.x, d.y, d.confidence] for d in dets], dtype=float)
-    if arr.size == 0:
-        return arr.reshape(0, 4)
+    arr = values_of(dets, "t", "x", "y", "confidence")
     return arr[np.argsort(arr[:, 0])]
 
 
 def fit_arc(arr: np.ndarray, arc_id: int = -1) -> Arc:
     if len(arr) < 3:
         raise ValueError(f"fit_arc needs >= 3 points, got {len(arr)}")
+    memory = step_memory.get()
+    if memory is None:
+        return _fit(arr, arc_id)
+    arc = memory.recall(("fit", record_members.get(), arr.tobytes()), lambda: _fit(arr, -1))
+    return arc.model_copy(update=None if arc_id == -1 else {"id": arc_id})
+
+
+def _fit(arr: np.ndarray, arc_id: int) -> Arc:
     arr = arr[np.argsort(arr[:, 0])]
     t0 = arr[0, 0]
     dt = arr[:, 0] - t0
@@ -44,14 +59,12 @@ def fit_arc(arr: np.ndarray, arc_id: int = -1) -> Arc:
             f"points all at t={t0!r}"
         )
     w = arr[:, 3]
-    # full=True returns the same least-squares coefficients without the
-    # RankWarning that duplicate boxes on two frames would raise.
-    ay, by, cy = np.polyfit(dt, arr[:, 2], 2, w=w, full=True)[0]
-    bx, cx = np.polyfit(dt, arr[:, 1], 1, w=w, full=True)[0]
+    (ay, by, cy), (bx, cx) = parabola_and_line(dt, arr[:, 1], arr[:, 2], w)
     resid = (ay * dt * dt + by * dt + cy) - arr[:, 2]
     # polyfit minimizes sum((w*resid)^2), so the consistent diagnostic
     # averages resid^2 with weights w^2 (uniform-confidence data unaffected).
-    rmse = float(np.sqrt(np.average(resid**2, weights=w**2)))
+    weight = w**2
+    rmse = float(np.sqrt((resid**2 * weight).sum() / weight.sum()))
     model = SupportedArc if record_members.get() else Arc
     result = model(
         id=arc_id, t_start=float(t0), t_end=float(arr[-1, 0]),
@@ -61,6 +74,26 @@ def fit_arc(arr: np.ndarray, arc_id: int = -1) -> Arc:
     if isinstance(result, SupportedArc):
         result._members = frozenset(zip(arr[:, 0], arr[:, 1], arr[:, 2]))
     return result
+
+
+def parabola_and_line(
+    dt: np.ndarray, x: np.ndarray, y: np.ndarray, w: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """``np.polyfit(dt, y, 2, w=w)`` and ``np.polyfit(dt, x, 1, w=w)``, to the last bit.
+
+    Both solve with the same columns, so they are weighted and scaled only once.
+    """
+    columns = np.ones((len(dt), 3))
+    columns[:, 1] = dt
+    columns[:, 0] = dt * dt
+    columns *= w[:, None]
+    scale = np.sqrt((columns * columns).sum(axis=0))
+    columns /= scale
+    rcond = len(dt) * np.finfo(float).eps
+    # Like polyfit, add 0.0 so that a coordinate of -0.0 counts as 0.0.
+    parabola = np.linalg.lstsq(columns, (y + 0.0) * w, rcond)[0]
+    line = np.linalg.lstsq(columns[:, 1:], (x + 0.0) * w, rcond)[0]
+    return parabola / scale, line / scale[1:]
 
 
 def y_residuals(arc: Arc, arr: np.ndarray) -> np.ndarray:

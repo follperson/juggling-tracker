@@ -139,7 +139,7 @@ def test_opt_in_does_not_change_real_engine_counts_or_hud(tmp_path, provisional)
     assert len(timeline.report['confirmations']) == observed.drops_total
 
 
-@pytest.mark.parametrize('target', ['source', 'detections', 'sidecar', 'live_session'])
+@pytest.mark.parametrize('target', ['source', 'detections', 'sidecar', 'live_session', 'earlier_session'])
 @pytest.mark.parametrize('alias', ['same', 'symlink', 'hardlink'])
 def test_cli_protects_timeline_input_and_output_aliases(tmp_path, target, alias):
     video = tmp_path / 'video.mp4'
@@ -147,10 +147,11 @@ def test_cli_protects_timeline_input_and_output_aliases(tmp_path, target, alias)
     sidecar = tmp_path / 'analysis.json'
     out = tmp_path / 'live'
     out.mkdir()
-    session = out / 'live_session.json'
-    for p in [video, dets, sidecar, session]:
+    session, earlier = out / 'live_session.json', out / 'live_session-1.json'
+    for p in [video, dets, sidecar, session, earlier]:
         p.write_text('sentinel')
-    protected = dict(source=video, detections=dets, sidecar=sidecar, live_session=session)[target]
+    protected = dict(source=video, detections=dets, sidecar=sidecar, live_session=session,
+                     earlier_session=earlier)[target]
     path = protected
     if alias != 'same':
         path = tmp_path / 'alias.json'
@@ -162,7 +163,7 @@ def test_cli_protects_timeline_input_and_output_aliases(tmp_path, target, alias)
                                      '--out', str(out), '--drop-timeline', str(path)])
     assert result.exit_code == 2
     assert 'must not overwrite' in result.output
-    assert all(p.read_text() == 'sentinel' for p in [video, dets, sidecar, session])
+    assert all(p.read_text() == 'sentinel' for p in [video, dets, sidecar, session, earlier])
 
 
 def test_cli_protects_live_session_aliasing_input_with_timeline(tmp_path):

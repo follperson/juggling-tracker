@@ -215,6 +215,7 @@ def test_crop_retains_recording_provenance_across_renames_and_recropping(tmp_pat
         "video_sha256": "parent-media-sha",
         "exposure_path": "/private/parent-exposure.json",
         "width": 128, "height": 192, "n_boxes": 1,
+        "training_source": "meschke", "test": True,
     }))
     crop_coco_source(src, tmp_path / "arbitrary-name", crop=64)
     crop_coco_source(tmp_path / "arbitrary-name", tmp_path / "recropped", crop=64)
@@ -226,6 +227,8 @@ def test_crop_retains_recording_provenance_across_renames_and_recropping(tmp_pat
             "citation": "original attribution",
             "source_video": "/archive/trick_6btransition_id_109.MP4",
             "source_csv": "/archive/trick_6btransition_id_109.csv",
+            "training_source": "meschke",
+            "test": True,
         }
     stats = assemble_dataset([src, tmp_path / "arbitrary-name", tmp_path / "recropped"],
                              tmp_path / "ds")

@@ -4,7 +4,7 @@ import pytest
 from typer.testing import CliRunner
 
 from juggletrack.cli import app
-from juggletrack.types import Run, SessionResult
+from juggletrack.types import DropEvent, Run, SessionResult
 from tests.helpers import cli_words
 
 runner = CliRunner()
@@ -49,6 +49,32 @@ def test_eval_prints_na_for_scores_with_an_empty_denominator(inputs):
     assert "run boundary IoU>=0.9: n/a" in result.output
     assert "catch count within +/-1: n/a" in result.output
     assert "drops: precision n/a recall n/a (tp=0 fp=0 fn=0)" in result.output
+
+
+@pytest.mark.parametrize(("labeled_runs", "predicted", "labeled", "unmeasured"), [
+    (True, [], [], {"drop_precision", "drop_recall"}),
+    (True, [3.0], [], {"drop_recall"}),
+    (True, [], [6.0], {"drop_precision"}),
+    (False, [3.0], [6.0], {"frac_runs_iou90", "frac_catch_within_1"}),
+], ids=["no_drops", "false_drop_only", "missed_drop_only", "no_labeled_runs"])
+def test_eval_report_holds_null_only_where_nothing_was_measured(
+    inputs, tmp_path, labeled_runs, predicted, labeled, unmeasured,
+):
+    analysis, labels = inputs
+    session = SessionResult.model_validate_json(analysis.read_text())
+    session.drops = [DropEvent(t=t, x=0.5, arc_id=None) for t in predicted]
+    analysis.write_text(session.model_dump_json())
+    truth = json.loads(labels.read_text())
+    truth["drops"] = labeled
+    if not labeled_runs:
+        truth["runs"] = []
+    labels.write_text(json.dumps(truth))
+    report = tmp_path / "report.json"
+    result = runner.invoke(app, ["eval", str(analysis), str(labels), "--out", str(report)])
+    assert result.exit_code == 0, result.output
+    document = json.loads(report.read_text())
+    scores = ("frac_runs_iou90", "frac_catch_within_1", "drop_precision", "drop_recall")
+    assert {key for key in scores if document[key] is None} == unmeasured
 
 
 @pytest.mark.parametrize("document", [

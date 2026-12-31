@@ -5,6 +5,7 @@ from scipy.interpolate import CubicSpline
 from typer.testing import CliRunner
 
 from juggletrack.analyze import AnalyzeConfig, analyze_detections
+from juggletrack.arcs import extract, recover
 from juggletrack.arcs.recover import _lift_after_landing
 from juggletrack.events.catches import reported_catches
 from juggletrack.pipeline.offline import save_detections_jsonl
@@ -37,25 +38,52 @@ def _raised_carries(seed, miss=None):
     return sim, points
 
 
-def _check_cascade(session, sim):
-    assert session.meta["crossing_flights_recovered"]
-    assert len(session.runs) == 1 and not session.drops
-    seen = set()
+@pytest.fixture
+def median_vote(monkeypatch):
+    """Take the median of all fits as their gravity, as when the recovery was written.
+    The vote that ships finds these throws itself, so the recovery has nothing to do."""
+    def median(ays, band=None):
+        return float(np.median(ays))
+    monkeypatch.setattr(extract, "_shared_gravity", median)
+    monkeypatch.setattr(recover, "_shared_gravity", median)
+
+
+def _matched_throws(session, sim):
+    """Count the throws reported once, on time and on their path, and the other reports."""
+    seen, other = set(), 0
+    arcs = {a.id: a for a in session.arcs}
     for c in reported_catches(session):
         i = min(range(30), key=lambda j: abs(c.t / 5 - sim.catch_times[j]))
-        assert abs(c.t / 5 - sim.catch_times[i]) <= .1
-        assert i not in seen
-        seen.add(i)
         # A lift can end on the beat of the *next* catch. Check the
         # incoming path rather than counting a timing coincidence.
         flight = scheduled_flight(sim.params, i, sim.throw_times[i], caught=True)
-        arc = session.arcs[c.arc_id]
-        for part in (.2, .4, .6, .8):
-            t = flight.t0 + part * flight.dur
-            assert (arc.x_at(5 * t), arc.y_at(5 * t)) == pytest.approx(flight.pos(t, sim.params), abs=.04)
-    assert len(seen) >= 20
+        path = [flight.t0 + part * flight.dur for part in (.2, .4, .6, .8)]
+        if i not in seen and abs(c.t / 5 - sim.catch_times[i]) <= .1 and all(
+            (arcs[c.arc_id].x_at(5 * t), arcs[c.arc_id].y_at(5 * t))
+            == pytest.approx(flight.pos(t, sim.params), abs=.04) for t in path
+        ):
+            seen.add(i)
+        else:
+            other += 1
+    return len(seen), other
 
 
+def _check_cascade(session, sim):
+    assert len(session.runs) == 1 and not session.drops
+    matched, other = _matched_throws(session, sim)
+    assert matched >= 20 and not other
+
+
+def test_hand_lifts_do_not_outvote_the_throws():
+    """Issue #52. The lifts are as many as the throws, but agree on no gravity.
+    The median of all fits matches 185 of these 360 throws, with 22 other reports."""
+    takes = [_matched_throws(analyze_detections(points), sim)
+             for sim, points in map(_raised_carries, range(12))]
+    matched, other = np.sum(takes, axis=0)
+    assert matched >= 240 and other <= 2
+
+
+@pytest.mark.usefixtures("median_vote")
 @pytest.mark.parametrize("seed", [1, 3])
 def test_recover_crossing_throws_when_the_median_kept_only_lifts(seed):
     sim, points = _raised_carries(seed)
@@ -63,9 +91,12 @@ def test_recover_crossing_throws_when_the_median_kept_only_lifts(seed):
     assert "crossing_flights_recovered" not in ordinary.meta
     for kwargs in ({"whole_recording": False}, {"recover_merged_flights": False}):
         assert analyze_detections(points, RECOVERY, **kwargs) == analyze_detections(points, **kwargs)
-    _check_cascade(analyze_detections(points, RECOVERY), sim)
+    session = analyze_detections(points, RECOVERY)
+    assert session.meta["crossing_flights_recovered"]
+    _check_cascade(session, sim)
 
 
+@pytest.mark.usefixtures("median_vote")
 def test_moving_a_ball_near_the_hand_later_does_not_rescue_a_missing_catch():
     sim, points = _raised_carries(1, miss=14)
     frame = round(sim.missed_catch_t * 30)
@@ -93,6 +124,7 @@ def test_lift_needs_continuity_from_the_incoming_ball():
     assert not accepted([*points[:2], spare, *points[2:]], [0, -1, -1, -1, -1])
 
 
+@pytest.mark.usefixtures("median_vote")
 def test_replay_warns_when_the_experiment_replaces_lifts(tmp_path):
     from juggletrack.cli import app
 
@@ -106,4 +138,6 @@ def test_replay_warns_when_the_experiment_replaces_lifts(tmp_path):
     ])
     assert result.exit_code == 0, result.output
     assert "throws across the body" in result.stderr
-    _check_cascade(SessionResult.model_validate_json((out / "analysis.json").read_bytes()), sim)
+    session = SessionResult.model_validate_json((out / "analysis.json").read_bytes())
+    assert session.meta["crossing_flights_recovered"]
+    _check_cascade(session, sim)

@@ -93,8 +93,14 @@ findings.md`).
 from __future__ import annotations
 
 import math
+from collections import defaultdict
+from operator import attrgetter
 
+from juggletrack.step_memory import step_memory
 from juggletrack.types import Detection
+
+
+_values = attrgetter("frame_idx", "t", "x", "y", "w", "h", "confidence")
 
 
 def cluster_detections(dets: list[Detection], *, merge_dist: float) -> list[Detection]:
@@ -102,8 +108,13 @@ def cluster_detections(dets: list[Detection], *, merge_dist: float) -> list[Dete
 
     Pure and order-independent per frame: the output does not depend on the
     order detections were supplied in, and clustering in one frame never
-    affects another (no cross-frame state). ``merge_dist`` of 0.0 disables
-    clustering entirely (identity, input order preserved).
+    affects another (no cross-frame state). ``merge_dist`` of 0.0 merges
+    nothing (input order preserved).
+
+    Boxes with confidence 0 are left out at every ``merge_dist``. Fits weight
+    a box by its confidence, so such a box supports no flight, and a fit of
+    only such boxes has no solution. Leaving them out here keeps the analysis
+    and the steps that check it afterwards on the same boxes.
 
     Algorithm (greedy, confidence-first, strict-lower-confidence absorption):
     within each frame, sort detections by confidence descending. For each
@@ -132,8 +143,27 @@ def cluster_detections(dets: list[Detection], *, merge_dist: float) -> list[Dete
     if merge_dist < 0.0:
         raise ValueError("merge_dist must be >= 0")
     if merge_dist == 0.0:
-        return list(dets)
+        return [d for d in dets if d.confidence > 0]
+    by_frame: defaultdict[int, list[Detection]] = defaultdict(list)
     for d in dets:
+        by_frame[d.frame_idx].append(d)
+
+    memory = step_memory.get()
+    out: list[Detection] = []
+    for frame_idx in sorted(by_frame):
+        frame = by_frame[frame_idx]
+        if memory is None:
+            out.extend(_cluster_frame(frame, merge_dist))
+        else:
+            # The key takes 0.0 and -0.0 for the same number. No box turns from
+            # one into the other, because a box stays as it was detected.
+            out.extend(memory.recall(("cluster", merge_dist, *map(_values, frame)),
+                                     lambda: _cluster_frame(frame, merge_dist)))
+    return out
+
+
+def _cluster_frame(frame_dets: list[Detection], merge_dist: float) -> list[Detection]:
+    for d in frame_dets:
         if not math.isfinite(d.confidence):
             raise ValueError(
                 f"non-finite confidence {d.confidence!r} at frame_idx="
@@ -143,17 +173,6 @@ def cluster_detections(dets: list[Detection], *, merge_dist: float) -> list[Dete
                 "descending sort key"
             )
 
-    by_frame: dict[int, list[Detection]] = {}
-    for d in dets:
-        by_frame.setdefault(d.frame_idx, []).append(d)
-
-    out: list[Detection] = []
-    for frame_idx in sorted(by_frame):
-        out.extend(_cluster_frame(by_frame[frame_idx], merge_dist))
-    return out
-
-
-def _cluster_frame(frame_dets: list[Detection], merge_dist: float) -> list[Detection]:
     # Membership is tested against each cluster's fixed ANCHOR -- the
     # position of the first (highest-confidence) detection that started it
     # -- never a running weighted mean. A moving center lets a chain of
@@ -167,7 +186,8 @@ def _cluster_frame(frame_dets: list[Detection], merge_dist: float) -> list[Detec
     # confidence-weighted mean is still computed, but only once, for the
     # final output position (_merge) -- never fed back into membership
     # testing.
-    ordered = sorted(frame_dets, key=lambda d: (-d.confidence, d.x, d.y))
+    seen = [d for d in frame_dets if d.confidence > 0]
+    ordered = sorted(seen, key=lambda d: (-d.confidence, d.x, d.y))
     clusters: list[list[Detection]] = []
     anchors: list[tuple[float, float, float]] = []  # (x, y, confidence)
 

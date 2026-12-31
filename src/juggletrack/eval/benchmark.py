@@ -175,7 +175,7 @@ def run_benchmark(
             "video": clip.video, "label_source": clip.label_source,
             "detector": clip.detector, "fps": clip.fps, "frame_count": clip.frame_count,
             "detections_sha256": _sha256(det_path), "labels_sha256": _sha256(label_path),
-            "offline": {**report.model_dump(mode="json"), **aggregate_scores([report])},
+            "offline": report.model_dump(mode="json"),
             "offline_catches": sum(r.catches for r in session.runs),
             "labeled_catches": sum(r.catches for r in labels.runs),
         }

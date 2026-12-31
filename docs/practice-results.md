@@ -1,4 +1,4 @@
-# Practice counter results through December 23, 2026
+# Practice counter results through December 26, 2026
 
 The counter improved from **40/177 to 177/177 complete flights** on the long
 three-ball cascade at 640 pixels. It also recovered **5/5 reviewed catches**
@@ -15,6 +15,68 @@ After source review, the totals rose from 18 to 19 on even frames and from
 19 to 20 on odd frames. Without those reviews the automatic totals were 8
 and 9. The other tested phones gained zero catches from this change.
 [Low-frame-rate evaluation](#low-frame-rate-catch-displacement)
+
+## Live low saves
+
+In one familiar recording a player carried a ball below the estimated
+hand height, lifted it and passed it across. The live paired replay
+reported a drop during the dip. With `--check-floor-y` it reported zero
+drops and kept all 36 catch reports at their original times. A separate
+review of the video showed the ball already in the hand. The floor
+under the hands was obscured, so 0.90 was a test setting. This checks
+one path on one recording.
+
+In 18 simulated low saves at 24, 30 and 60 fps, the optional check
+removed 18 false drops. The other 216 variations kept the original
+confirmations, including slips, bounces, missing evidence and contact
+with the floor before pickup. In two harder tests a ball slipped after
+a brief hold or a similar-colored cuff took its place. An earlier
+version hid those losses. Following the boxes through the decision
+kept both reports. Their estimated times still precede the slips.
+These are controlled replays with supplied boxes, not an accuracy
+estimate on new people.
+
+The check needs continuous support through a turn and a short hold.
+It leaves the original decision alone if the hue history is too short
+(32 MiB limit), frames are missing, or saved detections and camera
+times disagree by more than a millisecond. This can limit coverage at
+high frame rates. It does not restore missed catches or change the
+default counter.
+
+## A drop while the other balls keep moving
+
+If you keep throwing after losing one ball, the next throw can hide
+the loss from the drop counter. In a saved recording,
+`analyze --recover-noisy-flights` can now confirm a drop when the incoming
+ball continues below the hands, bounces and settles. The pass checks
+that the descent and rebound meet at the same place and height. It
+leaves the catch count alone and dates the loss to the original
+hand crossing.
+
+In [simulated cascades](../tests/test_bouncing_fall.py) with a known
+loss and the other two balls still moving, this option found 52 of 112
+drops, up from 48. All four new reports came from sampling every third
+frame at 30 fps. Each was within 18 ms of the scripted loss. The same
+3,705 catch reports kept their paths and times. No new drop appeared
+in 112 corresponding takes without a loss.
+
+A second ball can reach that same hand while the first ball falls.
+The offline check can now follow the drop if it also sees the second
+ball launch away from the receiving hand and travel back on a
+separate path. A gap in the evidence can still hide the loss.
+
+In a second simulation, one of the two remaining balls made a short
+throw early or late. With recovery enabled, the tracker found 84 of
+216 scripted drops, up from 66. All 18 additional reports came from
+the delayed throw and were within 19 ms of the loss. All 9,349 catch
+reports kept their paths and times. The 216 matching takes without
+a loss produced no drops. The trials varied the missed throw, frame
+rate, sampling phase and position noise.
+
+These are repeated views of simulated motion. A single point below
+a hand can fit either a falling ball or a different ball rising. That
+case remains unresolved. A hidden swap between identical props can
+also fool a continuous path. Live and default analysis are unchanged.
 
 ## Checking a fall to the floor
 
@@ -39,10 +101,37 @@ for competing detections and a ball remaining near the hand preserved all
 15 catches in that test. An identical ball hidden throughout a crossing
 can still fool this check. These simulations share a motion model.
 
+A throw from the same hand can briefly hide a falling ball. The check
+now looks for a different-colored ball covering the expected position.
+It must see that ball rise and the original ball resume its predicted
+descent before it can use the later floor rest. In 30 simulated exchanges
+at 24, 30 and 60 fps, the check corrected 13 of 15 losses, up from 10.
+It kept all 15 secure catches and the other 390 catch reports. A nearby
+ball still prevented two corrections.
+
+In a separate 20-scene simulation with different colors and camera rates,
+the check corrected five of nine losses, up from zero. All nine catches
+stood and two ambiguous exchanges stayed unchanged. Glare, shadows and
+partial cover still hid losses. These are scripted checks of the replay
+option. They do not measure accuracy on new jugglers.
+
 One familiar practice recording also had a missed reception corrected,
 both with full history and after skipping the start. The next two runs
 were unchanged. A separate earlier false drop remained. The two replays
 are the same performance. There is no result yet on independent jugglers.
+
+Selecting a short attempt can put the estimated hand line near the floor.
+If a toss returns to its launch height well above that line, the option
+can follow the descent from that height. It needs a visible path to rest
+and checks both possible hand heights until rest is confirmed. A similar
+background can make it abstain. The original crossing time can still be late.
+
+In one simulated cascade with a higher toss, the check previously credited
+the loss at 24, 30 and 60 fps. It now removes that credit at all three
+rates and keeps the other 13 catches and their times. An earlier version
+mistook a ball already held at the hand for the incoming ball. In 72
+simulated exchanges across those rates, the revised check left every
+catch intact. These are variations of the same scene.
 
 A corrected run uses `event_rules: 4`. The miss time uses the original
 hand-line crossing. The arc retains its measured fit and records the later
@@ -71,6 +160,233 @@ A crowded hand can still hide a switch. The results cover the scripted
 exchanges. We have no evidence yet of a gain across jugglers. Default
 analysis and live counting are unchanged.
 
+### When a later hold hides a drop
+
+A ball held still at the end of practice can make the tracker ignore that
+spot throughout the video. An earlier throw can then look caught even
+when the ball kept falling. With `analyze --recover-noisy-flights`, a
+single run with no reported drops gets one more check. The original
+detections must show one path through the gap to a low bounce, with
+at least three observations after the gap. A competing ball, even one
+back near the body, or a change in box dimensions can veto the correction. The drop uses
+the original hand crossing time. The terminal says when a catch changed to
+a drop. The default and live paths are unchanged.
+
+On [slow-motion simulations](../tests/test_noisy_recovery.py) at 10 fps,
+the option detected **7 of 12 drops before this check and 12 of 12
+afterward**. The five false catches disappeared. All 132 other catches
+kept their paths and times. These were seeds 0–5 at two noise levels
+(0.001 and 0.004), with held balls visible for three seconds after the
+last reception. The drop times were about 100 ms early. We required the
+right flight and a time within 140 ms. At 15 and 30 fps the option
+already detected all 12 drops at each rate.
+
+This is a separate reproduction of [#50](https://github.com/follperson/juggling-tracker/issues/50).
+With the bounce removed from 12 simulations, all 12 misses still counted
+as catches. Two identical balls changing places out of view can also
+look like one continuous path. We have no evidence of improved accuracy
+on new performers.
+
+## Checking clearance on a new camera
+
+A small gap above the ball can disappear when a webcam image is reduced to
+the 640-pixel setup overview. In `live --check-framing`, press `z` during
+warm-up or replay to inspect the highest-scoring detection beside that view.
+It can point at the wrong object. The panel does not change the framing advice.
+
+In a scripted camera check, a nine-pixel ball had one or two pixels of
+clearance at each edge of 1080p and 4K images in both orientations. The
+overview showed a full row or column of background in **0 of 32** positions.
+The detail pane showed the gap in **32 of 32**, including during half-speed
+replay. Neither view showed a gap in 32 positions where the ball touched or
+crossed the edge. The test supplied the ball position. It measures what the
+display preserves, without testing whether a detector finds the ball or
+whether a juggler needs fewer attempts to set up a camera.
+
+A slow camera read during replay can skip the closest pass to an edge.
+Press `j` or `k` to step through the buffered frames and hold one for
+inspection. In eight scripted warm-ups at 30 fps, a 133 ms delay made
+half-speed replay skip the closest frame at each of four edges in both
+portrait and landscape. One step back showed the exact frame in all
+eight cases. Zoom showed the matching source crop. This can recover a
+frame skipped during playback only if the camera captured it.
+
+### When a faint ball stays in view
+
+During `live --check-framing`, losing the detection near the top twice
+can trigger an unnecessary tilt suggestion. The preview now looks for
+the same color moving down inside the picture in both of the next two
+frames. A possible return can delay a hint by one frame.
+
+In 36 simulated warm-ups where the ball was already descending on the
+first missed detection, unnecessary tilt prompts fell from 36 to zero.
+The tests varied orientation, frame rate, contrast, grain and compression.
+All 72 full and partial top exits still prompted at the original time.
+A brief lookalike delayed the warning by one frame in 36 other cases.
+
+The check still prompted on all 36 simulated stalls and all six turns
+where the ball was still rising on the missed frame against clutter.
+These tests used scripted detections. We haven't measured how many
+attempts a juggler needs to set up a physical camera.
+
+### Losing the ball before it turns
+
+A juggler could see the entire throw and still get a suggestion to tilt
+up. The preview expected the ball to be on its way down as soon as the
+detector lost it. In the optional single-ball warm-up, the preview now
+follows a slowing rise or a short sideways movement at the top. It looks
+for a fully visible outline moving along the throw. A gap in the camera
+frames can hide clipping, so the check can still warn after a gap.
+
+In 72 simulated warm-ups with two fully visible throws, unnecessary tilt
+suggestions fell from 46 to four. In each of the four, the ball
+moved up by only a pixel on the first missed frame. The same 48 of 72
+partial exits and all 72 full exits prompted. Eight prompts came one
+frame later, when the ball first reached the edge.
+
+In a separate simulation, ten of 30 fully visible warm-ups prompted
+before the change and none afterward. Both versions flagged 16 of 24
+partial exits and 16 of 24 full exits. Twenty prompts came one or two
+frames later, by the first clipped image. The earlier 36 level paths
+were still moving sideways. All 36 now avoid the tilt suggestion. All
+six earlier turns against clutter still prompted.
+
+These are simulated camera inputs with scripted detections. The cases
+share trajectories across orientations, frame rates and colors. They
+don't measure setup time or retries on physical devices. Two similar
+balls crossing the same spot can still hide an exit.
+
+### A light or sign behind the throw
+
+The optional `live --check-framing` warm-up can ask you to step back
+even when the whole throw fits. A light or a mark on the wall can match
+the color of the ball. The preview now ignores a separate patch of that
+color if its outline stays fixed. When the ball is rising near such a
+patch, the preview checks whether the next frame could cut off the ball
+before waiting for it to turn.
+
+In 72 simulated warm-ups with two fully visible throws, unnecessary
+prompts fell from 48 to 16. All 16 remaining prompts were beside
+moving clutter. In 64 further simulations with small marks, sensor
+noise or compression, unnecessary prompts fell from 40 to six.
+Both versions warned on the same 96 of 136 partially clipped pairs
+and all 136 pairs that went fully out of view. The first warning
+stayed on the same frame in every case.
+
+The earlier six turns against a busy background still prompted.
+In three of those, the edge of the drawn ball touched the top row.
+These checks used scripted detections and repeated trajectories.
+Setup time and retries on physical cameras remain unmeasured.
+
+### When only the top of the ball leaves the picture
+
+On a slow rise, the camera can cut off part of the ball while its
+center stays in view. With `live --check-framing`, the warm-up now
+looks for the ball’s color moving along the top edge when a detection
+goes missing. It still takes two exits to suggest stepping back.
+
+In the same simulated warm-ups, warnings for partial clipping rose
+from 96 to 136 of 136 pairs. The 40 new warnings split evenly between
+portrait and landscape at 50 or 60 fps. They appeared one or two frames
+after the second throw began to clip. All 136 full exits prompted on
+the same frames. Unnecessary prompts stayed at 22 of 136 clear pairs.
+
+In a further test using boxes cropped to the visible part of the ball,
+warnings rose from zero to 22 of 24 partial clips. The two misses were
+faint balls moving straight up. A separate 720p simulation still missed
+a shallow clip at 60 fps. The familiar webcam replay showed no change.
+Across eight starts into practice, the same eight catches and one drop
+kept their timing each time.
+
+These tests replayed repeated paths with scripted detections. They
+measure the advice shown on screen. We haven’t measured retries or time
+to a fully visible run on physical cameras.
+
+### When another object moves beside the ball
+
+A juggler could see the whole throw and still get a “Step back” prompt
+because something the same color moved beside the ball. The optional
+`live --check-framing` warm-up now follows the ball through a missed
+detection if the other shape stays clear of the throw and the top edge.
+The other shape must overlap its earlier position. The preview needs
+to see the ball still rising after the last detection and then turning
+inside the picture. A first sighting on the way down can hide a clip
+between frames. The check also uses the recent rise to estimate whether
+the peak could cross the top between camera frames.
+
+In the 136 simulated pairs of fully visible throws above, unnecessary
+prompts fell from 22 to six. The remaining six showed about one pixel
+of upward motion when the detector lost the ball. All 136 partial clips
+and all 136 full exits prompted on the same frames as before.
+
+In a further simulation with a moving object beside the throw, false
+prompts fell from 12 to one in 12 clear pairs and from 12 to one in
+12 pairs with just one bad toss. When the objects passed close together,
+nine of 12 clear pairs still prompted. All 24 repeated partial and full
+exits kept their warnings. With camera frames missing, both versions
+warned on eight of 12 clipped pairs.
+
+These comparisons used scripted detections and repeated paths. The
+familiar webcam replay showed no change. We haven't measured setup
+time or retries on physical cameras.
+
+### When the camera skips frames near the top
+
+If the preview misses frames on the way up, a second moving object
+can make a fully visible throw look cropped. The warm-up now checks
+the rise over a longer stretch of the throw as well as the most recent
+movement. It still needs to see the ball turn. If the first sighting
+comes late or the estimated peak could cross the top, the preview
+keeps the warning.
+
+In 12 simulated pairs of clear throws with skipped frames, unnecessary
+“Step back” prompts fell from nine to two. Landscape went from four
+to one in six pairs and portrait from five to one in six. Both versions
+warned at the same time on 23 of 24 pairs with a clipped peak and a
+missing frame. In a separate stress test where clipping happened
+entirely between frames, both warned on only 73 of 280 pairs.
+
+These simulations used scripted detections. The estimate assumes a
+parabolic throw and allows for pixel rounding. Larger errors in the
+detected positions or ball width can mislead it. We haven't measured
+setup time or retries on physical devices.
+
+### A clear toss after one high throw
+
+After a high throw, a nearby object could trigger “Step back” on a
+second toss that stayed in view. The warm-up can now follow the ball
+past an object moving away from it or just entering the small region
+used to check the peak. In these cases it checks the outline against
+the last box and looks for a faint rim above the ball’s center color.
+
+In 32 simulated pairs with one high throw, unnecessary prompts fell
+from 14 to nine. With two clear throws they fell from nine to eight
+in 32 pairs. The gains came from the cases with accurate boxes.
+Repeated clips kept the same warning times, including 30 of 32 pairs
+with a peak that could be hidden between frames. Two still went
+unreported. In eight longer warm-ups with six clear throws, two
+prompted, down from four.
+
+With a nearby moving object, rounding two consecutive ball positions
+to pixels can make a clear throw look too high. If that estimate is
+uncertain and the camera cadence is steady, the warm-up now checks
+two earlier outlines spaced farther apart. Both must match the ball’s
+color and size. A dim outer rim can blend into a patterned wall, so
+the check only uses an earlier outline if the pixels just above it
+stay unchanged as the ball moves away. Camera noise can prevent this
+second check from helping.
+
+In the same eight six-throw simulations, one still prompted, down
+from two. In eight more with a single high throw, unnecessary prompts
+also fell from two to one. Both improvements came at 24 fps. The
+30 fps failures remained. In two simulations ending in repeated
+clipping, the prompt moved from the fourth throw to the sixth, when
+the ball had actually left the picture twice.
+
+These checks use scripted detections. Blurred edges, uneven lighting
+or inaccurate boxes can still confuse the preview. We haven't measured
+camera adjustments or setup time on physical devices.
+
 ## Low saves at the end of a take
 
 On eight new **simulated** endings, the tracker reported a drop every time
@@ -93,11 +409,90 @@ simulations already had the right total but credited the upward return
 instead of the original throw. The option leaves those mistakes in place
 because there is no drop to check.
 
+A tighter camera view can leave the whole ball visible but cut off some
+background around it. The same option now searches the visible area and
+checks that the ball stays inside the picture. In seven simulated views of
+one low save, it corrected six false drops, up from zero. In the seventh,
+the ball touched the bottom edge and the check abstained. The six added
+catches used the original flights and were 95 ms early.
+
+Shifting eight simulated views with different frame rates and backgrounds
+closer to the bottom edge reduced false drops from eight to six. The
+two added catches were 94 and 104 ms early. All 24 paired misses and slips
+kept their reports. The check also abstained on eight clipped returns.
+These tests reuse the earlier motion model. They do not measure how often
+a juggler will see a correction on a phone.
+
 The revised run uses `event_rules: 3`. Its fitted trajectory keeps the
 observed depth, and `returned_to_hand_t` records the last source time
 checked for continued control. That time is separate from the catch
 estimate. Earlier readers cannot interpret the revised run. Ordinary
 analyses keep their existing format.
+
+### When a pickup looks like a save
+
+A juggler can drop a ball, pick it up and hold it at hand height before
+the recording ends. With both `--recover-low-catches` and `--check-floor-y`,
+the low-save check now keeps the drop if the tracked center reaches the
+floor row. Set the floor value to the height of the **center** of a ball
+resting where it fell, measured from the top as a fraction of frame height.
+For example, use `--check-floor-y 0.875` for row 420 in a 480-row video.
+
+Across 12 simulated pickups at 24–60 fps, false catches fell from 12 to
+zero. All 12 simulated saves that returned to hand height still counted,
+even when the floor setting left just one row of clearance. All 12 saves
+that ended lower still showed up as drops. The tests varied one scripted
+motion and used saved detections.
+
+The check needs accurate local calibration. A real save that projects to
+the same row as the floor can lose credit. A floor set too low can let a
+pickup count. Neither option alone has changed. These results cover
+offline replay and have yet to be verified on independent jugglers.
+
+### When a slipping ball passes behind another
+
+After a low catch, one ball can stay in the hand while an identical one
+slips out of sight. Following the ball in the hand alone can erase the
+drop. The experimental `analyze --recover-low-catches` check now looks for
+a second ball of the same color below the hand. It uses the gravity of
+the incoming flight to trace that fall back to where it started. If the
+fall could have started inside the held ball during the final hold,
+the tracker keeps the original drop.
+
+In 16 simulated overlaps at 24–60 fps, the tracker credited ten slips as
+catches before this check and none after it. The other 120 catch reports
+in those ten takes kept their times. Both versions counted 14 of 16 paired
+saves. The drop time still estimates the original reception, which can
+precede the slip by about a second.
+
+This check needs consecutive detections and visible motion. In 16 more
+simulated slips with lateral movement, missing boxes or very short
+appearances, false credits fell from 12 to nine. A different ball
+released from the same spot can look like a slip. These simulations
+share a motion model. The effect on real jugglers is still unknown.
+
+### Throwing the saved ball again
+
+A juggler who immediately threw a low save again could get credit for
+the last throw while losing the catch that made it possible. The run
+ended with no reported drop, so the low-catch check skipped it.
+
+With both `--recover-low-catches` and a calibrated `--check-floor-y`,
+offline analysis can now follow a single low arrival into the last
+counted throw of a run that ended normally. It looks for a visible
+slowdown and lift well above the floor, then checks the ball against
+the outgoing flight through its apex. A second ball appearing below
+the lift can block the correction even when the detector misses it.
+
+In four simulated runs at 24, 30, 45 and 60 fps, the count rose from
+13 to 14 in each run. All 52 earlier reports kept their trajectories
+and times. The added catch estimate was 94–107 ms before simulated
+contact. The video evidence arrived about 1.1 seconds after contact.
+
+The same four frame rates share one motion model and scripted detections.
+A hidden swap can still look like a save. Clutter, a low camera angle or
+a turn close to the floor can prevent recovery. This is an experimental
+offline check. Its effect on real jugglers is unknown.
 
 ## Missed catches in a steady run
 
@@ -128,6 +523,54 @@ three hidden drops as catches. The added checks for hand motion and a
 continuing fall prevented those errors. A hidden miss can still look like
 a successful catch. Default and live counting remain unchanged.
 
+### When a flight ends short of the hand
+
+A camera can pick up the top of a throw and still lose the ball on its
+way down. In one [simulated cascade](../tests/test_noisy_recovery.py),
+the tracker found 60 throws but credited 59 catches. The experimental
+`analyze --recover-noisy-flights` option now follows the missing descent
+to the hand and reports all 60. It needs extra observations on the way
+down and a distinct rethrow. Two landings that rely on the same rethrow
+both stay uncounted.
+
+Across eight simulated 60-throw cascades at each of two noise levels,
+correct reports rose from **470 to 475 of 480** at 0.006 and **465 to
+475 of 480** at 0.008. A match required a unique incoming flight and a
+report within 140 ms of the catch. All previous catch times stayed the
+same. The 15 new reports came 10 to 19 ms early.
+
+With the code fixed, 12 more seeds at both noise levels gave **1,405
+of 1,440** correct reports, up from **1,385**. One run still included
+a duplicate. Recovering two missed landings raised its displayed
+count from 59 to 61 for 60 throws. Check the video before relying on a
+personal best. These simulations do not show how well the option works
+for a new performer. Default and live counting stay unchanged.
+
+### When one landing adds two catches
+
+In the 61-catch example above, the tracker followed a throw over its
+peak, lost track of it briefly and fitted another path to the descent.
+The two fits took turns following the same ball. Both predicted a landing
+within one camera frame of each other.
+
+With `analyze --recover-noisy-flights`, the tracker now checks whether
+linking the detections again gives one continuous flight through both
+pieces. It checks the original boxes for a second ball and looks for a
+rethrow from the same hand. If the evidence agrees, it keeps the catch
+from the fit that saw the peak. The command reports the correction.
+
+On the same 24 simulated cascades, the option kept all 1,405 matched
+catches and their times. It removed the extra report, so that run now
+shows 60 catches. The retained estimate was 30 ms early. The discarded
+estimate was closer to the true time but came from a fragment with no
+observed peak. The throw count is still one high.
+
+The same run repeated after a pause went from 61 to 60 catches in each
+attempt. On 32 more simulated cascades, both versions matched 1,893 of
+1,920 catches and had two extra reports. Other duplicates and missed
+throws remain. These are simulations with supplied detections. Default
+counting and live feedback are unchanged.
+
 ### Leaving the camera on between attempts
 
 In a simulated 60-throw cascade, the offline option recovered five missed
@@ -143,10 +586,22 @@ a unique flight and a report within 140 ms of its landing. The recordings
 reuse eight noisy sequences, each paired with a clean run in both orders
 and with itself.
 
-The check skips recordings with a reported drop and requires a distinct
-rethrow for each added catch. A hidden slip followed by a throw from the
-same spot can still fool it. These simulations do not establish a gain on
-new performers. Default and live counting stay unchanged.
+A reported drop used to disable this check for the entire recording.
+With a clear pause in ball detections, it can now recover catches in
+a separate run. In one simulation the tracker counted **59 of 60**
+catches instead of **55**, whether the drop came before or after the
+steady run. It counted all 60 when that run was recorded alone.
+
+Across eight simulated steady runs paired with the same dropped attempt,
+the tracker matched **461 of 480** catches in the steady runs, up from
+**437**. Six improved and two tied. Reversing the order gave the same
+results. All existing catch times and drop reports stayed the same.
+No new extra catches appeared.
+
+Each added catch needs a distinct rethrow. A hidden slip followed by a
+throw from the same spot can still fool the tracker. These simulations
+do not establish a gain on new performers. Default and live counting
+stay unchanged.
 
 ### Two throws mistaken for one
 
@@ -198,6 +653,223 @@ zero and also skipped the airborne portion of those gaps. It filled none
 of 36 missing airborne positions on noisy compressed controls. These
 results describe review on development material. Count accuracy and
 performance on new cameras remain unverified.
+
+A thin finger can move with a ball while most of the background stays
+still. The overlay now skips an estimate when it sees a connected strip
+of pixels traveling with the ball from its center into the surrounding
+background. An earlier estimate in the same gap can still appear. If the
+ball moves by a radius or less between frames, the overlapping images
+leave too little evidence for this check.
+
+In 264 simulated clips with three missing detections each, rings on held
+balls fell from 88 to 74 across 512 held positions. The overlay kept the
+same 74 of 280 airborne positions. All 14 removals came from uncompressed
+portrait clips. In a separate simulation with 360 paired throws and
+holds, held rings fell from 189 to 127 across 1,080 held positions.
+All 279 marked airborne positions out of 1,080 kept their centers.
+These tests cover the optional display only. They show no improvement
+in catch counts or evidence of transfer to new jugglers.
+
+### The last frame before release
+
+A ring could appear while the ball was still in the hand, just before
+release. The experimental `--dots tracked` overlay now checks for a grip
+on both sides of each missing position. If a finger moves with the ball
+across two consecutive frames, the overlay skips both positions. Checking
+across longer intervals hid a real flight in a simulated two-ball crossing,
+so we kept the comparison to neighbors.
+
+We replayed the same 64 simulated throws in two orientations, with three
+missing detections per throw. Rings on held positions fell from 23 to 18
+of 96 in portrait and from 23 to 21 of 96 in landscape. The overlay kept
+all 125 previously marked airborne positions out of 192 at the same centers.
+All 128 scheduled catch reports kept their paths and times.
+
+In a separate simulation of catches, holds, close passes and releases,
+the portrait replay showed a ring just before release on seven fewer
+throws. A compressed landscape replay still marked 72 of 112 held
+positions. These tests measure the saved overlay. They do not establish
+an improvement in counts or performance on new jugglers.
+
+### When compression breaks up the outline of a finger
+
+A few noisy pixels can hide a grip in the middle of a throw. The optional
+`--dots tracked` overlay now compares small patches in adjacent frames
+when the estimated ball radius exceeds three pixels. If the patches appear
+to move together, the tracker checks the original pixels at the rim. They
+must match the moving strip farther out. The strip must also stand out from
+both the ball and the background. Otherwise two crossing balls can expose
+the same background and look like a grip.
+
+On the simulated holds, catches, releases and close passes above, fewer
+orange rings appeared while the hand was still touching the ball.
+
+| Simulated video | Held positions marked before | Held positions marked after | Airborne positions marked in both |
+| --- | ---: | ---: | ---: |
+| Compressed landscape | 72/112 | 67/112 | 54/80 |
+| Lossless portrait | 26/112 | 23/112 | 42/80 |
+
+Both replays kept every previously marked airborne center and all 128
+catch reports with their original trajectories and times. An earlier
+version hid 18 genuine marks in simulated crossings between balls of
+different colors. The background check preserved all 1,091 marks across
+those 432 crossing variants. These are simulated results for replay.
+They do not establish better counting or performance on new cameras.
+
+## Retrying a cascade hidden by a stationary ball
+
+When the tracker finds no flights, try `analyze --recover-noisy-flights`.
+The experimental retry leaves the stationary spot masked. It fits the
+observations on either side of the gap and looks for a throw from the
+receiving hand within one beat. The count stops at the first landing
+without that evidence. A same-size spare can still fool this check.
+
+In a [simulated setup](../tests/test_noisy_recovery.py), a ball stayed
+still for three seconds before 60 throws. At 30 fps with every third
+frame sampled, the retry recovered 57 of 60 catches, up from zero.
+All 57 matched distinct scripted flights. Their times matched the clean
+replay and were 50 ms early against the script. The last three had no
+rethrow. Counting those too gave credit for a missed catch when the
+recording ended just below hand height.
+
+Sampling every fourth frame left some throws with only three observations
+before the gap. The tracker projected the ball upward past the turn and
+lost the descent. When both earlier attempts fail, the retry now uses
+those three positions to predict the turn. It needs at least three more
+positions on the way down. The descent must end no lower than the
+lowest observed launch. Its duration needs support from two rises and at
+least one other descent. Later throws from lower down could otherwise
+hide an earlier miss.
+
+At all four starting offsets, the retry went from zero to **57 of 60**
+distinct scripted catches, 50–67 ms early. A narrower cascade went from
+zero to 21 of 24 at each offset. Each match required a unique trajectory
+within 12 pixels over at least six frames by median distance and a catch
+within 140 ms. These offsets repeat the same two simulations.
+
+The improvement was sensitive to position noise. Only one of 16 separately
+scripted cases improved, a 24 fps cascade sampled every third frame
+(0 to 21 of 24). The other 15 stayed the same, including all four missed
+receptions. Without the stationary ball, that version still gave seven
+reports that matched no scripted flight. The next check addresses this
+separate failure.
+
+## Following a cascade with skipped frames
+
+In a [simulated cascade](../tests/test_noisy_recovery.py) at 30 fps,
+sampling every fourth frame joined pieces of different throws. At the
+first sampling offset the apparent hands were at 41% of the frame height
+instead of 65%. Even a report near the right time followed the wrong ball.
+
+With `analyze --recover-noisy-flights`, a second pass follows each
+ball through the crossing and checks the receiving hand for a rethrow.
+It can replace the entire run only when the old paths all mix balls
+and the new paths show the hands lower down. When the existing catches
+fit the observed paths, the retry keeps their trajectories and times.
+
+| First frame offset | Original matches out of 60 | Retry matches out of 60 | Extra reports before → after | Median retry timing error |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 0 | 57 | 7 → 0 | 0 ms |
+| 1 | 16 | 59 | 0 → 0 | −83 ms |
+| 2 | 16 | 58 | 0 → 0 | −83 ms |
+| 3 | 16 | 58 | 0 → 0 | −83 ms |
+
+These are four samples of the same take. Matching required a unique
+scripted flight within 12 pixels by median distance over at least six
+source frames at 640×480 and a reception within 140 ms. The last three
+throws lack rethrows, so only existing catches can count there. The
+tracker can still mistake an indistinguishable replacement ball for
+a catch. The first version credited a slip past a raised hand. The
+retry now checks sideways reach and both box dimensions at contact.
+A ball can also fall inside that reach after a higher throw. When the
+tops vary more than the vertical fit error, the retry abstains.
+
+The first retry improved five of 48 repeats with position noise
+across four noise levels, three seeds and four sampling offsets.
+It discarded the whole replacement if one later landing lacked
+support. Keeping the verified catches up to that point improved one
+more repeat. With noise of 0.0005, seed 2973 and offset zero, the first
+48 catches matched instead of none, and all seven unsupported reports
+disappeared. The other 47 repeats were unchanged. These are simulations.
+
+Neither familiar recording from [#42](https://github.com/follperson/juggling-tracker/issues/42)
+changed at strides one through six. Both still returned zero at stride
+six. Use a smaller stride when possible. Default and live counts are
+unchanged.
+
+### When mirroring a video breaks the streak
+
+At a crossing, the first ball considered can take the only plausible
+match for another ball. Flipping the picture horizontally can change
+which ball goes first. In a [simulation with three visible balls](../tests/test_frame_assignment.py),
+one view gave 60 catches and its mirror gave zero and a false drop.
+
+For a sparse recording with apparent drops, `analyze --recover-noisy-flights`
+can retry the links for a whole frame together. The retry requires
+continuous flights, a lower hand line and a separate arrival followed
+by a visible hold for each catch. It checks that the earlier catches
+and apparent drops correspond to distinct flights. If a ball is
+already waiting in the hand at the last landing, that arrival can
+remain uncounted.
+
+In 20 simulated views of a 60-throw cascade, we kept every fifth frame
+at 50 fps and varied the starting frame, orientation and position noise.
+With recovery enabled, matches rose from 1,003 to 1,117 of 1,200 and
+false drops fell from five to zero. Two views improved, from zero and
+four matches to 59 each. All four earlier matches stayed on the same
+throws. Their timing errors shrank from 62–118 ms to under 9 ms.
+There were no extra reports. All 20 corresponding views without held
+balls were unchanged. These are repeated samples of simulated throws.
+The default and live counters are unchanged.
+
+### When every other catch disappears
+
+A sparse recording can show the whole pattern while one set of tracks
+ends near the top of each throw. In one [three-ball simulation](../tests/test_held_arrivals.py),
+the tracker found 57 flights but counted only 29 catches. All 28
+uncounted fits were moving left and ended too soon to confirm a landing.
+
+With `analyze --recover-noisy-flights`, the offline counter can now
+try matching the whole frame even when it found no drop. It keeps
+the original catches and hand line. Every added arrival needs a
+distinct descent into an empty hand and two observations of the
+ball staying there. It stops short of extending the streak beyond the
+last confirmed landing.
+
+In the same 20 simulated views above, the two unmirrored views
+starting at frame 4 improved from 29 and 33 matches to 60 each.
+Across all 20, matches rose from 1,117 to 1,175 of 1,200. The 58
+added reports were 13–40 ms late. No earlier catch moved, and no
+extra catch or false drop appeared. The other 18 views were unchanged.
+This does not establish a gain on new recordings. Default and live
+counting are unchanged.
+
+### Stopping the camera during a throw
+
+In a [simulated 60-throw cascade](../tests/test_held_arrivals.py) sampled
+every fifth frame at 50 fps, ending the recording at 27.81 s erased
+the entire streak. The last frame at 27.78 s showed one ball still in
+flight. Its partial path prevented the tracker from checking earlier
+landings.
+
+With `analyze --recover-noisy-flights`, the last ball can now explain
+its own observations without establishing the hand height or counting
+as a catch. The tracker still checks every earlier flight and requires
+two held samples for a new arrival. When box sizes are available,
+the tracker checks for disjoint ranges of width, height or area
+from launch through the hold. This helps reject a spare that takes
+the place of a dropped ball. It can also prevent recovery when
+detector boxes fluctuate. The two examples below use centers only.
+The run remains marked `video_end`.
+
+Of 59 scripted arrivals before the cut, the clean replay went from
+zero to 58 matches. The 59th ball appeared in the hand only once.
+With position noise, the tracker already counted that reception.
+It kept all 33 prior reports and their trajectories and reached 59
+matches. The 84 added reports across the two replays were 6–40 ms
+late. Neither replay gained a false catch or drop. These are two
+versions of one simulation. Recording cuts at other points can still
+erase a streak. Default and live counting are unchanged.
 
 ## Ending before a ball is parked
 
@@ -315,6 +987,33 @@ incorrectly confirmed four. Both previewed 273 of 289 catches. Median
 time from the scripted landing to the first preview rose from 62 to
 105 ms. Readability during practice on a new camera remains untested.
 
+### One pending catch at a crossing
+
+With `live --preview-catches --catch-matching paired`, a rising ball
+can cross a descending one and make the same landing appear twice
+on the pending line. The extra hint can disappear before confirmation,
+leaving the saved count correct even though the display jumped.
+
+When a short fit contains both centers at the crossing, the preview
+can now use throws seen on both sides of their peak and one preceding
+landing observed across the hand line. The flights must still show
+one descent, a single return and a regular alternating rhythm. The
+extra evidence affects only the preview.
+
+In a [simulated cascade](../tests/test_realtime_flight.py) at 30 fps,
+one landing appeared twice for 18 of the 45 frames before confirmation.
+It now appears once throughout. The first hint still arrives on
+frame 143 and the catch still confirms on frame 188. Only this replay
+changed in 24 noisy simulations. Frames showing duplicate hints fell from
+90 to 72. All 1,353 matched catches kept their paths, estimated times
+and confirmation frames.
+
+Two visible simultaneous catches kept both hints in a separate control.
+A completely hidden second ball can produce the same observations as
+one catch. In that case, the preview loses the second hint and the
+tracker still confirms only one catch. The default display is unchanged.
+These simulations do not measure readability during practice.
+
 ## Repeated catches when the same flight is fitted again
 
 Live mode fits the last eight seconds again about ten times a second. The
@@ -415,6 +1114,372 @@ A real low throw with an obscured rise and a noisy descent can resemble
 hand motion. Keeping the source points for each fit also costs processing
 time. The default remains `flight` pending checks on other jugglers.
 
+### When the live count jumps by two for one catch
+
+With `--catch-matching paired`, the live counter checks whether two
+landings in one update come from a single throw. A short fit to the
+descent can predict a landing either before or after the fit that
+includes the apex. The samples must interleave and fit one continuous
+path. When the descent predicts an earlier landing, the counter also
+checks that the longer fit continues a regular sequence of six
+alternating catches. Two separate positions at the same instant can
+indicate two balls. The tracker normally keeps both reports unless
+it sees the balls separate as described below.
+
+In one simulated 60-throw cascade, the counter missed one catch and
+counted another twice. Frame 674 confirmed both 20.9174 and 20.9428
+seconds for the same flight. Paired mode now reports 59. The missed
+catch remains.
+
+In another cascade the short fit predicted the earlier landing.
+Frame 350 confirmed both 10.1413 and 10.1620 seconds for one catch.
+Paired mode now reports 53 catches instead of 54. It kept the fit
+that includes the apex, which followed the ball more closely across
+29 frames. The short fit was slightly closer to the scripted catch
+time of 10.1500 seconds. All 53 distinct matches kept their trajectories
+and confirmation times. Seven catches are still missing.
+
+In a third simulation, the fit that saw the apex ended five frames
+before the hand. A shorter fit included the two positions on either
+side of the hand line. Both fits put the catch between those same
+frames. Paired mode now keeps the observed crossing when the throws
+follow a regular beat and every frame of the shared descent shows
+one position consistent with both fits.
+
+At frame 338 the count went up by one instead of two. That left 55
+matches in 60 throws. All five misses remained. The retained estimate
+of 9.6876 seconds was about 12 ms early and kept its confirmation
+time. Before confirmation the preview could still show two pending
+catches.
+
+In a fourth simulation, two balls crossed. One rose away while the
+other fell into the hand. The two fits took turns following the falling
+ball. Paired mode now checks for one continuous descent that agrees
+with both fits and follows the rising ball separately. It keeps both
+reports if it loses sight of the other ball during this check.
+
+At frame 554 the live count went up by one instead of two. The total
+fell from 58 to 57, with all 57 matched catches and their times intact.
+Three catches were still missing. The retained fit followed the ball
+across 30 frames and placed the catch about 6 ms late. The shorter fit
+was about 6 ms early. The preview could still briefly show two pending
+catches. A hidden second arrival can be hard to distinguish from one
+ball seen twice.
+
+In a fifth simulation, neither fit reached the hand line. The two
+estimates fell on either side of the last observed position. During
+a regular cascade, paired mode now checks for one continuous descent
+followed by a throw from the same hand. If a second ball was visible
+earlier on the short fit's path, or the next launch is missing, it
+keeps both estimates.
+
+At frame 566 the counter credited one catch instead of two. It kept
+the longer fit, which followed the ball more closely but put the
+catch about 25 ms early. The discarded estimate was about 2 ms early.
+All 57 matches kept their confirmation times. Three catches were
+still missing and the preview could show two pending catches until
+the next throw became clear.
+
+In a sixth simulation, the shorter fit reached the hand while the
+longer fit still put the ball just above it. A second ball crossed
+the descent on its way to the other hand. Paired mode follows that
+ball separately through every frame of the crossing and checks for
+one rethrow at the original hand. Losing sight of either the crossing
+ball or the release can leave both estimates in the count.
+
+At frame 809 the counter credited one catch instead of two. All 59
+matched catches kept their fits and confirmation times. The retained
+estimate was 1 ms late and the discarded estimate was 17 ms early.
+One catch was still missing. Both estimates could appear in the
+preview before the rethrow became clear.
+
+In another simulation, three late reports each joined one ball's rise
+to a different ball's descent. The tracker had the right hand at about
+the right time, but the wrong path. In paired mode it can now follow a
+clear descent back through the crossing. It uses earlier confirmed
+flights to guide the search, then fits the observed points again.
+If two balls are too close to tell apart at the hand, it keeps the
+original report.
+
+The counter still showed 57 catches. Of those, 56 followed distinct
+scripted flights, up from 53. All three corrections appeared at frame
+938, the same time as before. Their estimates changed from 31–37 ms
+early to 23–29 ms early. The reports still arrived about five to seven
+seconds after the catches. That change left a duplicate at frame 755
+and four missed catches.
+
+At frame 755 two fits traded the same falling ball back and forth
+after another ball rose past it. Paired mode now checks that both
+centers are visible through the crossing and that only one path
+continues down to the hand. It keeps the fit that includes the apex.
+If the other ball disappears or a second arrival is visible, it can
+still report both.
+
+On seed `85701` the count fell from 57 to 56. On `85703` it fell
+from 58 to 57 at frame 269. Each lost one duplicate. All 113 distinct
+matches kept their trajectories and confirmation frames. The retained
+estimates were 36 and 24 ms early. The discarded ones were closer in
+time (17 ms early in both cases), but followed the scripted flights
+less closely. Four and three catches respectively were still missing.
+
+On two more simulated runs, a fit claimed both balls in the frame
+where a descending ball crossed a throw. Paired mode checks the
+alternating launches, traces the two balls on either side of that
+frame and looks for a single return from the catching hand. On
+`62814` the count fell from 57 to 56 at frame 701. On `62822` it
+fell from 56 to 55 at frame 473. Each lost one duplicate. The 111
+distinct matches kept their estimates and confirmation frames.
+Four and five catches were still missing. A second arrival hidden
+all the way to the hand can still look like a single catch.
+
+To reproduce, replay detections from
+`simulate_cascade(n_throws=60, noise=.008, seed=31092)` and repeat with
+seeds `31138`, `41208`, `41216`, `51709`, `73916`, `85701`, `85703`,
+`62814` and `62822`. Use `live --detections` with
+`--catch-matching paired --catch-events` against a
+1,800-frame, 640×480 video at 30 fps. The default `flight` mode still
+reports duplicates. These simulations do not establish an
+improvement on new jugglers.
+
+### A crossing split between two fits
+
+In a simulated cascade, a rising ball crossed a descending one. For
+one frame the tracker assigned both centers to the incoming ball, one
+to each of two fits. The fits kept trading the same descent. At frame
+392 the optional live paired mode counted two catches, 13 ms apart.
+
+The tracker now checks both paths through that frame. It can follow
+one small wobble if the ball keeps descending over two frames. If the
+last sighting is already below the hand, both predicted catches must
+agree with the observed crossing between frames. A separate approach, a hidden
+rethrow or a release away from the observed landing kept both reports
+in the controls.
+
+With 60 throws, noise 0.008 and seed 208007, the paired live replay
+went from 59 to 58 catches. All 57 matched flights kept their original
+fits and timing. Three misses and a different duplicate remained.
+These results describe a simulation. The default mode did not change.
+
+A crossing can also split a descent after the shorter fit has
+already started. In this case, the experimental paired matcher checks
+for both centers on each side of the crossing and a single return
+from the same hand. If an earlier throw was seen only on the way up,
+the catch rhythm must also agree.
+
+With the same settings and seed 208016, the live replay went from 58
+to 57 reports. Two fits counted throw 13 twice. Keeping just the
+longer fit preserved all 53 matched catches and their confirmation frames, including
+the estimate at 7.453 s for a 7.450 s landing. Seven misses and four
+unsupported reports remained. An extra ball hidden until the landing
+could look the same.
+
+On the earlier landing in seed 208007, the short fit took both
+centers at the crossing. The paired matcher can now follow the rise
+and fall through that frame. It checks the rhythm of both throws
+and catches and looks for a release from the same hand. The ball
+can be visible on its next throw before the tracker can predict
+where it will land.
+
+This took the replay from 58 reports to 57. All 57 matched catches
+kept their estimates and confirmation frames. Three catches were
+still missing. For the 4.750 s landing, the longer fit gave 4.723 s.
+The discarded copy was closer in time at 4.742 s, but it included a
+point from the rising ball. A second incoming ball hidden behind the
+first could still lose a catch. These results are from simulation
+with experimental paired matching. Default matching is unchanged.
+
+### One catch after two balls pass between frames
+
+With `live --catch-matching paired`, a rising ball can come close
+enough to a falling ball to make one landing look like two. When
+the tracker can follow both centers through the crossing, it can
+show a single pending catch. To count just one, it also checks the
+confirmed throwing rhythm and looks for a release from the same hand.
+
+On a simulated 60-throw cascade at 30 fps with noise 0.008 and seed
+426212, the tally fell from 57 to 56. All 56 matched catches kept
+their original times and paths. The 15.550 s landing kept the
+15.546 s estimate at frame 512. Its duplicate disappeared from
+42 preview frames. Four catches were still missing.
+
+Across 12 simulations (seeds 426201–426212), this was the only
+confirmed change. All 672 matched catches stayed in place. Seven
+controls with two visible arrivals kept both catches. The duplicate
+can still count if recording stops a frame early. If a second ball
+is completely hidden, it can go uncounted. These are simulated
+results for the experimental matcher. Default matching is unchanged.
+
+### When two different colors land close together
+
+If the last throw of a streak disappears into a neighboring flight, try
+`juggletrack live practice.mp4 --catch-matching paired --catch-events --out review`.
+Use a video where both props are easy to see and keep filming for a few
+seconds after the catch. This experiment starts with `carry` and checks
+for [short falls after contact](research-plan.md#a-short-fall-after-contact-133)
+just as `persistent` does. At normal streak closure it can add one landing
+if the video shows two different colors rising together, then the last prop
+changing direction in the hand.
+The catch record identifies that evidence as `paired_landing`. The estimate
+is still a hand-line crossing. The color check alone leaves throws, drop
+decisions and run boundaries unchanged.
+
+The video decides only when the two flights are less than 1.5 ball widths
+apart or have no boxes. Flights that are farther apart
+[count as two balls](parameter-tuning.md#two-balls-thrown-at-the-same-time)
+from the boxes alone, in every catch mode. The record then does not name
+`paired_landing`.
+
+In 12 scripted 24 and 25 fps clips with known fourth catches, the count
+went from 2 to 8 correct fourths. The six additions were estimated 28–33 ms
+early and appeared 1.90–2.03 s after contact. All 80 earlier confirmations
+kept their fits and timing. There were no extras on 12 negative clips and
+no additions on two hidden endings. The check missed both occluded
+receptions and both low saves. In 30 further clips with
+a delayed start or earlier throws, every result stayed the same, including
+ten false confirmations on cold starts.
+
+On four longer positive replays, the earlier matcher reported the last
+landing about 9.4 seconds into the video, after the streak had closed.
+Paired issued it at closure around 4.8 seconds and counted it once.
+The subsequent streak retained its catches. Two additional scenes
+showed the ball reversing sideways before it fell. Following that motion
+beyond the initial turn avoided giving credit for either deflection.
+That holds when the ball boxes are at least 0.03 of the picture wide, which
+puts the two flights 1.4 widths apart. With boxes of 0.022 or less, the last
+flight counts without the video, and so does a deflection.
+
+These are rendered scenes with scripted detections. There is no measured
+gain on new jugglers. The option needs matching source frames even when
+replaying saved detections. A legacy replay can be unbound, so check that
+the video and detections belong together. The rolling hue maps take up to
+32 MiB. Busy backgrounds, color changes, high frame rates that exhaust the
+history and footage that ends before the streak closes can prevent recovery.
+The default remains `flight`.
+
+### When the ball falls out of the side of the picture
+
+A throw can look complete to the detector even as the juggler watches the
+ball fall past the hand. Try `live --catch-matching paired` with a fixed
+camera and a dark ball against a lighter background. Keep filming after
+the miss. The preview can show a pending catch until confirmation.
+
+The experimental matcher looks for a moving patch on the incoming flight,
+then follows it frame by frame. The ball must keep falling under the fitted
+gravity, travel well below the hand and reach the side of the picture.
+The hand and edge must clear and the scene must stay steady. This can
+prevent a false catch. It doesn't add a drop or end a streak.
+
+On six simulated misses with a narrow view, the tracker reported 13
+catches instead of 14 each time. All 78 other reports kept their fits,
+estimates and confirmation times. These were mirrored views and frame
+rates of one throw. All 30 secured controls kept their catches, including
+low saves, immediate rethrows and a spare ball below the hand.
+
+The same misses still counted in the wider view. So did six steeper
+falls in the narrow view. A hidden exchange of two identical balls
+can still fool this check.
+
+### When a ball glances off the hand
+
+A deflected ball can leave the camera's view between frames. Even when
+its predicted center is outside, the last visible part can reach the
+edge. Paired mode now checks for that contact. If the strongest edges
+move with the juggler, the tracker can use faint detail spread across
+all four corners to verify that the camera stayed still. It also checks
+for the ball coming back up from the edge in a last-second save.
+
+On a simulated throw with three deflections, two directions and three
+frame rates, false catch credits fell from 18 to 12. Only the deflection
+that kept most of its downward speed improved. In those six replays the
+count went from 14 to 13. The other 78 reports kept their trajectories
+and times. All 36 immediate rethrows and low saves kept their catches.
+These are variations of one throw with scripted detections.
+
+A brush against the hand can slow the ball's descent and send it
+sideways faster. Paired mode now checks whether the ball still falls
+under the same gravity after contact. The path must fit a fall better
+than a steady carry. If the tracker sees two plausible paths, it keeps
+the catch.
+
+On the same simulations, false credits fell from 12 to six. The middle
+deflection no longer earns a catch in either direction at 24, 30 or
+60 fps. Each replay kept its other 13 catches at the same times. All 36
+rethrows and low saves still counted. The slowest deflection left the
+picture before the ball fell far enough below the hand. It still earned
+a catch.
+
+A second ball near the edge can look like the first ball returning.
+If it only brushes the cleared strip at the end of the check, paired
+mode traces it back through the video. It needs three frames showing
+both balls separately before it will withhold the catch. A gap in the
+second path, two plausible matches or a possible quick save leaves
+the catch in place.
+
+In one simulated 30 fps miss beside a spare, the count fell from 14 to
+13. The other catches kept their exact trajectories and confirmation
+times. All six scripted saves in the same test kept their catches,
+including a save while the other ball left the picture. These tests
+do not establish how often two similar balls can be distinguished
+in real practice.
+
+The spare can also hide detail in the corner before the first three
+shared sightings. Paired mode can now use the earlier view of that
+corner if the other three stay fixed. When a sliver of the falling
+ball remains, it must shrink and keep moving down and out. In these
+new cases even a faint change where the ball disappeared can indicate
+a hand covering it. The tracker checks for that and for a later return
+at the border before withholding the catch.
+
+Across two backgrounds and both directions, the same simulated miss
+earned 23 false catches in 24 replays before this change and eight
+afterward. The remaining errors were at 24 and 25 fps, where the
+tracker could not rule out a save or follow the spare reliably.
+All 72 simulated saves and rethrows kept their catches. These are
+different views of one exercise. A catch entirely outside the frame
+can still look like a miss.
+
+At 24 fps, the slipping ball can disappear between two frames while
+the spare is still falling. The experimental paired matcher now
+checks whether the last visible edge of the slipping ball was moving
+fast enough to clear the picture. It follows the spare until it can
+leave through the bottom. A ball that comes back higher up the side,
+even between two views of the border, can still be a save.
+
+Replaying the same 24 views reduced false credits from eight to four.
+All four corrections were at 24 fps. At 25 fps the remaining ball was
+close enough to be the original coming back, so the tracker kept the
+catch. All 72 saves and rethrows kept their confirmation times.
+These are simulated results. Default matching is unchanged.
+
+Keep recording after a miss. In the corrected replays, the tracker
+would have credited the miss 1.52 to 1.61 seconds after contact. A shorter
+clip, a slower descent or a wall without visible detail can leave the
+outcome uncertain. The check withholds a catch without declaring a drop.
+Paired mode uses up to 32 MiB for contrast alongside its 32 MiB of hue
+maps. At high frame rates the contact can age out before confirmation.
+There is no accuracy estimate for new jugglers. The default stays `flight`.
+
+### When a save comes back into view higher up
+
+A low save can take the ball past the edge of the picture. Sometimes
+the juggler brings it back above the spot where it disappeared. The
+experimental paired mode used to see an empty strip there and remove
+the catch.
+
+It now looks for a ball entering from the same edge between the exit
+and hand height. The ball must move up and in. The tracker follows
+nearby balls from hand height so a spare that turns around or briefly
+disappears cannot by itself establish a return.
+
+In a separate simulation at 24 and 25 fps, paired mode kept four of
+eight high saves, up from zero. Both directions improved at one
+camera phase. At the other phase a nearby ball could explain the
+return. All eight saves hidden by a pale hand still went uncounted.
+The other 16 visible saves kept their catches. All 88 scripted losses
+remained uncredited, including cases with another ball moving near
+the edge. These are camera views of scripted paths. A return from
+outside the picture cannot prove which ball came back.
+
 ## Accounting for catches confirmed during a break
 
 On the same outdoor replay used for the correction test below, the first
@@ -426,7 +1491,38 @@ The window now shows one other catch during the break. The displayed
 breakdown accounted for the automatic total on all 60 affected idle
 frames, up from zero on the previous version. This was one replay with
 a simulated window. The tracker still reports the same nine events.
-The late confirmation alone cannot establish which streak it belongs to.
+A later change, described next, gives such a catch to its streak.
+
+## Giving a late catch to its own streak
+
+A catch can be confirmed after its streak closed. The saved streak then
+missed it, although the session total was right. A start could also lie
+seconds too early. A fit that saw only the fall places the throw before the
+ball was in view, and the window can still hold throws of the last streak.
+
+We replayed 63 saved recordings with the default counter on the recorded
+clock and gave each confirmed event to a streak by its own time. Before, 76
+of 102 streaks held exactly their own catches, and 21 of 2,824 catches were
+in no streak. Eighteen streaks started before the first detection and 15
+inside the streak before them. Now all 102 streaks hold their own catches
+and drops, and no start has either fault. Two catches are in no streak. They
+are lone tosses before a streak. Session totals, event times and confirmation
+times did not change.
+
+That count uses each streak's own start, so it cannot show a wrong start. We
+also compared the streaks with the runs found in the whole recording. On the
+same 84 runs, the first streak now starts 0.53 seconds from the run at the
+median, from 0.59, and 1.42 on average, from 1.71. Where one streak matches one
+run, 21 of 64 hold the same number of catches, from 18 of 63. Most others hold
+more, because live mode confirms catches that the whole-recording analysis
+leaves out.
+
+A number in `history` can now rise after its streak closed, during a break or
+while the next streak runs. On nine labelled phone recordings the first saved
+streak of a run still starts about 0.6 s from the true first throw at the
+median, because the tracker misses early flights. A start can also be a few
+tenths of a second later than before when the first ball was seen late in its
+flight. The tracker finds no more catches than it did.
 
 ## Keeping the last and best run when practice stops
 
@@ -439,8 +1535,7 @@ On the familiar long cascade, the recorded-clock live replay kept nine
 primary streaks. The last had 21 catches and the best had 49. All 208
 automatic confirmations kept their fitted paths and issue times. A
 half-rate phone replay had 12 confirmations, but only six belonged to
-streaks at close. Late confirmations stay in the total without rewriting
-a completed streak. These checks measure what the tracker retains. They
+streaks at close. These checks measure what the tracker retains. They
 do not establish the true streak lengths.
 
 ## Correcting a streak after a slip
@@ -477,6 +1572,24 @@ The previous version ignored the key. All 353 frames retained the same
 automatic counts and run history, and every confirmation kept its fit and
 issue time. This changes the session score only. The tracker still credits
 the dropped ball, and a subtraction does not identify an individual event.
+
+## Correcting a false drop between runs
+
+During a break, press `d` once for each extra drop. The practice score
+updates on the next frame. Press `u` to undo the last edit. The automatic
+total and drop timeline stay intact.
+
+In 80 simulated live replays, the second set of throws started higher
+in the picture. The counter reported 136 drops for 80 scripted losses.
+Previously, 38 of 80 sessions ended with the right total. The live window
+ignored `d`. With the shortcut, scripted keys corrected 28 sessions with
+one press and 14 with two. The other 38 needed no edit. Both versions
+issued the same 560 catch confirmations with the same fits and timing.
+
+The script knew which drops were false. This measures how much work
+it takes to correct a known error. Automatic drop detection is unchanged.
+A drop that first appears when the session ends cannot be corrected
+during that session.
 
 ## Counting a fitted flight once when the hand line moves
 
@@ -602,6 +1715,157 @@ reproduced its corresponding standalone report, including source timestamps
 and input hashes. These measurements cover review latency and report parity.
 [Compare reviewed frames at multiple window widths](pattern-recognition.md#compare-reviewed-frames-with-fixed-window-verdicts)
 
+## High and low directions in the live preview
+
+On simulated 30 fps detections, we switched from regular throws to high
+throws with lower returns in the opposite direction. We ran each switch
+through `live --detections` twice, once with its full history and once
+starting at the switch. We measured time from the switch to the start of
+the first half second of uninterrupted correct screen directions.
+
+| Simulated switch | Full history | Fresh start |
+| --- | ---: | ---: |
+| High right | 2.73 s | 2.67 s |
+| Faster high left | 2.57 s | 2.57 s |
+| High right followed by a pickup | 2.67 s | 2.67 s |
+
+The default preview had no direction cue. With `--pattern-motion` the cue
+appeared in all six playbacks, always inside the switch windows with the
+expected directions. Each fresh start had a brief gap after the first
+sustained label. There was no cue on a single high correction, moving idle
+hands or the return to regular throws. In a separate short exchange before
+a pickup, the cue appeared for only 0.20 s and missed the half-second goal.
+Carried returns also triggered it.
+
+Catch confirmations, issue times and drop histories matched with the
+option on and off across 27 simulated playbacks. These are controlled
+checks of the display. They do not establish recognition accuracy on
+new performers.
+
+### Earlier live feedback during a short exchange
+
+We repeated the same switches with `live --pattern-motion` enabled in
+both versions. Once the second low return has crossed, the preview can
+use a high throw that is still in progress. On the short exchange before
+the pickup, the cue started at 2.87 s instead of 3.17 s. It still ended
+at 3.37 s. That gave the juggler half a second to read it, up from 0.20 s.
+
+| Simulated switch | Full history | Fresh start |
+| --- | ---: | ---: |
+| High right | 2.43 s | 2.47 s |
+| Faster high left | 2.27 s | 2.37 s |
+| High right followed by a pickup | 2.37 s | 2.47 s |
+
+The table uses the same half-second criterion as above. The three
+fresh starts still blinked later. In three abrupt stops with a moving
+hand, the early cue cleared on the first frame without the high ball.
+The display can also come on earlier for a carried return. These
+simulations measure when the directions appear on screen. They cannot
+establish accuracy on a new performer.
+
+### Pausing after a completed exchange
+
+We replayed six scripted interruptions at 30 fps in both directions,
+with and without a preceding cascade. The live directions used to stay
+on screen for five frames after the last throw disappeared. Checking
+for two frames with no ball clearly above the hands cut that to one
+frame in 18 of the 24 replays.
+
+Checking for a raised hold after the high ball vanishes helped in four
+more replays. The old direction cleared after one frame instead of five
+on fresh starts with either raised hands or a carried return. Across
+the 24 stops, stale frames fell from 48 to 32. In two replays with a
+preceding cascade the hands moved far apart and the cue still lasted
+five frames.
+
+All 260 catch confirmations kept their original times. The six switch
+times above were unchanged. The optional preview also kept the same
+directions through 18 simulated two-frame gaps in the high throws
+during ongoing motion. A slow return can still resemble a hold. These
+tests do not establish how well the cue works on a new performer.
+
+### A spare held near the last throw
+
+In a separate simulation at 30 fps, the directions cleared after two
+empty frames. When a spare appeared near the expected high throw, the
+old directions came back for 16 frames. Checking horizontal travel
+along the fitted path cut that to zero. When the throw actually
+continued, the directions returned on the first frame back.
+
+We then replayed eight more stops at 24 and 48 fps, with both directions,
+two gap lengths and small position errors. Across the 232 frames from
+the spare's appearance to the end of the clips, the old directions
+appeared on 24 frames, down from 105. Seven stops improved. In the
+eighth, the spare still looked like a moving ball and the directions
+stayed on for 18 frames. Eight continuing throws kept all 218 displayed
+frames. Catch reports and times were identical throughout. These are
+simulations of the optional live preview.
+
+In the remaining 48 fps case, a small position error made the spare
+look like it moved right for one frame. It moved back on the next
+frame. Rechecking that step cut the 18 stale frames to zero. Across
+the same eight stops, stale directions fell from 24 to 6 of 232 frames.
+Two stops at 24 fps still showed the old direction for three frames
+each. All 218 frames showing a genuine return kept their original
+direction and timing. This test used simulated detections.
+
+### Changing direction after a brief interruption
+
+With `live --pattern-motion`, the next high throw used to bring back
+the old direction even when it went the other way. The preview now
+checks that a high throw moves in the direction it would display.
+
+We switched directions after two or three empty frames in 16 simulated
+replays. Half started the new exchange at launch and half picked it up
+in midair. The old direction appeared on 257 frames after the switch
+before the change and on none afterward. The new direction kept all
+1,720 of its original frames. In 32 replays where the exchange continued,
+including cases with another ball moving the other way, all 580 correct
+frames stayed in place.
+
+In a separate test where just one high ball changed direction, three
+stale frames remained out of 147. The first sighting can look the same
+as a returning throw. These tests measure the optional display. They do
+not establish accuracy on new performers.
+
+### Showing the new direction before the high throw lands
+
+After a short interruption, the tracker could wait until the next
+high throw landed to show that the juggler had reversed direction.
+With `live --pattern-motion`, it can now use a high throw still in
+flight after two distinct low returns. For this early cue, both the
+high ball and a lower ball must keep moving in opposite directions.
+This helps the preview stay blank when the juggler stops.
+
+In a simulated switch at 30 fps, the new direction first stayed
+visible for half a second starting 2.50 s after the restart, down
+from 2.70 s. With only one low return, the preview stayed blank.
+This describes motion on screen. It does not identify an exact
+pattern or change the catch count.
+
+### Clearing the old direction during a switch
+
+With `live --pattern-motion`, the preview can now go blank when it
+sees a high throw and a low return moving against the old direction.
+The low ball must travel from the middle toward the other hand.
+The preview waits for two distinct returns to show the new direction.
+Requiring movement from both balls helps keep the cue visible when
+one crossing throw briefly hides another.
+
+We simulated 32 switches without a pause at 29, 47, 53 and 60 fps.
+The old direction disappeared sooner in all 16 switches that revealed
+an exchange already in flight. The other 16 began with a single new
+launch and showed no change. Across all 32 the median time from the
+switch to the end of the last wrong cue fell from 0.60 s to 0.18 s.
+
+Of 7,560 frames after the switch, 696 showed the wrong direction
+before and 360 after. Those 336 frames went blank. All 3,644 correct
+frames stayed in place. The new direction still took a median 2.08 s
+to stay visible for half a second.
+
+These replays reused one throw schedule with scripted detections.
+We have yet to measure the effect on new performers.
+
 ## Comparing marked pattern changes with the tracker
 
 On a familiar mixed-pattern recording, the reviewer had marked 19 frames as
@@ -646,10 +1910,20 @@ from 7.53 to 11.13 seconds. It began 1.43 seconds after the switch, down
 from 2.63. Two other switches still took 1.47 seconds. No highlight crossed
 a pickup or appeared during an isolated correction or idle hand motion.
 
-The starting frame still matters. In 50 additional versions of that same
-fast switch, varying the frame rate, sampling offset and direction, the
-highlight stayed continuous in 26 cases, up from zero. The other 24 still
-had gaps. These times describe where to seek in a finished replay. They
+The camera can catch the low ball directly below the falling ball as it
+approaches the middle. Requiring space between them horizontally broke
+the highlight even when both were clearly visible. At 24 fps in one
+simulation, using the vertical separation joined two short highlights
+into one from 1.88 to 5.50 seconds. Hiding the falling ball at that
+crossing kept the first highlight from starting until 3.08 seconds.
+
+Across 50 versions of the same fast switch with different frame rates,
+offsets and directions, the number with a single highlight rose from 26 to
+38. Requiring that highlight to last at least three seconds gave 22 before
+and 38 after. Across 40 further versions, 20 met the three-second mark
+before and 34 after. The intervals stayed the same on 160 simulated
+hand transfers. A carry can still show the same directions as a toss.
+These results describe a finished replay of scripted movement. They
 do not measure live latency or accuracy on new jugglers.
 
 ## Keeping edge marks visible after zooming
@@ -2221,6 +3495,18 @@ losses. Provisional drop traces can describe successful catches, and a fitted
 crossing may precede physical loss and actual confirmation by seconds.
 Use [source review](center-review.md) and the live confirmation ledger to
 separate estimated event time from when the counter issued it.
+
+A simulated cascade exposed a second failure. With detections every other
+frame and four seconds of idle time, persistent matching reported 11 catches
+and a drop for ten catches and a slip. The ball fell past the hand after
+contact, so the fit of the incoming flight never grew longer. Persistent
+matching now discards the pending catch on that exact fit. If the free fall
+is still evident at the usual catch deadline, the same fit cannot restore
+the catch when a later window loses sight of the fall. The simulation now
+reports ten catches and one drop. An early descent that clears before the
+catch deadline still allows a subsequent observed catch.
+This does not retract a catch already issued, match a changed fit, or change
+the default matcher.
 
 The opt-in `balls propose --ballistic-apex` command exports candidate ball
 positions around the top of a throw. Both camera motion and a carried prop can

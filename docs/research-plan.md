@@ -16,6 +16,24 @@ counts unchanged. Even below the warning thresholds a short flight can
 have too few samples. [Issue #42](https://github.com/follperson/juggling-tracker/issues/42)
 tracks recovering those flights without adding spurious catches.
 
+The [experimental sparse retry](practice-results.md#following-a-cascade-with-skipped-frames)
+now follows distinct balls in that stride-four simulation. The seven
+original reports matched no scripted trajectory. The retry matched 57
+of 60. The saved recordings showed no gain. Next, test interruptions
+and missing launch observations before relaxing the requirement for
+continuous tracks.
+
+A full-rate retry can now skip detector batches outside a selected attempt
+when the user omits `--save-intermediates`. A 90-second simulated recording
+put the 60 throws in the middle 30 seconds. With scripted detections and
+the same time limits, both versions counted all 60 at stride one. The
+detector processed 900 instead of 2,700 frames in single-frame mode and
+928 instead of 2,700 with batches of 16, including the first batch for
+GPU startup. All batches kept their original alignment. The program
+still decoded all 2,700 frames. At stride four both versions reported
+seven. Even at full rate the tracker can count a missed reception when
+a spare ball replaces the original.
+
 ## What led to this plan
 
 | Observation | Decision | Evidence |
@@ -200,6 +218,15 @@ at 15, 30 and 60 fps on two canvas sizes with the same normalized paths.
 They exercise the UI with simulated detections and cannot establish
 detector reliability or time saved on real devices.
 
+Setup instructions used to cover part of the throw. The live warm-up
+and replay now put them below the picture. Both use the same uncropped
+preview, capped at 640 pixels on the longer side. A distant ball may
+look smaller. In [scripted webcam tests](../tests/test_framing.py) at
+640×360, 360×640, 1920×1080 and 1080×1920, switching to replay preserved
+every preview pixel and kept the window size fixed. The detector received
+the original frames. Check the time to first usable take and the number
+of camera adjustments on physical devices.
+
 The preview now discards old throws when several background patches
 move together on both sides. With scripted detections at 30 fps, a stale
 hint previously stayed up for all 30 frames after a shift began. It now
@@ -221,6 +248,25 @@ with one keypress, up from 0 of 8. One apex was cut off at the top. Replay
 showed the clipping. It could not recover missing pixels. The same check
 passed on 11 digital crops of those throws. These are repeated views of
 one recording. We have yet to measure whether people need fewer retries.
+
+After a camera adjustment, replay used to start with the older view even
+when the setup hint had cleared. It now starts at the detected change
+and looks back for earlier pictures from the same view. Pressing `j`
+can still bring back frames from before the move.
+
+In 24 simulated warm-ups a juggler adjusted the camera after two high
+tosses, made a third throw and pressed `p` after the catch. The third
+apex appeared 1.08–1.47 seconds into playback, down from 3.33 seconds.
+No picture from before the adjustment played automatically. These were
+horizontal and vertical shifts, abrupt and gradual, in both orientations
+at 24, 30 and 60 fps. A four-degree rotation and a shift against a faint
+background still replayed the earlier view in both orientations.
+
+On the familiar phone excerpts above, replay started in the new view on
+the same 5/9 and 6/9 simulated adjustments where the hint cleared.
+All ten unshifted excerpts kept their original playback. The camera
+moves and detection sequences were scripted. The times measure playback,
+not how quickly a person can set up a physical camera.
 
 Next, counterbalance setup with and without hints on portrait and landscape
 cameras. Time from preview to the first fully visible run, count retries,
@@ -307,10 +353,18 @@ hidden losses kept their previous results, including missed drops.
 
 A duration vote alone added false catches during simulated shaking.
 Trusting a later visit to the hand also gave credit for a missed ball.
-Even consecutive observations can hide a switch at contact. The default
-gravity rule and live mode are unchanged. Before considering a default
-change, test independent practice recordings with raised carries, short
-vertical throws, slips and other props near the hands.
+Even consecutive observations can hide a switch at contact. Live mode is
+unchanged.
+
+The table was measured while the default rule still trusted the median
+gravity. Offline counting now replaces a median that lacks a majority if
+more fits agree on another value
+([details](parameter-tuning.md#gravity-when-false-fits-outnumber-the-throws)).
+In 40 of these simulations it matches 839 of 1,200 throws without the option
+instead of 550, with one extra report instead of 105. No simulation matches
+fewer, and the option changes none of them. Independent practice recordings
+with raised carries, short vertical throws, slips and other props near the
+hands are still untested.
 
 ## Count a fall once when practice resumes
 
@@ -334,3 +388,164 @@ the first confirmation time for every loss and all 560 catch reports.
 The 80 replays varied frame rate, restart time, hand height and which
 runs contained a miss. They come from one generator. These checks cover
 repeat reports, not accuracy across jugglers.
+
+## When another ball lands after a drop (#21)
+
+After a miss, a juggler may lower the other hand while holding a ball.
+The rolling estimate of hand height can make that catch look like a
+second drop. In a simulated 30 fps cascade, live analysis reported two
+drops when one ball fell and the other moved sideways in the hand.
+
+The experimental `live --catch-matching paired` mode now checks for a
+continuous turn at nearly constant height after the ball slows. An earlier
+loss must have happened while the second ball was in flight,
+with detections descending farther on the same side. A gap through the
+turn, a competing path or renewed descent leaves the report in place.
+The check applies only to a miss inferred from depth and a pause in
+throwing. It leaves bounce and free fall evidence alone.
+
+On the simulation and its mirror, paired mode reports one drop and keeps
+all six earlier catch reports. A second miss and a slip after a brief hold
+still give two drops. The check can miss a save when the hand disappears.
+It gives no extra catch credit and does not change the default matcher.
+
+If the juggler stops recording before either decision is final, the
+tracker can still see both balls in the same frames. It checks that one
+falls deeper while the other turns and stays level through the last
+frame. It keeps both reports if it sees the second ball start falling
+again. A slip that starts after recording stops is unknowable.
+
+At 25 fps the ball traveled far enough between frames that the tracker
+lost the descent into the hand. Paired mode now checks each long step
+against the speed and direction seen on an adjacent step of the same
+flight. This check needs one visible ball from the final approach
+through the decision. Once the hand turns back, the ball must hold
+its height within the variation measured on its earlier free flight.
+The check keeps the original report if the ball starts falling again.
+
+The simulated save, its mirror and a shorter start each went from two
+drops to one when stopped during the hold at 25 fps. If the detections
+go blank and recording continues, paired mode still reports two.
+Keeping the ball in sight gives one. The same short saves at 30 and
+60 fps still gave one. All 384 catch confirmations in 66 paired
+replays kept their fits, times and issue frames. Sampling
+the same motion at four offsets each at 24, 25, 26, 30 and 60 fps
+reduced false second drops from 12 to four in 20 holds. All 20 slips
+still counted as two losses. With small random shifts in the detected
+positions, only eight of 48 holds improved. All 48 slips retained
+both losses. A single low landing needs separate evidence. These
+simulations give no estimate of the effect on new performers.
+
+When both reports are pending at shutdown, one high estimate of the
+ball's center can make a steady grip look like another fall. After a
+fast descent, paired mode now checks that the ball has already
+reached that height during the hold. It must return to or above both
+its usual height and its height two frames earlier. The last downward
+step plus the scatter measured in flight must be smaller than a fall
+from rest over the shortest frame interval since contact. That keeps
+a camera slowdown from relaxing the check.
+
+On the same 48 simulated holds at 25 fps, false second reports fell
+from 40 to 37. All 48 slips kept both reports. All 576 catch
+confirmations kept their fits and times. A release too brief to
+distinguish from detector noise can still look like a hold. This
+result applies only to the simulation. Default matching is unchanged.
+
+If the juggler saves the second ball and lifts it to reset, the
+height change can also look like a second loss. When recording stops
+with both decisions pending, paired mode follows the ball from the
+descent through a short pause. It looks for a lift that is still
+speeding up in the last frame. A rebound normally slows as it rises.
+A gap, another visible ball on the approach or a new downward step
+keeps this check from removing the report.
+
+In 24 simulated lifts at six frame rates, false second drops fell
+from 24 to four. All four remaining cases were at 25 fps, where the
+lift slowed in the last interval. All 24 matched releases retained
+both drops. The 288 catch reports kept their original times. These
+are variations of one exercise with supplied detections. The change
+affects the final score in paired mode only. It does not advance a
+live warning or change the default counter.
+
+## A short fall after contact (#133)
+
+At a low frame rate, the ball can touch the hand and fall out of view
+in five sightings. A path starting at the first sighting can miss the
+last one. In a simulated 25 fps cascade with detections on alternate
+frames, the experimental persistent and paired matchers each credited
+11 catches and missed the drop. There were ten secure catches.
+
+When no single path has five sightings, both matchers now check
+for two four-frame paths that start near contact. They must agree on
+the same three intervening detections. The combined path still has to
+pass the speed, gravity and hand checks. The tracker looks for a ball
+stopping at either of the last two positions in case another ball
+supplied the fifth sighting.
+
+The simulation now gives ten catches and one drop. In a second version
+the juggler holds the ball at the fourth position while another ball
+passes below it. Skipping the extra stop check lost that catch. With
+the check, all 11 catches remain and there is no drop.
+
+Use `live --catch-matching paired` to combine this check with the
+[color check for a missed final catch](practice-results.md#when-two-different-colors-land-close-together).
+Starting the simulated video two seconds later changed the slip result
+from nine catches and no drop to eight catches and one drop. When the
+juggler resumed after the loss, all 16 catches in the next streak kept
+their estimates and confirmation times. These are variants of one
+simulation. A ball hidden in the hand can still make the association
+ambiguous. The default matcher is unchanged.
+
+## Correcting a score after the last frame
+
+Some drops become final only when the camera stops. During the last run,
+`d` has no effect and no further break follows. With `live --review-score`,
+the camera releases before the juggler adjusts the final practice score.
+
+In 40 simulated endings at five frame rates, the tracker reported one
+drop at shutdown in every case. Half were low saves and half were losses.
+Using the existing break controls gave 20 correct practice totals.
+A scripted `d` on each known save brought that to 40. The 200 automatic
+catch reports, their issue times and the automatic drop timelines stayed
+identical. The script knew which balls were saved. This measures whether
+a juggler can correct the score, and leaves automatic recognition untested
+beyond these cases.
+
+### Adding a drop the tracker missed (#133, #21)
+
+A loss can disappear from the saved score if the juggler stops before
+the next run. On one reviewed phone recording, three early stops all
+showed zero drops. The second gravity check discarded the falling
+ball's path. Later throws changed the estimated gravity enough for the
+same path to survive.
+
+A trial that looked for the ball bouncing at the bottom edge found the
+loss at two of the three stops. It also called a deliberate low throw a
+drop in a cropped view. Another ball could take over the path while the
+first was hidden in the hand. The automatic decision stays unchanged.
+
+With `live --review-score`, press `a` once on the final screen to add
+a missed drop. This edits the practice total after all pending decisions
+have settled. If a slip also earned a catch, correct that separately
+with `s` for the last run or `-` for the session total alone.
+
+### Passing an object of the same color (#135, #51)
+
+The registered-color detector fills small gaps in each color mask to keep
+a highlight from splitting one ball. That step can also join a ball to a
+strip on the wall or a passing sleeve. The result is too large to be a ball,
+even when the original image shows open space between the two.
+
+The experimental `balls propose --separate-neighbors` checks the original
+mask for a round component in that oversized region. It adds an observed
+position only between two confirmed positions with an unambiguous motion
+match. One added point cannot support another. The detector waits one
+extra frame when exporting these proposals.
+
+In simulated portrait and landscape passes with a one-pixel gap at the
+working resolution, this restored the missing apex position. A square
+patch at the same location failed the shape check. A moving round mark
+can still impersonate the ball. Two frames of missing evidence or actual
+contact can leave the gap open. Review the export before relying on
+a refitted path. Automatic counts and live color recovery use the original
+detector.

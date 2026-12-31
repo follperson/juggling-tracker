@@ -23,6 +23,40 @@ The report gives each run's time range, the number of fitted flights with enough
 
 The command reads the fitted arcs already saved by the analyzer. It requires six usable flights, coverage of at least 65% of the run's arc IDs, similar flight durations, overlap between successive flights, and regular spacing and alternating landings on at least 80% of adjacent pairs. Launch positions set the horizontal midpoint for each run. An endpoint near the midpoint stays unresolved. A named family needs clear geometry on at least 80% of usable flights. A family describes the observed throws. Ball count, exact siteswap, and changes of pattern within a run require additional evidence.
 
+## Watch the directions while you practice
+
+Keep the full throw and both hands in view and try a few high throws in the
+same direction with a low return the other way.
+
+```bash
+uv run juggletrack live 0 --pattern-motion
+```
+
+If the preview says **Recent: High right, low left**, the high throws moved
+to the right of the picture and the lower motion went back to the left.
+Mirroring the input reverses both directions. A carried ball can produce
+the same cue. It cannot tell you whether you released the ball or which
+exact pattern you performed.
+
+The cue needs three high throws and two visible returns. It can appear
+while the last high ball is still in the air. For that early preview,
+the tracker looks for a ball about halfway between the hands, traveling
+the same way as the previous high throw. Losing sight of the ball clears
+the early cue. Once the exchange is complete, the preview allows one
+missed frame. The directions disappear if nothing is clearly above the
+estimated hand line for two frames. They can also clear when the high
+ball suddenly disappears and the remaining balls barely move above the
+hands. To bring the cue back, the tracker checks how far the high ball
+traveled sideways in the time between sightings. A spare held right
+where the ball should reappear can still bring the directions back
+briefly. If the ball moves the right way for just one frame, the
+preview checks the next frame before treating the throw as underway
+again. This helps when a held ball appears to wobble. Moving your hands
+apart during a pause can still keep the old direction on screen.
+
+This experimental option requires the live display. It leaves the catch
+count, drop history and saved results unchanged.
+
 ## Find a high throw and a low return on replay
 
 When your high throws keep traveling one way and the ball comes back lower,
@@ -39,11 +73,14 @@ travel toward the right of the image and the lower motion travels left.
 Mirroring the video reverses the directions. A ball carried by hand can
 produce the same cue as a short toss.
 
-The tracker looks for two returns between overlapping high throws. It needs
-to see the low ball moving between a rising ball and a falling one. The cue
-spans the observed returns and can leave gaps. Starting mid-pattern or
-hiding a ball behind a hand can remove it. Later frames help establish the
-earlier motion, so use this to review a take after practice.
+The tracker looks for two returns between overlapping high throws. On the
+way into the middle, a fast low ball can pass directly below the falling
+ball. The tracker checks that it can see both of them and the rising high
+ball in that frame. The low ball must then move between the two high balls.
+
+The cue spans the observed returns and can leave gaps. Starting mid-pattern
+or hiding a ball behind a hand can remove it. Later frames help establish
+the earlier motion, so use this to review a take after practice.
 
 This option includes `--patterns`. During a highlight the directions take
 the place of the usual replay label. Add `--no-overlay` for just the times

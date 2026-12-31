@@ -369,3 +369,20 @@ def test_truncated_launches_do_not_bound_hand_height(miss_last):
     assert [d.arc_id for d in drops] == ([3] if miss_last else [])
     if miss_last:
         assert drops[0].t == pytest.approx(3 * 0.45 + 1.1)
+
+
+def test_reading_a_run_again_finds_the_drops_after_the_one_that_ended_it():
+    """The floor check reads the runs again after it has found another loss."""
+    arcs = [_make_floor_candidate(k, 0.5 * k, duration=1.1) for k in range(12)]
+    for k in (2, 8):
+        fall = _make_floor_candidate(k, 0.5 * k)
+        # The ball bounces low, a moment after it hit the floor.
+        bounce = Arc(id=20 + k, t_start=fall.t_end + 0.1, t_end=fall.t_end + 0.4, ay=1.0,
+                     by=-0.3, cy=0.92, bx=0.0, cx=0.5, n_points=9, rmse=0.01)
+        arcs[k] = fall
+        arcs.append(bounce)
+    throws, catches = derive_events(arcs, 0.65)
+    drops, runs = detect_drops(arcs, segment_runs(arcs, throws, catches, 0.65), 0.65)
+    assert [d.arc_id for d in drops] == [2, 8]
+    assert runs[0].end_t == drops[0].t
+    assert detect_drops(arcs, runs, 0.65) == (drops, runs)

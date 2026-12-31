@@ -5,13 +5,21 @@ this is the capture/display layer, mirroring video/reader.py's carve-out.
 """
 from __future__ import annotations
 
+import os
+import signal
+import subprocess
 import sys
 import time
+import traceback
 from collections import deque
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
+from statistics import median
+from time import perf_counter
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -22,11 +30,14 @@ from juggletrack.pipeline.draw import (
     draw_arc_tails,
     draw_detections,
     draw_hand_line,
-    draw_hud,
 )
 from juggletrack.pipeline.drop_timeline import DropTimeline
+from juggletrack.pipeline.framing import LeavingThrows, PictureRate, hands_too_low
+from juggletrack.pipeline.live_text import LatestStreak, dim_live_text, draw_live_text
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState, RunRecord
-from juggletrack.types import Arc, CatchEvent
+from juggletrack.practice.motion import MotionPreview
+from juggletrack.types import Arc, CatchEvent, Detection
+from juggletrack.video.recording import LiveRecording
 
 
 def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list[str]:
@@ -64,8 +75,8 @@ def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list
     if run_history:
         label = "primary history: " if hasattr(state, "supplemental_catches_total") else "history: "
         lines.append(label + ", ".join(str(c) for c in run_history[-5:]))
-    # Confirmations can arrive after a run closes. Keep the streak the
-    # juggler saw, and account for the difference only between runs.
+    # A catch that no saved streak holds yet counts in the total only. Account
+    # for the difference between runs, when the total is on screen.
     if not state.run_active and len(run_history) == state.runs_completed:
         total = getattr(state, "primary_catches_total", state.catches_total)
         other = total - sum(run_history)
@@ -82,22 +93,44 @@ class PracticeScore:
     """Keep practice adjustments separate from automatic confirmations."""
 
     primary_runs: tuple[RunRecord, ...] = ()
-    # None adjusts only the total. A run index stays put across late catches,
-    # another streak and a later undo.
-    _edits: list[int | None] = field(default_factory=list)
+    # The hand line of each streak, by its place in primary_runs. A streak that
+    # only the last analysis finds has none.
+    hand_lines: dict[int, float] = field(default_factory=dict)
+    # The fewest pictures a second that a webcam gave over ten seconds. None for a file
+    # and for a session too short to tell.
+    slowest_rate: float | None = None
+    # Integers address a specific primary run. Total-only edits and streak
+    # edits share a single undo order, even across breaks.
+    _edits: list[int | Literal["catch", "drop", "add_drop"]] = field(default_factory=list)
 
     @property
     def removed(self) -> int:
-        return len(self._edits)
+        """Number of catches removed, including streak corrections."""
+        return len(self._edits) - self.removed_drops - self.added_drops
+
+    @property
+    def removed_drops(self) -> int:
+        return self._edits.count("drop")
+
+    @property
+    def added_drops(self) -> int:
+        return self._edits.count("add_drop")
+
+    @property
+    def has_drop_edits(self) -> bool:
+        return bool(self.removed_drops or self.added_drops)
+
+    def drop_total(self, state: RealtimeState) -> int:
+        return state.drops_total + self.added_drops - self.removed_drops
 
     @property
     def primary_run_catches(self) -> list[int] | None:
         """Practice counts in primary record order, only for streak edits."""
-        if not any(index is not None for index in self._edits):
+        if not any(isinstance(index, int) for index in self._edits):
             return None
         counts = [run.catches for run in self.primary_runs]
         for index in self._edits:
-            if index is not None:
+            if isinstance(index, int):
                 counts[index] -= 1
         return counts
 
@@ -106,21 +139,26 @@ class PracticeScore:
             return False
         return self._edits.count(len(self.primary_runs) - 1) < self.primary_runs[-1].catches
 
-    def handle_key(self, key: int, state: RealtimeState) -> None:
+    def handle_key(self, key: int, state: RealtimeState, *, final: bool = False) -> None:
         if state.run_active:
             return
         if key == ord("u") and self._edits:
             self._edits.pop()
+        elif key == ord("a") and final:
+            # A break can still have a late confirmation waiting to arrive.
+            self._edits.append("add_drop")
+        elif key == ord("d") and self.drop_total(state) > 0:
+            self._edits.append("drop")
         elif self.removed < state.catches_total:
             if key == ord("-"):
-                self._edits.append(None)
+                self._edits.append("catch")
             elif key == ord("s") and self._can_adjust_last():
                 self._edits.append(len(self.primary_runs) - 1)
 
     def remove_hint(self) -> str:
         if self._can_adjust_last():
-            return "[-] total -1  [s] last primary run & total -1"
-        return "[-] total -1"
+            return "[-] catch -1  [s] last primary run & total -1"
+        return "[-] catch -1"
 
     def hint(self, state: RealtimeState) -> str:
         if state.run_active or not state.catches_total:
@@ -128,7 +166,81 @@ class PracticeScore:
         if not self.removed:
             return self.remove_hint()
         score = state.catches_total - self.removed
-        return f"Practice {score}  [u] undo"
+        return f"Practice {score} catches"
+
+    def hints(self, state: RealtimeState) -> list[str]:
+        if state.run_active:
+            return []
+        lines = []
+        if self._edits:
+            kind = "drop" if self._edits[-1] in ("drop", "add_drop") else "catch"
+            lines.append(f"[u] undo {kind} edit")
+        if self.has_drop_edits:
+            lines.append(f"Practice drops {self.drop_total(state)}")
+        if self.drop_total(state) > 0:
+            lines.append("[d] drop -1")
+        if catch_hint := self.hint(state):
+            lines.append(catch_hint)
+            if 0 < self.removed < state.catches_total:
+                lines.append(self.remove_hint())
+        return lines
+
+
+def _score_view(practice: PracticeScore, state: RealtimeState) -> np.ndarray:
+    """Show the editable totals alongside the automatic count after capture stops."""
+    image = np.full((356, 720, 3), (38, 29, 22), dtype=np.uint8)
+    white, muted, mint = (248, 245, 239), (190, 175, 158), (182, 230, 108)
+
+    def text(x, y, message, scale=.58, color=white, thickness=1):
+        cv2.putText(image, message, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color,
+                    thickness, cv2.LINE_AA)
+
+    text(32, 43, "Practice score", .84, thickness=2)
+    text(549, 42, "[Enter] Done", color=mint)
+    catches = state.catches_total - practice.removed
+    drops = practice.drop_total(state)
+    for x, label, value, original in (
+        (32, "Catches", catches, state.catches_total),
+        (380, "Drops", drops, state.drops_total),
+    ):
+        text(x, 94, label, .68)
+        text(x, 154, str(value), 1.65, mint, 3)
+        text(x, 187, f"Automatic {original}", color=muted)
+    counts = practice.primary_run_catches or [r.catches for r in practice.primary_runs]
+    if counts:
+        text(32, 232, f"Primary runs    Last {counts[-1]}    Best {max(counts)}")
+    cv2.line(image, (32, 254), (688, 254), (91, 73, 60))
+    if catches:
+        text(32, 290, "[-] Remove a catch")
+        if counts and counts[-1]:
+            text(32, 328, "[s] Last run and total -1")
+    text(380, 290, "[a] Add a missed drop")
+    if drops:
+        text(380, 328, "[d] Remove a drop")
+    if practice.removed or practice.has_drop_edits:
+        text(494, 232, "[u] Undo last edit", color=mint)
+    return image
+
+
+def _review_score(practice: PracticeScore, state: RealtimeState, stop: SessionStop | None = None) -> None:
+    """Use the break controls on the final score, including late confirmations."""
+    title = "juggletrack score"
+    try:
+        cv2.imshow(title, _score_view(practice, state))
+        while stop is None or not stop.requested:
+            key = cv2.waitKey(50) & 0xFF
+            if key in (10, 13, 27) or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
+                break
+            if key in (ord("a"), ord("d"), ord("s"), ord("-"), ord("u")):
+                practice.handle_key(key, state, final=True)
+                cv2.imshow(title, _score_view(practice, state))
+    except cv2.error as exc:
+        print(f"warning: practice score window unavailable ({exc})", file=sys.stderr)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        with suppress(cv2.error, KeyboardInterrupt):
+            cv2.destroyWindow(title)
 
 
 # Consecutive failed reads a webcam is allowed before it counts as gone: a
@@ -138,6 +250,64 @@ _WEBCAM_READ_RETRIES = 3
 
 class SourceOpenError(ValueError):
     """The capture could not open the source."""
+
+
+# `uv run` can pass a signal on, so one key press may arrive twice.
+_REPEAT_S = 1.0
+
+
+class SessionStop:
+    """Ends a live session early and keeps what it counted.
+
+    The first Ctrl-C, SIGTERM or closed terminal sets ``requested``. The loop then ends
+    after the current picture, so nothing interrupts the counter halfway. Repeats within
+    a second belong to the same request. A later one raises KeyboardInterrupt, the way
+    out of a hang, unless that is inside a single call of a C library. After
+    ``forgive_one`` the next signal counts as the first again.
+    """
+
+    def __init__(self) -> None:
+        self.requested = False
+        # The error that ended the loop, until ``raise_error``.
+        self.error: Exception | None = None
+        self._pressed = False
+        self._quiet_until = 0.0
+
+    def _on_signal(self, _signum, _frame) -> None:
+        again = self._pressed
+        if again and time.monotonic() < self._quiet_until:
+            return
+        self.requested = self._pressed = True
+        self._quiet_until = time.monotonic() + _REPEAT_S
+        if again:
+            raise KeyboardInterrupt
+
+    def forgive_one(self) -> None:
+        """Take the next signal as a first one, so that it does not interrupt the saving."""
+        self._pressed = False
+
+    def raise_error(self) -> None:
+        """Raise the error that ended the loop, if any. Call this once the session is saved."""
+        error, self.error = self.error, None
+        if error is not None:
+            raise error
+
+    @contextmanager
+    def on_signals(self) -> Iterator[None]:
+        previous = {}
+        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            number = getattr(signal, name, None)  # Windows has no SIGHUP.
+            # nohup and background jobs ignore a signal on purpose.
+            if number is not None and signal.getsignal(number) != signal.SIG_IGN:
+                previous[number] = signal.signal(number, self._on_signal)
+        try:
+            yield
+        finally:
+            for number, handler in previous.items():
+                signal.signal(number, handler)
+            if self.error is not None:
+                # A later error ended the command. Python shows only that one.
+                traceback.print_exception(self.error)
 
 
 class SetupCancelled(Exception):
@@ -154,33 +324,94 @@ def _warmup_frame(frame: np.ndarray) -> np.ndarray:
     return cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
 
 
-def _replay_view(frame: np.ndarray) -> np.ndarray:
-    """Keep text below the picture so neither edge of the throw is obscured."""
-    lines = ("Replay 0.5x   P live", "R reset   SPACE start   Q quit")
+_OUTSIDE_CAMERA = (183, 92, 24)
+
+
+def _ball_detail(frame: np.ndarray, detections: list[Detection]) -> np.ndarray | None:
+    """Keep a small source crop even if zoom is first requested during replay."""
+    # Multiple proposals can describe one ball. The pane shows the
+    # detector's first choice, never a second opinion on framing.
+    if not detections:
+        return None
+    ball = max(detections, key=lambda d: d.confidence)
+    if not (0 <= ball.x <= 1 and 0 <= ball.y <= 1 and 0 < ball.confidence <= 1):
+        return None
+    if sum(d.confidence == ball.confidence for d in detections) > 1:
+        return None
+    h, w = frame.shape[:2]
+    x = min(round(ball.x * w), w - 1)
+    y = min(round(ball.y * h), h - 1)
+    # Keep the detection centered. Moving the crop inwards at an edge
+    # would make it hard to tell which part of a throw left the picture.
+    left, top = max(0, x - 64), max(0, y - 64)
+    right, bottom = min(w, x + 64), min(h, y + 64)
+    patch = np.full((128, 128, 3), _OUTSIDE_CAMERA, dtype=frame.dtype)
+    patch[64 + top - y:64 + bottom - y, 64 + left - x:64 + right - x] = frame[top:bottom, left:right]
+    return patch
+
+
+def _with_ball_detail(view: np.ndarray, patch: np.ndarray | None) -> np.ndarray:
+    """Show native camera pixels beside the unchanged whole-throw view."""
+    height, width = view.shape[:2]
+    shown = cv2.copyMakeBorder(view, 0, max(0, 332 - height), 0, 280, cv2.BORDER_CONSTANT)
+    panel = shown[:, width:]
+    panel[:] = (32, 29, 26)
     font = cv2.FONT_HERSHEY_SIMPLEX
-    width = frame.shape[1]
-    label_width = max(cv2.getTextSize(line, font, 1, 1)[0][0] for line in lines)
-    scale = min(.7, .94 * width / label_width)
+    white = (240, 240, 240)
+    cv2.putText(panel, "Top detection   2x", (12, 25), font, .62, white, 1, cv2.LINE_AA)
+    if patch is None:
+        cv2.putText(panel, "No clear detection", (24, 171), font, .55, white, 1, cv2.LINE_AA)
+    else:
+        panel[38:294, 12:268] = cv2.resize(patch, (256, 256), interpolation=cv2.INTER_NEAREST)
+        panel[307:321, 12:34] = _OUTSIDE_CAMERA
+        cv2.putText(panel, "Outside camera view", (44, 320), font, .55, white, 1, cv2.LINE_AA)
+    return shown
+
+
+def _setup_view(
+    frame: np.ndarray, hint: str | None = None, *, held: str | None = None
+) -> np.ndarray:
+    """Show the entire throw at the same size in warm-up and replay."""
+    controls = "P replay   R reset   SPACE start   Q quit"
+    if hint is None:
+        lines = (
+            f"{held or 'Replay   0.5x'}   Z zoom",
+            "J previous frame   K next frame",
+            "P live   R reset   SPACE start   Q quit",
+        )
+    else:
+        lines = ("Setup   Toss one ball   Z zoom", hint, controls)
+
+    # Size both footers from the longest row so P never resizes the window.
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    height, width = frame.shape[:2]
+    scale = min(.8, .94 * width / cv2.getTextSize(controls, font, 1, 1)[0][0])
     line_height = max(18, round(40 * scale))
-    view = cv2.copyMakeBorder(frame, 0, 2 * line_height, 0, 0, cv2.BORDER_CONSTANT)
+    view = cv2.copyMakeBorder(frame, 0, len(lines) * line_height, 0, 0, cv2.BORDER_CONSTANT)
     for i, line in enumerate(lines, 1):
-        y = frame.shape[0] + i * line_height - line_height // 4
-        cv2.putText(view, line, (int(width * .03), y), font, scale, (255, 255, 255), 1, cv2.LINE_AA)
+        y = height + i * line_height - line_height // 4
+        color = (160, 230, 255) if i == 2 else (235, 235, 235)
+        cv2.putText(view, line, (int(width * .03), y), font, scale, color, 1, cv2.LINE_AA)
     return view
 
 
-def _camera_setup(cap, detector: BallDetector) -> None:
-    from juggletrack.pipeline.framing import FramingCheck
+def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) -> None:
+    from juggletrack.pipeline.framing import SETUP_REPLAY_S, FramingCheck
 
     check = FramingCheck()
     # Two seconds at up to 60 Hz. Only the optional warm-up owns this history.
-    history: deque[tuple[float, np.ndarray]] = deque(maxlen=121)
+    history: deque[tuple[float, np.ndarray, np.ndarray | None]] = deque(maxlen=121)
+    zoom = False
     replay = False
+    cursor = 0
+    paused = False
     playback_origin = None
     start = time.monotonic()
     idx = 0
     read_retries_left = _WEBCAM_READ_RETRIES
     while True:
+        if stop is not None and stop.requested:
+            raise SetupCancelled("Setup cancelled")
         ok, frame = cap.read()
         if not ok:
             if read_retries_left > 0:
@@ -193,27 +424,28 @@ def _camera_setup(cap, detector: BallDetector) -> None:
             # Continue reading the camera. Space must always start practice
             # on the next fresh frame, including halfway through playback.
             if playback_origin is None:
-                playback_origin = (history[0][0], t)
-            first, started = playback_origin
-            target = first + (t - started) / 2
-            while len(history) > 1 and history[1][0] <= target:
-                history.popleft()
-            preview = _replay_view(history[0][1])
+                playback_origin = (history[cursor][0], t)
+            if not paused:
+                first, started = playback_origin
+                target = first + (t - started) / 2
+                # Keep every buffered frame reachable even if a slow camera
+                # read skips a frame during automatic playback.
+                while cursor + 1 < len(history) and history[cursor + 1][0] <= target:
+                    cursor += 1
+            _, overview, patch = history[cursor]
+            held = f"Paused   {cursor + 1}/{len(history)}" if paused else None
+            preview = _setup_view(overview, held=held)
         else:
-            while history and t - history[0][0] > 2:
+            while history and t - history[0][0] > SETUP_REPLAY_S:
                 history.popleft()
-            history.append((t, _warmup_frame(frame)))
-            message = check.preview(frame, t, detector.detect(frame, idx, t))
-            preview = frame.copy()
-            lines = ("Setup: toss one ball repeatedly", message, "P replay   R reset   SPACE start   Q quit")
-            font = cv2.FONT_HERSHEY_SIMPLEX
-            width = max(cv2.getTextSize(line, font, 1, 2)[0][0] for line in lines)
-            h, w = preview.shape[:2]
-            scale = min(w * .94 / width, h / 160)
-            for i, line in enumerate(lines, 1):
-                pos = (int(w * .03), int(i * 36 * scale))
-                for color, thickness in [((0, 0, 0), 4), ((255, 255, 255), 1)]:
-                    cv2.putText(preview, line, pos, font, scale, color, thickness, cv2.LINE_AA)
+            overview = _warmup_frame(frame)
+            detections = detector.detect(frame, idx, t)
+            patch = _ball_detail(frame, detections)
+            history.append((t, overview, patch))
+            message = check.preview(frame, t, detections)
+            preview = _setup_view(overview, message)
+        if zoom:
+            preview = _with_ball_detail(preview, patch)
         idx += 1
         try:
             cv2.imshow("juggletrack live", preview)
@@ -224,15 +456,43 @@ def _camera_setup(cap, detector: BallDetector) -> None:
             return
         if key in (ord("q"), ord("Q"), 27):
             raise SetupCancelled("Setup cancelled")
+        if key in (ord("z"), ord("Z")):
+            zoom = not zoom
         toggle = key in (ord("p"), ord("P"))
         if toggle and not replay:
             replay = True
-        elif key in (ord("r"), ord("R")) or (replay and (toggle or len(history) == 1)):
+            # Start with the new view. J can still step back across the move.
+            cursor = check.replay_start(history)
+            # One new picture would otherwise flash past in a single tick.
+            paused = cursor > 0 and cursor == len(history) - 1
+        elif replay and key in (ord("j"), ord("J"), ord("k"), ord("K")):
+            paused = True
+            delta = -1 if key in (ord("j"), ord("J")) else 1
+            cursor = min(len(history) - 1, max(0, cursor + delta))
+        elif key in (ord("r"), ord("R")) or (
+            replay and (toggle or (not paused and cursor == len(history) - 1))
+        ):
             # A camera adjustment during replay invalidates earlier guidance.
             check = FramingCheck()
             history.clear()
             playback_origin = None
             replay = False
+
+
+def _keep_screen_on() -> subprocess.Popen | None:
+    """macOS turns the display off when nobody touches a key, as in a long practice.
+    The helper also ends by itself with this process."""
+    try:
+        return subprocess.Popen(["/usr/bin/caffeinate", "-d", "-w", str(os.getpid())])
+    except OSError:
+        return None
+
+
+def _print_hint(message: str) -> None:
+    """Print a hint. When nobody reads stderr any more, for example after Ctrl-C
+    with ``2>&1 | tee``, the hint is lost and the session goes on."""
+    with suppress(OSError):
+        print(f"hint: {message}", file=sys.stderr)
 
 
 def run_live(
@@ -253,12 +513,20 @@ def run_live(
     color_support_evidence: dict | None = None,
     color_preview=None,
     practice: PracticeScore | None = None,
+    review_score: bool = False,
+    check_floor_y: float | None = None,
     check_framing: bool = False,
     preview_catches: bool = False,
+    pattern_motion: bool = False,
+    stop: SessionStop | None = None,
+    recording: LiveRecording | None = None,
 ) -> tuple[RealtimeState, float]:
     """Run the realtime engine over a webcam (``source: int``) or file
     (``source: str``) until the stream ends, ``max_frames`` is reached,
     the user presses Ctrl-C, or (when ``display``) the user presses ``q``.
+
+    With ``stop``, a request there ends the session too. An error after the
+    first counted frame is then stored in ``stop.error`` instead of raised.
 
     Returns ``(final_state, mean_processing_fps)`` -- ``final_state`` comes
     from ``RealtimeAnalyzer.finalize()`` so a run still open at the last
@@ -267,6 +535,10 @@ def run_live(
     frame-to-frame intervals can carry residual cap-open/backend-init
     latency and would otherwise drag a from-the-start mean down.
     """
+    if check_floor_y is not None and not 0 < check_floor_y < 1:
+        raise ValueError("check_floor_y must be strictly between 0 and 1")
+    if review_score and (not display or practice is None):
+        raise ValueError("score review requires a display and a practice score")
     if learn_colors_for is not None and (recovery_profiles or recovery_after):
         raise ValueError("learn_colors_for cannot be combined with explicit color profiles or activation")
     if color_preview is not None and not recovery_profiles and learn_colors_for is None:
@@ -291,12 +563,26 @@ def run_live(
     expected_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) if is_file else 0
 
     if drop_timeline is not None:
+        if check_floor_y is not None:
+            drop_timeline.report["check_floor_y"] = check_floor_y
         drop_timeline.report.update(
             file_fps_metadata=fps_meta if is_file else None,
             expected_file_frames=expected_frames if is_file else None,
         )
     analyzer = RealtimeAnalyzer(config)
     analyzer.preview_catches = preview_catches
+    analyzer.preview_motion = pattern_motion
+    paired = None
+    use_paired = config is not None and config.catch_matching == "paired"
+    if use_paired or check_floor_y is not None:
+        from juggletrack.pipeline.paired_landing import PairedLanding
+
+        paired = PairedLanding(analyzer.cfg)
+        if use_paired:
+            analyzer.check_parallel = paired.recover
+            analyzer.check_fall = paired.fall.continues
+        if check_floor_y is not None:
+            analyzer.check_lift = partial(paired.lifted, floor=check_floor_y)
     color = None
     if recovery_profiles:
         from juggletrack.pipeline.live_color import LiveColorRecovery
@@ -311,7 +597,35 @@ def run_live(
     frame_ts: list[float] = []
     fps_ema = 0.0
     run_history: list[int] = []
-    best_run = 0
+    leaving = LeavingThrows()
+    motion = MotionPreview() if pattern_motion else None
+    framing_hint = ""
+    framing_hint_t = 0.0
+    pictures = PictureRate()
+    got = perf_counter()
+    printed_hints: set[str] = set()
+    latest_streak = LatestStreak()
+    # For the large text. A hint stays until the next streak, so it does not flicker.
+    hints: set[str] = set()
+    records: tuple[RunRecord, ...] = ()
+    # The hand line in every frame of the running streak.
+    hand_lines: list[float] = []
+    hands_low = False
+
+    def judge_hands() -> bool:
+        """Whether the streak that just closed had its hands too low. The first says so."""
+        records = analyzer.run_records
+        line = median(hand_lines)
+        hand_lines.clear()
+        if practice is not None:
+            practice.hand_lines[len(records) - 1] = line
+        low = hands_too_low(line, records[-1].catches)
+        if low and "bottom" not in printed_hints:
+            printed_hints.add("bottom")
+            _print_hint("your hands are close to the lower edge of the picture, so a dropped "
+                        "ball can fall out of it unseen: step back")
+        return low
+
     stream_ended = False
     stop_reason = "source_end"
     last_frame_idx: int | None = None
@@ -340,7 +654,8 @@ def run_live(
                           and last_frame_idx < len(native_pts) else None)
             catch_events.append(dict(
                 estimated_event_t=event.t, x=event.x, hand_line_y=hand_line, fit=arc.model_dump(),
-                **({"evidence_source": catch_source} if color is not None or learner is not None else {}),
+                **({"evidence_source": "paired_landing"} if paired and paired.recovered is arc else
+                   {"evidence_source": catch_source} if color is not None or learner is not None else {}),
                 frame_idx=last_frame_idx, state_t=last_feed_t, phase=phase, clock_mode=clock_mode,
                 source_pts_s=source_pts,
                 source_session_t=(source_pts - native_pts[0] if source_pts is not None else None),
@@ -396,16 +711,25 @@ def run_live(
     # File sources never retry: a file read failure is end-of-stream or
     # corruption, not a transient hiccup.
     read_retries_left = _WEBCAM_READ_RETRIES
+    screen = _keep_screen_on() if display and not is_file and sys.platform == "darwin" else None
     try:
         if check_framing:
             try:
-                _camera_setup(cap, detector)
+                _camera_setup(cap, detector, stop)
             except KeyboardInterrupt as exc:
                 raise SetupCancelled("Setup cancelled") from exc
         while True:
+            if stop is not None and stop.requested:
+                if not frame_ts:
+                    raise SetupCancelled("Stopped before the first picture")
+                stop_reason = "keyboard_interrupt"
+                break
             if max_frames is not None and idx >= max_frames:
                 stop_reason = "max_frames"
                 break
+            # A read that fails and is tried again is part of the wait.
+            if read_retries_left == _WEBCAM_READ_RETRIES:
+                asked = perf_counter()
             ok, frame = cap.read()
             if not ok:
                 if not is_file and read_retries_left > 0:
@@ -414,6 +738,7 @@ def run_live(
                 stream_ended = True
                 break
             read_retries_left = _WEBCAM_READ_RETRIES
+            worked, got = asked - got, perf_counter()
             now_wall = time.monotonic()
             if t_wall0 is None:
                 # Anchor AFTER the first successful read, not before
@@ -446,6 +771,9 @@ def run_live(
             else:
                 t = now_wall - t_wall0
 
+            if recording is not None:
+                # Nothing is drawn on the picture yet. A file can wait, a webcam cannot.
+                recording.add(frame, idx, t, wait=is_file)
             dets = detector.detect(frame, idx, t)
             last_frame_idx = idx
             last_feed_t = t
@@ -465,6 +793,8 @@ def run_live(
                 color = learner.recovery
             if color_preview is not None and color is not None:
                 color.preview = color_preview
+            if paired is not None:
+                paired.observe(frame, t, idx)
             state = analyzer.feed(dets, t)
             if color is not None:
                 catch_source = "registered_color_cohort"
@@ -485,19 +815,12 @@ def run_live(
                     source_pts_s=drop_pts,
                 )
 
-            if state.runs_completed > len(run_history):
+            if state.runs_completed:
+                # Read every record again: a closed streak can still gain a catch.
                 records = analyzer.run_records
                 if practice is not None:
                     practice.primary_runs = records
-                for run in records[len(run_history):]:
-                    run_history.append(run.catches)
-                    best_run = max(best_run, run.catches)
-
-            draw_hand_line(frame, state.hand_line_y)
-            if dets:
-                verified = assign_detections(dets, state.window_arcs)
-                draw_detections(frame, [d for d, a in zip(dets, verified) if a != -1])
-            draw_arc_tails(frame, state.window_arcs, t)
+                run_history = [run.catches for run in records]
 
             # HUD fps is an EMA of INSTANTANEOUS per-frame fps (reflects a
             # recent slowdown/speedup quickly); the warmup-corrected mean
@@ -515,23 +838,80 @@ def run_live(
             if state.run_active and run_history:
                 shown = state.model_copy(update={"catches_current_run": analyzer.current_streak})
             hud = _hud_lines(shown, run_history, fps_ema)
+            if state.run_active:
+                hints.clear()
+            if recording is not None:
+                if recording.error is None:
+                    hud[0] = f"REC  {hud[0]}"
+                else:
+                    hud.append("Not recording, still counting")
+                    hints.add("not recording")
+                    if "recording" not in printed_hints:
+                        printed_hints.add("recording")
+                        _print_hint(f"the video is not being saved: {recording.error}. The count goes on")
             if preview_catches:
                 label = "Pending primary catches" if color is not None else "Pending catches"
                 hud.insert(1, f"{label}: {len(analyzer.pending_catch_times)}")
             if run_history and not state.run_active:
-                hud.append(f"Best primary run: {best_run} catches")
+                hud.append(f"Best primary run: {max(run_history)} catches")
             if display and practice is not None:
-                if hint := practice.hint(state):
-                    hud.insert(1, hint)
-                    if 0 < practice.removed < state.catches_total:
-                        hud.insert(2, practice.remove_hint())
+                hud[1:1] = practice.hints(state)
                 if counts := practice.primary_run_catches:
                     recent = ", ".join(str(c) for c in counts[-5:])
                     hud.append(f"Practice runs: {recent}  best {max(counts)}")
             if color_preview is not None:
                 hud.append(f"Tentative color catches: {color_preview.pending}")
-            for i, line in enumerate(hud):
-                draw_hud(frame, line, y=24 + 24 * i)
+            if motion is not None:
+                cue = analyzer.motion_cue if state.run_active else None
+                if label := motion.label(cue, t, dets, analyzer.cfg.analyze):
+                    hud.append(f"Recent: {label}")
+            if edge := leaving.feed(t, dets):
+                if edge not in printed_hints:
+                    printed_hints.add(edge)
+                    _print_hint(f"throws leave the picture at the {edge}, which can cost "
+                                "catches: step back")
+                framing_hint = f"Throws leave at the {edge}: step back"
+                framing_hint_t = t
+            # Only in the break after those throws, when the juggler can act on it.
+            last_start = records[-1].start_t if state.runs_completed else 0.0
+            if framing_hint and not state.run_active and framing_hint_t >= last_start:
+                hud.append(framing_hint)
+                hints.add("step back")
+            if state.run_active:
+                hand_lines.append(state.hand_line_y)
+            else:
+                if hand_lines:
+                    hands_low = judge_hands()
+                if hands_low:
+                    hud.append("Hands low, a drop can go unseen: step back")
+                    hints.add("step back")
+            # The speed of a file replay does not change its count.
+            if not is_file and (few := pictures.feed(t, worked)):
+                start, advice, hint = {
+                    "computer": ("this computer is too busy and counts only", "close other programs",
+                                 "close apps"),
+                    "camera": ("the camera sends only", "add light", "add light"),
+                    "unclear": ("the counter gets only", "close other programs first, then add light",
+                                "close apps"),
+                }[few.cause]
+                if few.cause not in printed_hints:
+                    printed_hints.add(few.cause)
+                    _print_hint(f"{start} {few.per_second:.0f} pictures a second, which can cost "
+                                f"catches and drops: {advice}")
+                if not state.run_active:
+                    hud.append(f"Only {few.per_second:.0f} pictures a second: {advice}")
+                    hints.add(hint)
+            large = latest_streak.feed(
+                t, shown.catches_current_run, records,
+                corrected=practice.primary_run_catches if practice is not None else None, hints=hints)
+            # High throws share the top with the text: dim first, so their marks stay bright.
+            dim_live_text(frame, large, hud)
+            draw_hand_line(frame, state.hand_line_y)
+            if dets:
+                verified = assign_detections(dets, state.window_arcs)
+                draw_detections(frame, [d for d, a in zip(dets, verified) if a != -1])
+            draw_arc_tails(frame, state.window_arcs, t)
+            draw_live_text(frame, large, hud)
 
             if on_state is not None:
                 on_state(state, frame)
@@ -555,19 +935,34 @@ def run_live(
                     )
                     display = False
                     quit_pressed = False
+                    if screen is not None:
+                        screen.kill()
                 if quit_pressed:
                     stop_reason = "quit_key"
                     break
             idx += 1
     except KeyboardInterrupt:
         stop_reason = "keyboard_interrupt"
+    except Exception as exc:
+        if stop is None or not frame_ts:
+            raise
+        stop_reason = "error"
+        stop.error = exc
     finally:
-        cap.release()
+        # A slow camera invites another Ctrl-C, which must not cost the session.
+        with suppress(KeyboardInterrupt):
+            cap.release()
         if display:
             # OpenCV without window support raises here, which would replace
             # whatever error is already ending the session.
-            with suppress(cv2.error):
+            with suppress(cv2.error, KeyboardInterrupt):
                 cv2.destroyAllWindows()
+        if screen is not None:
+            with suppress(KeyboardInterrupt):
+                screen.kill()
+                screen.wait()
+        if stop is not None:
+            stop.forgive_one()
         # A file whose reads failed well short of its own reported frame
         # count likely hit a decode problem partway through, not a clean
         # end-of-stream. 90%: tolerates a handful of trailing frames a
@@ -594,8 +989,11 @@ def run_live(
         mean_fps = 0.0
     phase = "finalize"
     final = analyzer.finalize()
+    if hand_lines:
+        judge_hands()
     if practice is not None:
         practice.primary_runs = analyzer.run_records if final.runs_completed else ()
+        practice.slowest_rate = pictures.slowest
     if color is not None:
         catch_source = "registered_color_cohort"
         for event, arc, hand in color.finalize(last_feed_t):
@@ -624,4 +1022,9 @@ def run_live(
         if is_file and stream_ended and expected_frames > 0 and idx < 0.9 * expected_frames:
             stop_reason = "short_read"
         drop_timeline.finish(final, stop_reason=stop_reason, frames_processed=len(frame_ts))
+    if (review_score and display and practice is not None
+            and frame_ts and stop_reason not in ("keyboard_interrupt", "error")):
+        _review_score(practice, final, stop)
+        if stop is not None:
+            stop.forgive_one()
     return final, mean_fps

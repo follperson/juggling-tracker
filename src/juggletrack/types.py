@@ -52,12 +52,20 @@ class Arc(BaseModel):
     # Time the video confirmed a continuous descent and rest on the floor.
     floor_rest_t: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
+    # Set if the boxes showed the ball falling freely past the hand after this
+    # flight ended there: the last time they did, and where the ball then was.
+    # The flight is then a miss.
+    missed_fall_t: float | None = Field(default=None, allow_inf_nan=False)
+    missed_fall_x: float | None = Field(default=None, allow_inf_nan=False)
+    missed_fall_y: float | None = Field(default=None, allow_inf_nan=False)
+
     @model_serializer(mode="wrap")
     def _serialize_arc(self, handler: SerializerFunctionWrapHandler) -> dict:
         """Leave optional carry evidence out of an ordinary flight, so every value
         a saved arc holds is a number."""
         data = handler(self)
-        for name in ("carry_fit_start_y", "carry_fit_end_y", "returned_to_hand_t", "floor_rest_t"):
+        for name in ("carry_fit_start_y", "carry_fit_end_y", "returned_to_hand_t", "floor_rest_t",
+                     "missed_fall_t", "missed_fall_x", "missed_fall_y"):
             if data.get(name, 0.0) is None:
                 del data[name]
         return data
@@ -68,6 +76,10 @@ class Arc(BaseModel):
 
     def reached_floor(self, rules: int) -> bool:
         return rules == 4 and self.floor_rest_t is not None and self.floor_rest_t > self.t_end
+
+    def fell_past_hand(self, rules: int) -> bool:
+        """The video evidence of a low save outranks the boxes."""
+        return self.missed_fall_t is not None and not self.has_controlled_return(rules)
 
     def peer_hand_heights(self) -> tuple[float, float]:
         """Heights at which this arc's first and last observations place a hand."""
@@ -128,6 +140,37 @@ class DropEvent(BaseModel):
     signals: list[str] = Field(default_factory=list)
 
 
+class StreakStats(BaseModel):
+    """How even the throws of one streak were (practice.streak_stats explains the measures).
+
+    Each difference has a margin. One below it can be chance, or the juggler walking.
+    """
+
+    # One-based position of the streak in SessionResult.runs.
+    run_number: int
+    # Flights the numbers come from. A false flight can raise it above throws_expected.
+    throws_used: int
+    # Beats between the first and the last throw used. A throw that was not
+    # found leaves a beat without a throw.
+    throws_expected: int
+    throws_per_s: float
+    # Height the picture shows at the balls, from their fall.
+    picture_height_m: float
+    # Typical difference between the tops of neighboring throws to one side. When
+    # left_minus_right_cm is None, it can include a difference between the sides.
+    height_change_cm: float
+    # Tops in the last third of the streak minus tops in the first third. None
+    # when a third misses too many throws. The margin grows when the juggler moves
+    # toward or away from the camera.
+    climb_cm: float | None = None
+    climb_margin_cm: float | None = None
+    # Tops of the throws that land left of the juggler's middle, as seen in the
+    # picture, minus those that land right of it. None when the throws do not
+    # clearly land on the two sides in turn.
+    left_minus_right_cm: float | None = None
+    left_minus_right_margin_cm: float | None = None
+
+
 class Run(BaseModel):
     start_t: float
     end_t: float
@@ -162,6 +205,23 @@ class ColorRecoveredRun(Run):
     hand_line_y: float
 
 
+class PartStreak(BaseModel):
+    """A streak that a part of a recording shows when it is counted alone."""
+    start_t: float
+    end_t: float
+    catches: int
+
+
+class UncountedPart(BaseModel):
+    """A part of a recording that shows clearly more catches when it is counted alone."""
+    start_t: float
+    end_t: float
+    # Shown when the part is counted alone.
+    catches: int
+    # Empty in files saved before this field existed.
+    streaks: list[PartStreak] = Field(default_factory=list)
+
+
 class SessionResult(BaseModel):
     schema_version: str = SCHEMA_VERSION
     runs: list[ColorRecoveredRun | Run] = Field(default_factory=list)
@@ -169,7 +229,20 @@ class SessionResult(BaseModel):
     arcs: list[Arc] = Field(default_factory=list)
     hand_line_y: float = 0.0
     catches: list[TimedCatch] | None = None
+    # The streaks with enough throws to measure. None when nobody measured them.
+    streak_stats: list[StreakStats] | None = None
+    # None without any.
+    uncounted: list[UncountedPart] | None = None
     meta: dict[str, float | int | str] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def _serialize_session(self, handler: SerializerFunctionWrapHandler) -> dict:
+        """Leave absent streak stats and uncounted parts out, so a result without them is saved as before."""
+        data = handler(self)
+        for name in ("streak_stats", "uncounted"):
+            if data.get(name, 0) is None:
+                del data[name]
+        return data
 
 
 def run_hand_line(run: Run, session_height: float) -> float:

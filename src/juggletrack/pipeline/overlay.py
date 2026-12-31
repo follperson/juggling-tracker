@@ -4,7 +4,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections import defaultdict
 from contextlib import contextmanager, suppress
-from itertools import chain, groupby
+from itertools import chain, groupby, pairwise
 import math
 import os
 from pathlib import Path
@@ -25,7 +25,9 @@ from juggletrack.pipeline.draw import (
     draw_drop_marker,
     draw_hand_line,
     draw_hud,
+    text_area,
 )
+from juggletrack.pipeline.framing import run_ending
 from juggletrack.types import Detection, SessionResult, run_hand_line
 from juggletrack.video.reader import VideoReader
 
@@ -47,6 +49,16 @@ def _pattern_label(pattern: RunPattern, t: float, window_starts: list[float]) ->
         qualifier = "; partial" if window.partial else ""
         return f"window {window.window_index}{qualifier}: {window.evidence.family}"
     return "window: undetermined (no assigned flight evidence)"
+
+
+def _dim_behind(frame: np.ndarray, text: str, y: int) -> None:
+    """Dim the picture where ``draw_hud`` puts this line, so it can be read on a bright sky."""
+    behind = text_area(frame, text, y=y)
+    # The rings of --dots tracked are already on the frame. Leave them bright.
+    orange = (0, 170, 255)
+    rings = cv2.inRange(behind, orange, orange) > 0
+    behind //= 3
+    behind[rings] = orange
 
 
 @contextmanager
@@ -83,7 +95,8 @@ def _timestamp_writer(out_path: str | Path, fps: float, source_path: str | Path)
             # exceeds a pipe buffer. Rendered frames are only streamed over stdin.
             with tempfile.TemporaryFile() as errors:
                 process = subprocess.Popen(
-                    [sys.executable, "-m", "juggletrack.video.encode_overlay",
+                    # -P: never import from the folder in which somebody starts the program.
+                    [sys.executable, "-P", "-m", "juggletrack.video.encode_overlay",
                      str(temporary), str(fps), str(Path(source_path).resolve())],
                     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors,
                 )
@@ -166,6 +179,9 @@ def render_overlay(
         sorted(by_arc[i] for i in run.arc_ids if i in by_arc)
         for run in session.runs
     ]
+    run_starts = [run.start_t for run in session.runs]
+    # Balls in the air at a drop can still be caught after the run's end_t.
+    settled = [max([run.end_t, *times]) for run, times in zip(session.runs, catch_times_by_run)]
     arcs_by_id = {a.id: a for a in session.arcs}
     by_run = {p.run_number: p for p in patterns or []}
     window_starts = {
@@ -190,7 +206,7 @@ def render_overlay(
                 if selected else group
                 for selected, group in groups
             )
-        for idx, t, frame in frames:
+        for (idx, t, frame), (_, next_t, _) in pairwise(chain(frames, [(None, math.inf, None)])):
             if not start <= t < stop:
                 write(frame, t)
                 continue
@@ -198,21 +214,25 @@ def render_overlay(
                 (i for i, r in enumerate(session.runs) if r.start_t - 0.5 <= t <= r.end_t + 0.5),
                 None,
             )
-            if session.arcs:
-                height = (run_hand_line(session.runs[active], session.hand_line_y)
-                          if active is not None else session.hand_line_y)
-                draw_hand_line(frame, height)
-            draw_detections(frame, dets_by_frame.get(idx, []))
-            draw_arc_tails(frame, session.arcs, t, tail_s=tail_s)
-            drops_so_far = sum(1 for d in session.drops if d.t <= t)
-            if active is not None:
-                caught = bisect_right(catch_times_by_run[active], t)
-                hud = f"run {active + 1}/{len(session.runs)}  catches {caught}  drops {drops_so_far}"
+            # The latest run stays on screen until the next one starts.
+            latest = bisect_right(run_starts, t) - 1
+            if latest >= 0:
+                run = session.runs[latest]
+                hud = f"run {latest + 1}/{len(session.runs)}"
+                # A last catch can come after the last frame. That frame shows the final number.
+                last_frame = next_t >= stop or bisect_right(run_starts, next_t) - 1 > latest
+                if t >= settled[latest] or last_frame:
+                    hud += f"  catches {run.catches}  {run_ending(run, session.hand_line_y)}"
+                else:
+                    caught = bisect_right(catch_times_by_run[latest], t)
+                    # Only this run's drops, or the count could contradict its ending.
+                    dropped = sum(d.t <= t and d.arc_id in run.arc_ids for d in session.drops)
+                    hud += f"  catches {caught}  drops {dropped}"
             else:
-                hud = f"runs {len(session.runs)}  drops {drops_so_far}"
-            draw_hud(frame, hud)
+                hud = f"runs {len(session.runs)}  drops {sum(d.t <= t for d in session.drops)}"
+            texts = [(hud, 24)]
             if dots == "tracked" and dets:
-                draw_hud(frame, "Orange rings = estimates", y=72 if by_run else 48)
+                texts.append(("Orange rings = estimates", 72 if by_run else 48))
             if active is not None and by_run:
                 pattern = by_run.get(active + 1)
                 # An earlier run's padded catch HUD may overlap the next window.
@@ -224,7 +244,19 @@ def render_overlay(
                         label = next((cue.label for cue in motion.get(pattern.run_number, [])
                                       if cue.start_t <= t <= cue.end_t), label)
                     if label is not None:
-                        draw_hud(frame, label, y=48)
+                        texts.append((label, 48))
+
+            # High throws share the top with the text: dim first, so their marks stay bright.
+            for text, y in texts:
+                _dim_behind(frame, text, y)
+            if session.arcs:
+                height = (run_hand_line(session.runs[active], session.hand_line_y)
+                          if active is not None else session.hand_line_y)
+                draw_hand_line(frame, height)
+            draw_detections(frame, dets_by_frame.get(idx, []))
+            draw_arc_tails(frame, session.arcs, t, tail_s=tail_s)
+            for text, y in texts:
+                draw_hud(frame, text, y=y)
 
             for drop in session.drops:
                 if drop.t <= t <= drop.t + 0.5:

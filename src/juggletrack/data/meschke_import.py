@@ -13,9 +13,10 @@ Two consumers of this same corpus:
   (no box) become zero-size Detections, one trajectory per ball column-pair,
   ready to feed `analyze_detections` directly or compare against a detector's
   output.
-- `export_meschke_source`: the TRAINING-DATA exporter. Buys real, human-labeled
-  ball centers (no model-generated boxes to trust or distrust) at the cost of
-  needing a plausible box size, since the corpus only ever labels a point.
+- `export_meschke_source`: the TRAINING-DATA exporter. Real, human-labeled ball
+  centers instead of model-generated boxes. The corpus only labels a point,
+  sometimes one from a neighbouring frame, so `meschke_repair` first measures
+  for each recording where its marks belong and how large its balls are.
 
 Citation (required in any output manifest per the dataset's site):
 "Citation: Stephen Meschke - Juggling Data Set - https://sites.google.com/view/jugglingdataset"
@@ -24,35 +25,31 @@ from __future__ import annotations
 
 import csv
 import json
+from dataclasses import asdict
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from juggletrack.analyze import AnalyzeConfig, _events_from_arcs
 from juggletrack.arcs.extract import extract_arcs
 from juggletrack.data.dataset import meschke_recording_id
+from juggletrack.data.meschke_repair import (
+    UNUSABLE_RECORDINGS,
+    fit_problem,
+    frames_to_label,
+    measure_marks,
+    read_frames,
+    repaired_boxes,
+)
 from juggletrack.types import Detection, SessionResult
+from juggletrack.video.reader import VideoReader
 
 CITATION = (
     "Citation: Stephen Meschke - Juggling Data Set - "
     "https://sites.google.com/view/jugglingdataset"
 )
 BALL_CATEGORY = {"id": 1, "name": "ball"}
-
-# Default ball box size, normalized to frame WIDTH (applied as a fixed pixel
-# square, not stretched per-axis -- see export_meschke_source).
-#
-# Measured empirically, not derived per-video: extracted frame 1000 of the
-# mirrored sample video data/raw/meschke/videos/ss3_id_016.MP4 (480x848),
-# cropped a 120x120px window centered on that frame's labeled point (row 1000
-# of ss3_id_016.csv, ball 1: (325, 654)), and inspected the crop -- a blue
-# ball held at the catch, clearly resolved. Visual inspection showed the ball
-# filling roughly half the 120px window; a color-segmentation check (HSV
-# threshold + largest connected component, isolating the ball's blob from a
-# stray same-hue speck elsewhere in the crop) measured a 30x34px bounding box,
-# area-equivalent diameter ~31px. That confirms the corpus's balls are in the
-# expected ~25-35px range at 480px width. 31/480 = 0.0646, rounded to 0.065.
-DEFAULT_BOX = 0.065
 
 
 def _read_csv_rows(csv_path: str | Path, *, require_frame_rows: bool = False) -> list[list[int]]:
@@ -70,6 +67,13 @@ def _read_csv_rows(csv_path: str | Path, *, require_frame_rows: bool = False) ->
 
 def _is_sentinel(px: int, py: int) -> bool:
     return (px == 0 and py == 0) or px < 0 or py < 0
+
+
+def _marks_from_rows(rows: list[list[int]]) -> np.ndarray:
+    """The marks as (frames, balls, 2) in pixels, NaN where a ball was not visible."""
+    marks = np.array(rows, dtype=float).reshape(len(rows), -1, 2)
+    marks[(marks == 0).all(axis=2) | (marks < 0).any(axis=2)] = np.nan
+    return marks
 
 
 def _trajectories_from_rows(
@@ -180,34 +184,31 @@ def export_meschke_source(
     *,
     frame_stride: int = 5,
     max_frames: int = 120,
-    box: float | None = None,
     seed: int = 0,
 ) -> dict:
     """Export a training-data COCO source dir from one Meschke CSV+video pair.
 
-    Selects up to `max_frames` frame indices spaced `frame_stride` apart (a
-    seeded uniform subsample when more candidates exist than the cap), keeps
-    only chosen frames with at least one visible ball, and writes each kept
-    frame's jpg plus a canonical single-category ("ball", id 1) COCO
-    annotations.json in one VideoReader pass. Box size defaults to
-    `DEFAULT_BOX` (normalized to width) if `box` is None; the same pixel size
-    is used for both width and height so the box stays square in pixel space
-    regardless of the (often non-square, e.g. 480x848 portrait) frame aspect
-    ratio.
+    Measures how the marks relate to the balls in the video, then takes every
+    `frame_stride`-th frame that `frames_to_label` allows and `repaired_boxes` can
+    label completely, at most `max_frames` of them (a seeded uniform subsample
+    when there are more).
+    Writes each frame's jpg, a canonical single-category ("ball", id 1) COCO
+    annotations.json with one box per ball in sight, and a manifest.json that
+    names the audited source `meschke` and the measured values.
 
-    Raises ValueError if the CSV's row count and the video's frame count
-    differ by more than 2 (something is misaligned -- wrong pairing, a
-    truncated download, etc). A difference of 2 or fewer is tolerated by
-    truncating to the shorter of the two.
+    Raises ValueError, before it writes anything, if
+
+    - the recording is one of `UNUSABLE_RECORDINGS`;
+    - the CSV's row count and the video's frame count differ by more than 2
+      (something is misaligned -- wrong pairing, a truncated download, etc). A
+      difference of 2 or fewer is tolerated by truncating to the shorter of the
+      two;
+    - the measured values cannot be trusted, because too few balls were seen in
+      flight or the repaired marks are still too far from the balls.
     """
-    import cv2
-
-    from juggletrack.video.reader import VideoReader
-
-    out = Path(out_dir)
-    (out / "images").mkdir(parents=True, exist_ok=True)
-
-    rows = _read_csv_rows(csv_path)
+    if Path(csv_path).stem in UNUSABLE_RECORDINGS:
+        raise ValueError(f"{csv_path}: this recording shows balls that its marks leave out")
+    rows = _read_csv_rows(csv_path, require_frame_rows=True)
 
     with VideoReader(video_path) as reader:
         info = reader.info
@@ -217,36 +218,27 @@ def export_meschke_source(
                 f"{csv_path}: row count {len(rows)} and video frame count "
                 f"{info.frame_count} ({video_path}) differ by {diff} (> 2 tolerance)"
             )
-        n_frames_eff = min(len(rows), info.frame_count)
-        rows = rows[:n_frames_eff]
+        marks = _marks_from_rows(rows[:info.frame_count])
+        fit = measure_marks(marks, reader)
+        if problem := fit_problem(fit):
+            raise ValueError(f"{csv_path}: cannot repair the marks: {problem}")
 
-        trajectories = _trajectories_from_rows(
-            rows, fps=info.fps, width=info.width, height=info.height
-        )
-        by_frame: dict[int, list[tuple[float, float]]] = {}
-        for traj in trajectories:
-            for d in traj:
-                by_frame.setdefault(d.frame_idx, []).append((d.x, d.y))
-
-        candidates = list(range(0, n_frames_eff, frame_stride))
-        if len(candidates) > max_frames:
+        boxes_by_frame = {}
+        for idx in np.flatnonzero(frames_to_label(marks, fit.diameter)[::frame_stride]) * frame_stride:
+            idx = int(idx)
+            boxes = repaired_boxes(marks, fit, idx, width=info.width, height=info.height)
+            if boxes:
+                boxes_by_frame[idx] = boxes
+        chosen = list(boxes_by_frame)
+        if len(chosen) > max_frames:
             rng = np.random.default_rng(seed)
-            pick = rng.choice(len(candidates), size=max_frames, replace=False)
-            candidates = sorted(candidates[i] for i in pick)
+            chosen = sorted(rng.choice(chosen, size=max_frames, replace=False).tolist())
 
-        chosen_set = {c for c in candidates if by_frame.get(c)}
-        last_needed = max(chosen_set) if chosen_set else -1
-
-        box_norm = DEFAULT_BOX if box is None else box
-        box_px = box_norm * info.width
-
+        out = Path(out_dir)
+        (out / "images").mkdir(parents=True, exist_ok=True)
         images: list[dict] = []
         annotations: list[dict] = []
-        for idx, _t, frame in reader.frames():
-            if idx > last_needed:
-                break
-            if idx not in chosen_set:
-                continue
+        for idx, frame in read_frames(reader, chosen):
             file_name = f"frame_{idx:06d}.jpg"
             cv2.imwrite(str(out / "images" / file_name), frame)
             image_id = len(images) + 1
@@ -254,24 +246,18 @@ def export_meschke_source(
                 "id": image_id, "file_name": file_name,
                 "width": info.width, "height": info.height,
             })
-            for x_norm, y_norm in by_frame[idx]:
-                px, py = x_norm * info.width, y_norm * info.height
-                bw = bh = box_px
-                x_min = min(max(px - bw / 2, 0.0), info.width - bw)
-                y_min = min(max(py - bh / 2, 0.0), info.height - bh)
-                bw = min(bw, info.width - x_min)
-                bh = min(bh, info.height - y_min)
+            for box in boxes_by_frame[idx]:
                 annotations.append({
                     "id": len(annotations) + 1, "image_id": image_id,
                     "category_id": BALL_CATEGORY["id"],
-                    "bbox": [x_min, y_min, bw, bh],
-                    "area": bw * bh, "iscrowd": 0,
+                    "bbox": list(box),
+                    "area": box[2] * box[3], "iscrowd": 0,
                 })
 
         stats = {
             "n_images": len(images), "n_boxes": len(annotations),
             "fps": info.fps, "width": info.width, "height": info.height,
-            "box_px": box_px,
+            "mark_fit": asdict(fit),
         }
 
     (out / "annotations.json").write_text(json.dumps({
@@ -280,6 +266,7 @@ def export_meschke_source(
     }, indent=2))
     (out / "manifest.json").write_text(json.dumps({
         "citation": CITATION,
+        "training_source": "meschke",
         "source_csv": str(csv_path),
         "source_video": str(video_path),
         "recording_id": meschke_recording_id(video_path),

@@ -401,3 +401,18 @@ def test_identity_matches_preserve_exact_near_ulp_optimum_under_permutation(
                                               [targets[i] for i in cols], 10)
             assert count == len(predictions)
             assert {(rows[i], cols[j]) for i, j in forced} == expected_forced
+
+
+def test_three_point_turn_requires_an_explicit_gap():
+    points = [detection(i, .4, y=.3 + (i / 30 - .35) ** 2) for i in (0, 3, 6, 15)]
+
+    def ids(**opts):
+        return [p.track_id for p in associate_detections(
+            points, max_gap_s=.4, max_distance=.08, **opts,
+        )]
+
+    assert ids() == ids(turn_gap_s=.35) == [0, 0, 0, 1]
+    assert ids(turn_gap_s=.18) == [0, 0, 0, 0]
+    for gap in (0, -1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="turn_gap_s"):
+            ids(turn_gap_s=gap)

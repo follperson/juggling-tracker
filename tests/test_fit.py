@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from numpy.exceptions import RankWarning
 
-from juggletrack.arcs.fit import fit_arc, points_array, y_residuals
+from juggletrack.arcs.fit import fit_arc, parabola_and_line, points_array, y_residuals
 from juggletrack.sim import CascadeParams, simulate_cascade
 
 
@@ -146,3 +146,32 @@ def test_fit_coefficients_match_plain_polyfit(arr):
         bx, cx = np.polyfit(dt, arr[:, 1], 1, w=w)
     arc = fit_arc(arr)
     assert (arc.ay, arc.by, arc.cy, arc.bx, arc.cx) == (ay, by, cy, bx, cx)
+
+
+def test_both_fits_match_polyfit_to_the_last_bit():
+    """With few distinct times the columns depend on each other, and weights and
+    clocks of any size must not change how they are scaled."""
+    rng = np.random.default_rng(31)
+    for _ in range(500):
+        n = int(rng.integers(3, 40))
+        dt = np.sort(rng.integers(0, rng.integers(2, 50), n)) / rng.choice([24.0, 29.97, 60.0])
+        dt[-1] += 0.1  # fit_arc wants two distinct times
+        x, y = rng.uniform(0, 1, (2, n))
+        if rng.random() < 0.2:
+            x[:], y[rng.random(n) < 0.5] = -0.0, -0.0
+        w = 10 ** rng.uniform(-9, 0, n) if rng.random() < 0.3 else rng.uniform(0.05, 1, n)
+        parabola, line = parabola_and_line(dt, x, y, w)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RankWarning)
+            assert parabola.tobytes() == np.polyfit(dt, y, 2, w=w).tobytes()
+            assert line.tobytes() == np.polyfit(dt, x, 1, w=w).tobytes()
+
+
+def test_rmse_is_the_weighted_average_to_the_last_bit():
+    for seed in range(50):
+        arr = flight_points(noise=0.005, seed=seed)
+        arr[:, 3] = np.random.default_rng(seed).uniform(0.05, 1, len(arr))
+        arc = fit_arc(arr)
+        dt = arr[:, 0] - arc.t_start
+        resid = (arc.ay * dt * dt + arc.by * dt + arc.cy) - arr[:, 2]
+        assert arc.rmse == np.sqrt(np.average(resid**2, weights=arr[:, 3] ** 2))

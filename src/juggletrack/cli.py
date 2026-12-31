@@ -4,6 +4,7 @@ from __future__ import annotations
 import enum
 import json
 import os
+import re
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,8 +19,9 @@ from juggletrack.data.practice_intake import (
 )
 
 if TYPE_CHECKING:
+    from juggletrack.pipeline.live import PracticeScore
     from juggletrack.practice.patterns import RunPattern
-    from juggletrack.types import Detection, SessionResult
+    from juggletrack.types import Detection, Run, SessionResult, UncountedPart
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 
@@ -57,6 +59,7 @@ class DotsMode(str, enum.Enum):
 class CatchMatching(str, enum.Enum):
     flight = "flight"
     carry = "carry"
+    paired = "paired"
     time = "time"
     persistent = "persistent"
     shared = "shared"
@@ -177,6 +180,63 @@ def _atomic_report(out: Path, *, overwrite: bool = True):
             os.link(path, out)
 
 
+def _result_name(video: Path) -> str:
+    """The recorder calls every take raw.mp4, so only the folder tells two takes apart.
+    ``live --record`` numbers the earlier ones, such as raw-1.mp4."""
+    if not (raw := re.fullmatch(r"raw(-\d+)?\.mp4", video.name)):
+        return video.stem
+    take, number = video.parent.resolve(), raw[1] or ""
+    if take.name == "continuation":
+        return f"{take.parent.name}-continuation{number}"
+    return f"{take.name}{number}" if take.name else video.stem
+
+
+# The files of ``live`` in its folder. The earlier ones have a number.
+_LIVE_FILE = re.compile(r"(?:live_session|raw|frames)(?:-(\d+))?\.(?:json|mp4|csv)", re.IGNORECASE)
+
+
+def _set_aside(out: Path, keep: list[Path]) -> list[Path]:
+    """Rename what an earlier live session left to name-N, with N one above the highest
+    number in the folder. The video and its clock stay together. A raw.mp4 without
+    frames.csv is not from ``live`` and stays. So do both when one of them cannot be
+    renamed: they must not cost the new session."""
+    video, clock = out / "raw.mp4", out / "frames.csv"
+    files = [out / "live_session.json"]
+    if clock.exists() and not {video.resolve(), clock.resolve()} & {path.resolve() for path in keep}:
+        files += [video, clock]
+    files = [path for path in files if path.exists()]
+    if not files:
+        return []
+    numbers = [int(m[1]) for path in out.iterdir() if (m := _LIVE_FILE.fullmatch(path.name)) and m[1]]
+    n = max(numbers, default=0) + 1
+    moved = []
+    for path in files:
+        try:
+            moved.append(path.rename(path.with_stem(f"{path.stem}-{n}")))
+        except OSError:
+            if path.suffix == ".json":
+                raise
+            if path == clock and video in files:
+                moved.pop().rename(video)
+            break
+    return moved
+
+
+def _print_streaks(practice: PracticeScore) -> None:
+    from juggletrack.pipeline.framing import no_drop_seen
+
+    practice_runs = practice.primary_run_catches
+    for i, run in enumerate(practice.primary_runs):
+        span = f"{run.start_t:.2f}s"
+        if run.last_catch_t is not None:
+            span += f" to {run.last_catch_t:.2f}s"
+        corrected = practice_runs[i] if practice_runs else run.catches
+        edited = f" (corrected to {corrected})" if corrected != run.catches else ""
+        # A streak can go on after a drop, so do not say that the drop ended it.
+        ending = f"drops {run.drops}" if run.drops else no_drop_seen(practice.hand_lines.get(i, 0.), run.catches)
+        typer.echo(f"run {i + 1}: {span}  catches {run.catches}{edited}  {ending}")
+
+
 def _write_patterns(out: Path, evidence: list[RunPattern]) -> None:
     with _atomic_report(out) as path:
         path.write_text(json.dumps([r.model_dump() for r in evidence], indent=2) + "\n")
@@ -215,7 +275,9 @@ def _warn_sparse_stride(video: Path, stride: int, link_max_dt: float) -> bool:
 @app.command()
 def analyze(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
-    out: Path | None = typer.Option(None, help="Output directory (default outputs/<stem>)"),
+    out: Path | None = typer.Option(
+        None, help="Output directory (default outputs/<stem>). A raw.mp4 gets the name of its folder",
+    ),
     overlay: bool = typer.Option(True, help="Render debug overlay video"),
     from_s: float = typer.Option(0., min=0., help="Ignore setup before this source time in seconds. "
                                  "Keeps the original clock and saved detections."),
@@ -248,9 +310,9 @@ def analyze(
     check_floor_y: float | None = typer.Option(None, min=0, max=1,
         help="Experimental slip check. Ball center at rest on the floor, as a fraction from the top."),
     recover_low_catches: bool = typer.Option(False, "--recover-low-catches",
-        help="Experimentally check the video for a low save mistaken for a drop."),
+        help="Experimentally check a low save. With --check-floor-y, require the ball to stay above the floor."),
     recover_noisy_flights: bool = typer.Option(False, "--recover-noisy-flights",
-        help="Experimental recovery for noisy flights or separate throws mistaken for one flight."),
+        help="Experimentally recover sparse, noisy or joined throws and flights or drops hidden by a stationary ball."),
     detections: Path | None = typer.Option(
         None, exists=True, dir_okay=False,
         help="Replay saved detections.jsonl instead of running the detector",
@@ -307,7 +369,7 @@ def analyze(
                                recover_noisy_flights=recover_noisy_flights)
     except ValidationError as exc:
         raise typer.BadParameter(exc.errors()[0]["msg"], param_hint="--link-max-dist") from exc
-    out_dir = _check_out_dir(out or Path("outputs") / video.stem)
+    out_dir = _check_out_dir(out or Path("outputs") / _result_name(video))
     if (from_s or to_s is not None) and detections is not None:
         # A replay report must not replace the original detector binding.
         sibling = detections.with_name("analysis.json")
@@ -385,19 +447,40 @@ def analyze(
                    "Check the video for a save or another ball.", err=True)
     if "low_catch_recovered" in session.meta:
         typer.echo("Experimental recovery changed one drop to a catch. Check the video for a slip.", err=True)
+    if "low_rethrow_recovered" in session.meta:
+        typer.echo("Experimental recovery counted a low catch before the last throw. "
+                   "Check the video for a slip or a second ball.", err=True)
     if session.meta.get("crossing_flights_recovered"):
         typer.echo("Experimental recovery used throws across the body instead of lifts in the hands. "
                    "Check the overlay for missed catches.", err=True)
+    if session.meta.get("sparse_flights_recovered"):
+        typer.echo("Experimental recovery replaced mixed paths in a sparsely sampled cascade. "
+                   "Only catches followed by a matching rethrow count. Check the ending and any slips.", err=True)
+    if session.meta.get("parked_flights_recovered"):
+        typer.echo("Experimental recovery tracked throws past a stationary spot. "
+                   "Only catches followed by a matching rethrow count. Check the ending and any slips.", err=True)
     if added := session.meta.get("noisy_flights_recovered"):
         typer.echo(
             f"Experimental recovery added {added} {'catch' if added == 1 else 'catches'}. "
             "Check the overlay for slips or duplicate balls.",
             err=True,
         )
-    if stride > 1 and not warned and not any(run.catches for run in session.runs):
+    if removed := session.meta.get("split_descents_removed"):
+        typer.echo(f"Experimental recovery removed {removed} duplicate "
+                   f"{'catch' if removed == 1 else 'catches'} from split descents. "
+                   "Check the overlay for two balls landing together.", err=True)
+    hidden = session.meta.get("hidden_drop_found")
+    if hidden is not None and any(d.arc_id == hidden for d in session.drops):
+        typer.echo("Experimental recovery changed one catch to a drop. "
+                   "Check the video for a save or another ball.", err=True)
+    if stride > 1 and not any(run.catches for run in session.runs):
+        if not warned:
+            typer.echo(f"warning: --stride {stride} produced no catches.", err=True)
         typer.echo(
-            f"warning: --stride {stride} produced no catches. "
-            "If you were juggling, try --stride 1 to keep more of each flight.",
+            "To retry one attempt, choose a new output directory such as --out retry. "
+            "Run the original video at --stride 1 with --from-s and --to-s in seconds. "
+            "Omit --detections to read skipped frames. Leave off --save-intermediates "
+            "to limit detector work.",
             err=True,
         )
     if "frames_decoded" in session.meta:
@@ -414,22 +497,24 @@ def analyze(
             from juggletrack.practice.motion import opposing_motion
 
             motion = opposing_motion(evidence, session.arcs, analysed, config)
-    if overlay:
-        from juggletrack.pipeline.overlay import render_overlay
 
-        render_overlay(video, session, out_dir / "overlay.mp4",
-                       detections=analysed, dots=dots.value, patterns=evidence, motion=motion)
-
+    from juggletrack.pipeline.framing import first_leaving_throws, hands_too_low, run_ending
     from juggletrack.practice.activity import run_activity
+    from juggletrack.practice.streak_stats import describe
+    from juggletrack.types import run_hand_line
 
     activity = run_activity(session)
+    stats = {s.run_number: s for s in session.streak_stats or []}
     for i, run in enumerate(session.runs):
         # A negative start_t is a throw extrapolated to before the first frame.
         span = f"{max(run.start_t, 0.0):.2f}s to {run.end_t:.2f}s"
         if run.start_t < 0:
             span += " (began before the clip)"
         pattern = f"  pattern={evidence[i].family}" if show_patterns else ""
-        typer.echo(f"run {i + 1}: {span}  catches {run.catches}  end={run.end_reason}{pattern}")
+        ending = run_ending(run, session.hand_line_y)
+        typer.echo(f"run {i + 1}: {span}  catches {run.catches}  {ending}{pattern}")
+        if i + 1 in stats:
+            typer.echo(f"  throws: {describe(stats[i + 1])}")
         for cue in motion.get(i + 1, []):
             typer.echo(f"  Screen motion {cue.start_t:.2f}s to {cue.end_t:.2f}s  {cue.label}")
         owned = activity[i]
@@ -446,6 +531,64 @@ def analyze(
     typer.echo(
         f"{len(session.runs)} run(s), {len(session.drops)} drop(s); "
         f"results in {out_dir}"
+    )
+    if any(hands_too_low(run_hand_line(run, session.hand_line_y), run.catches) for run in session.runs):
+        typer.echo(
+            "Your hands were close to the lower edge of the picture, so a dropped ball can fall "
+            "out of it unseen. Next time, move the camera back until a quarter of the picture is "
+            "free below your hands.",
+            err=True,
+        )
+    from juggletrack.arcs.uncounted import lacks_catches
+
+    # Options such as --recover-low-catches can add the missing catches after the parts were chosen.
+    lacking = [part for part in session.uncounted or [] if lacks_catches(part, session.runs)]
+    for number, part in enumerate(lacking, 1):
+        typer.echo(_uncounted_notice(part, session.runs, number), err=True)
+    if left := first_leaving_throws(analysed):
+        # An answer at the side can come from balls carried out in the hands.
+        edge = "top" if "top" in left else "side"
+        # Tilting the camera up would push the hands towards the lower edge.
+        advice = ("move the camera back, about one and a half times as far away"
+                  if edge == "top" else "move the camera further back")
+        typer.echo(
+            f"Balls left the picture at the {edge}, for example at {left[edge]:.1f}s. "
+            "If you were juggling then, catches can be missing from the count. "
+            f"Next time, {advice}.",
+            err=True,
+        )
+    # Last, so that nobody waits for a count that is already known.
+    if overlay:
+        from juggletrack.pipeline.overlay import render_overlay
+
+        typer.echo(f"making the marked video {out_dir / 'overlay.mp4'}", err=True)
+        render_overlay(video, session, out_dir / "overlay.mp4",
+                       detections=analysed, dots=dots.value, patterns=evidence, motion=motion)
+
+
+def _uncounted_notice(part: UncountedPart, runs: list[Run], number: int) -> str:
+    """What this part adds to ``runs`` when it is counted alone, and how to do that."""
+    from juggletrack.arcs.uncounted import clearly_more, hidden_streaks, missing_streaks, shown_catches
+
+    missing = [streak.catches for streak in missing_streaks(part, runs)]
+    shown = shown_catches(part, runs)
+    others = part.catches - sum(missing)
+    adds = []
+    if missing:
+        *first, last = map(str, missing)
+        adds.append(f"{len(missing)} more {'streaks' if first else 'streak'} of "
+                    f"{', '.join(first) + ' and ' if first else ''}{last} {'catch' if missing == [1] else 'catches'}")
+    if clearly_more(others, shown):
+        adds.append(f"{others} catches instead of {shown}{' in the others' if missing else ''}")
+    lost = "".join(
+        f" Counted alone, it does not show the whole streak of {run.catches} catches from "
+        f"{max(run.start_t, 0):.1f}s to {run.end_t:.1f}s."
+        for run in hidden_streaks(part, runs))
+    return (
+        f"If you were juggling between {part.start_t:g}s and {part.end_t:g}s, that part has {' and '.join(adds)}. "
+        "The count lacks catches there, because the paths do not fit the rest of the recording. To count this "
+        f"part alone, add --from-s {part.start_t:g} --to-s {part.end_t:g} and a new output directory such as "
+        f"--out part{number}.{lost}"
     )
 
 
@@ -710,7 +853,6 @@ def eval(
     from juggletrack.eval.metrics import (
         CATCH_ERROR_PASS,
         RUN_IOU_PASS,
-        aggregate_scores,
         evaluate_session,
     )
 
@@ -737,17 +879,16 @@ def eval(
     typer.echo(f"video: {labels.video}")
     if not contact_only:
         report = evaluate_session(session, labels)
-        scores = aggregate_scores([report])
 
-        def fmt(key: str, spec: str) -> str:
-            return "n/a" if scores[key] is None else format(scores[key], spec)
+        def fmt(score: float | None, spec: str) -> str:
+            return "n/a" if score is None else format(score, spec)
 
         typer.echo(f"runs: {report.n_pred_runs} predicted / {report.n_labeled_runs} labeled")
-        typer.echo(f"run boundary IoU>={RUN_IOU_PASS}: {fmt('frac_runs_iou90', '.0%')}")
-        typer.echo(f"catch count within +/-{CATCH_ERROR_PASS}: {fmt('frac_catch_within_1', '.0%')}")
+        typer.echo(f"run boundary IoU>={RUN_IOU_PASS}: {fmt(report.frac_runs_iou90, '.0%')}")
+        typer.echo(f"catch count within +/-{CATCH_ERROR_PASS}: {fmt(report.frac_catch_within_1, '.0%')}")
         typer.echo(
-            f"drops: precision {fmt('drop_precision', '.2f')} "
-            f"recall {fmt('drop_recall', '.2f')} "
+            f"drops: precision {fmt(report.drop_precision, '.2f')} "
+            f"recall {fmt(report.drop_recall, '.2f')} "
             f"(tp={report.drop_tp} fp={report.drop_fp} fn={report.drop_fn})"
         )
         document = report.model_dump()
@@ -811,7 +952,7 @@ def _get_detections(video, detections, model, conf, imgsz, stride, device):
 def label(
     video: Path = typer.Argument(..., exists=True, dir_okay=False),
     out: Path | None = typer.Option(
-        None, help="Output directory (default outputs/labels/<stem>)",
+        None, help="Output directory (default outputs/labels/<stem>). A raw.mp4 gets the name of its folder",
     ),
     detections: Path | None = typer.Option(
         None, exists=True, dir_okay=False,
@@ -847,7 +988,9 @@ def label(
 ) -> None:
     """Propose COCO ball boxes from detections that fit a flight path."""
     from juggletrack.analyze import AnalyzeConfig
-    from juggletrack.arcs.extract import dedup_parallel_arcs, extract_arcs
+    from juggletrack.arcs.extract import (
+        ball_box, dedup_parallel_arcs, extract_arcs, shows_copies, without_shadows,
+    )
     from juggletrack.data.autolabel import (
         calibrate_label_boxes,
         export_hard_negatives,
@@ -856,7 +999,7 @@ def label(
     )
     from juggletrack.detect.cluster import cluster_detections
 
-    out_dir = _check_out_dir(out or Path("outputs") / "labels" / video.stem)
+    out_dir = _check_out_dir(out or Path("outputs") / "labels" / _result_name(video))
     cfg = AnalyzeConfig()
     if detections is None:
         _warn_sparse_stride(video, stride, cfg.link_max_dt)
@@ -881,10 +1024,13 @@ def label(
     else:
         dets = _get_detections(video, detections, model, conf, imgsz, stride, device)
     label_dets = cluster_detections(dets, merge_dist=cfg.cluster_merge_dist)
+    used: list[Detection] = []
+    flights = extract_arcs(label_dets, link_max_dist=link_max_dist, used=used)
+    same = dict(overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol)
     label_arcs = dedup_parallel_arcs(
-        extract_arcs(label_dets, link_max_dist=link_max_dist),
-        overlap_frac=cfg.arc_dedup_overlap_frac, traj_tol=cfg.arc_dedup_traj_tol,
-    )
+        without_shadows(flights, used, **same), ball=ball_box(used), **same)
+    if shows_copies(label_arcs, used):
+        label_arcs = dedup_parallel_arcs(flights, **same)
     labels, review = select_autolabels(label_dets, label_arcs)
     if detector == DetectorBackend.motion:
         labels = calibrate_label_boxes(labels, label_arcs)
@@ -1534,6 +1680,21 @@ def reviewed_detection_eval(
 
 
 @app.command()
+def check_training_data(
+    data_yaml: Path = typer.Argument(..., exists=True, dir_okay=False),
+) -> None:
+    """Check that a training list is audited, split by recording and has ball-free pictures."""
+    from juggletrack.data import training_check
+
+    problems = training_check.check_training_data(data_yaml)
+    for problem in problems:
+        typer.echo(f"- {problem}", err=True)
+    if problems:
+        raise typer.Exit(1)
+    typer.echo("training data: OK")
+
+
+@app.command()
 def train(
     data_yaml: Path = typer.Argument(..., exists=True, dir_okay=False),
     model: str = typer.Option("yolo11n.pt", help="Base weights to fine-tune"),
@@ -1546,10 +1707,22 @@ def train(
     name: str = typer.Option(
         "juggletrack", help="Run name; an existing run gets a numbered suffix, never overwritten",
     ),
+    skip_data_check: bool = typer.Option(
+        False, "--skip-data-check", help="Train even if check-training-data finds problems",
+    ),
 ) -> None:
     """Fine-tune the ball detector on an assembled dataset."""
     from juggletrack.train.finetune import train_detector
 
+    if not skip_data_check:
+        try:
+            check_training_data(data_yaml)
+        except typer.Exit:
+            typer.echo(
+                "Training did not start. See docs/training-data.md, or add --skip-data-check "
+                "for a smoke test.", err=True,
+            )
+            raise
     best = train_detector(
         data_yaml, base_model=model, epochs=epochs, imgsz=imgsz,
         device=device, project=project, name=name,
@@ -1571,6 +1744,7 @@ def export(
 
 @app.command()
 def live(
+    ctx: typer.Context,
     source: str = typer.Argument("0", help="Webcam index (digits) or video file path"),
     model: str | None = typer.Option(
         None, help="Weights (default: env or local v3 model)",
@@ -1583,20 +1757,39 @@ def live(
     imgsz: int = typer.Option(640, min=32),
     device: str | None = typer.Option(None),
     display: bool = typer.Option(True, "--display/--no-display"),
+    review_score: bool = typer.Option(
+        False, "--review-score",
+        help="Adjust practice totals after capture stops. Press a to add a missed drop, Enter to finish.",
+    ),
+    check_floor_y: float | None = typer.Option(
+        None, min=0, max=1,
+        help="Experimental low save check for colored balls. Enter the height of a resting ball's "
+             "center on the floor as a fraction from the top.",
+    ),
     check_framing: bool = typer.Option(
-        False, "--check-framing", help="Experimental webcam warm-up. P replays up to two seconds. Space starts practice.",
+        False, "--check-framing", help="Experimental webcam warm-up. Z toggles detail, P replays up to two seconds. "
+             "Space starts practice.",
     ),
     max_frames: int | None = typer.Option(None, min=1),
-    out: Path | None = typer.Option(None, help="Directory to write live_session.json into"),
+    out: Path | None = typer.Option(None, help="Directory to write live_session.json into. An earlier one is kept under a number"),
+    record: bool = typer.Option(
+        False, "--record",
+        help="Save the video without drawings as raw.mp4 in --out, and the counter's time of each picture "
+             "in frames.csv. No sound.",
+    ),
     catch_events: bool = typer.Option(False, help="Save individual catch fits and confirmation frames in --out"),
     catch_matching: CatchMatching = typer.Option(
         CatchMatching.flight,
         help="How a catch that is fitted again is recognized. Flight compares landing time and "
              "place and the top of each flight. Time compares landing times only. "
              "Experimental carry matching adds a check for hand motion counted as another flight. "
+             "Experimental paired matching checks short falls after contact and uses color "
+             "to look for a missed final catch of a different ball when a run closes. "
              "Experimental shared matching suppresses repeat counts from overlapping fits. "
              "Persistent matching checks flight geometry and can retain recurring cascade catches.",
     ),
+    pattern_motion: bool = typer.Option(False, "--pattern-motion",
+        help="Show recent high and low screen directions during practice (experimental, requires display)."),
     preview_catches: bool = typer.Option(
         False, "--preview-catches",
         help="Show pending catches separately on the HUD. These estimates can disappear.",
@@ -1628,10 +1821,17 @@ def live(
     ),
 ) -> None:
     """Track juggling live. Between runs, press s to subtract one catch from
-    the last primary run and practice total, - for the total alone, or u to
-    undo. Automatic counts and events stay unchanged.
+    the last primary run and practice total, or - for the total alone.
+    Press d to subtract a drop from the practice total. Press u to undo
+    the latest edit. Automatic counts and events stay unchanged.
     """
-    from juggletrack.pipeline.live import PracticeScore, SetupCancelled, SourceOpenError, run_live
+    from juggletrack.pipeline.live import (
+        PracticeScore,
+        SessionStop,
+        SetupCancelled,
+        SourceOpenError,
+        run_live,
+    )
     from juggletrack.pipeline.realtime import RealtimeConfig
 
     # S4: str.isdigit() is true for various non-ASCII digit characters
@@ -1642,6 +1842,10 @@ def live(
     # digits first so `source` only ever takes the int() branch for what a
     # user actually typed as an ordinary webcam index.
     src: int | str = int(source) if source.isascii() and source.isdigit() else source
+    if pattern_motion and not display:
+        raise typer.BadParameter("requires a display", param_hint="--pattern-motion")
+    if review_score and not display:
+        raise typer.BadParameter("requires a display", param_hint="--review-score")
     if check_framing and (not isinstance(src, int) or not display):
         raise typer.BadParameter("requires a webcam and display", param_hint="--check-framing")
     # S7: --detections replays a saved detections.jsonl keyed by frame_idx
@@ -1685,6 +1889,10 @@ def live(
         _check_out_dir(out)
     if catch_events and out is None:
         raise typer.BadParameter("requires --out", param_hint="--catch-events")
+    if record and out is None:
+        raise typer.BadParameter("requires --out", param_hint="--record")
+    if check_floor_y is not None and not 0 < check_floor_y < 1:
+        raise typer.BadParameter("use a fraction strictly between 0 and 1", param_hint="--check-floor-y")
     if provisional_drops and drop_timeline is None:
         raise typer.BadParameter("requires --drop-timeline", param_hint="--provisional-drops")
     timeline = None
@@ -1702,8 +1910,15 @@ def live(
         try:
             if drop_timeline is not None:
                 _check_report_output(drop_timeline, protected + (
-                    [out / "live_session.json"] if out is not None else []
+                    [out / "live_session.json", *(path for path in out.glob("*") if _LIVE_FILE.fullmatch(path.name))]
+                    if out is not None else []
                 ))
+                target = drop_timeline.resolve()
+                # Also a name that is still free: an earlier file may get it during the session.
+                if out is not None and _LIVE_FILE.fullmatch(target.name) and (
+                        target.parent == out.resolve() or
+                        (out.exists() and target.parent.exists() and target.parent.samefile(out))):
+                    raise ValueError(f"report output must not overwrite a file of live: {drop_timeline}")
                 if out is not None and (out.resolve().is_relative_to(drop_timeline.resolve()) or
                         (out / "live_session.json").resolve() in drop_timeline.resolve().parents):
                     raise ValueError("drop timeline and live session need distinct writable file paths")
@@ -1778,12 +1993,30 @@ def live(
 
         preview = ColorCatchPreview(record=out is not None, config=config.analyze)
     practice = PracticeScore()
+    stop = SessionStop()
+    # Until the command ends, so that no signal interrupts the saving.
+    ctx.with_resource(stop.on_signals())
+    earlier: list[Path] = []
+    own: list[Path] = []
+    recording = None
+    if record:
+        from juggletrack.video.recording import LiveRecording
+
+        def make_room() -> None:
+            earlier.extend(_set_aside(out, protected))
+            # Only now. Without a picture or without room, these are the earlier session's.
+            own.extend((out / "raw.mp4", out / "frames.csv"))
+
+        recording = ctx.with_resource(LiveRecording(out, before_first=make_room))
     try:
         final, fps = run_live(
             src, detector, config=config,
-            display=display, max_frames=max_frames, practice=practice,
+            display=display, max_frames=max_frames, practice=practice, stop=stop,
+            **({"review_score": True} if review_score else {}),
+            **({"check_floor_y": check_floor_y} if check_floor_y is not None else {}),
             **({"check_framing": True} if check_framing else {}),
             **({"preview_catches": True} if preview_catches else {}),
+            **({"pattern_motion": True} if pattern_motion else {}),
             **({"recovery_profiles": profiles, "recovery_after": live_recovery_after} if profiles else {}),
             **({"learn_colors_for": learn_colors_for, "color_enrollment": enrollment,
                 "calibration_detector": calibration_detector}
@@ -1792,6 +2025,7 @@ def live(
             **({"catch_events": confirmations} if catch_events else {}),
             **({"color_preview": preview} if preview is not None else {}),
             **({"color_support_evidence": support} if profiles or learn_colors_for is not None else {}),
+            **({"recording": recording} if recording is not None else {}),
         )
     except SetupCancelled as exc:
         typer.echo(f"{exc}. No practice session saved.")
@@ -1804,68 +2038,105 @@ def live(
         else:
             message = f"could not open source {src}"
         raise typer.BadParameter(message, param_hint="source") from exc
-    if (timeline is not None or trace_catches) and local and sha256_file(src) != provenance["source_sha256"]:
-        raise typer.BadParameter("source changed during the timeline recording", param_hint="source")
-    if (detector_info and "weights_sha256" in detector_info
-            and sha256_file(selected_model) != detector_info["weights_sha256"]):
-        raise typer.BadParameter("weights changed during the catch recording", param_hint="--model")
-    if timeline is not None:
-        timeline.report.update(provenance)
-        with _atomic_report(drop_timeline) as temporary:
-            temporary.write_text(json.dumps(timeline.report, indent=2) + "\n")
-    practice_total = final.catches_total - practice.removed
     practice_runs = practice.primary_run_catches
-    if calibration_info is not None:
-        enrollment["calibration_detector"] = calibration_info
-    if out is not None:
-        with _atomic_report(out / "live_session.json") as temporary:
-            if (practice.primary_runs or practice.removed or catch_events or catch_matching != CatchMatching.time
-                    or profiles or learn_colors_for is not None):
-                report = final.model_dump()
-                if practice.primary_runs:
-                    report["primary_runs"] = dict(
-                        schema_version=1, records=[r.model_dump() for r in practice.primary_runs],
-                    )
-                if practice.removed:
-                    report["practice"] = dict(catches_total=practice_total,
-                                              manually_removed=practice.removed)
-                    if practice_runs:
-                        report["practice"]["primary_run_catches"] = practice_runs
-                if preview is not None:
-                    report["color_catch_previews"] = dict(schema_version=1, source=src,
-                        clock="live_source_relative_seconds", events=preview.records, **provenance)
-                    if detector_info is not None:
-                        report["color_catch_previews"]["detector"] = detector_info
-                if support:
-                    report["attached_support"] = support
-                if learn_colors_for is not None:
-                    report["color_enrollment"] = {**enrollment, **provenance}
-                    if detector_info is not None:
-                        report["color_enrollment"]["detector"] = detector_info
-                    report["throws_and_runs_scope"] = "primary_detector_only"
-                if profiles:
-                    report["live_recovery_profiles"] = [p.model_dump() for p in profiles]
-                    report["live_recovery_after"] = live_recovery_after
-                    report["live_recovery_clock"] = "live_source_relative_seconds"
-                    report["throws_and_runs_scope"] = "primary_detector_only"
-                if catch_matching != CatchMatching.time:
-                    report["catch_matching"] = catch_matching.value
-                if catch_events:
-                    from juggletrack.pipeline.catch_timing import summarize_catch_timing
-
-                    report["catch_events"] = dict(schema_version=1, source=src,
-                        config=config.model_dump(), confirmations=confirmations,
-                        confirmation_timing=summarize_catch_timing(confirmations), **provenance)
+    practice_total = final.catches_total - practice.removed
+    practice_drops = practice.drop_total(final)
+    unsaved = None
+    # Save before printing: the program that reads the output can be gone by now.
+    try:
+        if (timeline is not None or trace_catches) and local and sha256_file(src) != provenance["source_sha256"]:
+            raise typer.BadParameter("source changed during the timeline recording", param_hint="source")
+        if (detector_info and "weights_sha256" in detector_info
+                and sha256_file(selected_model) != detector_info["weights_sha256"]):
+            raise typer.BadParameter("weights changed during the catch recording", param_hint="--model")
+        if timeline is not None:
+            timeline.report.update(provenance)
+            with _atomic_report(drop_timeline) as temporary:
+                temporary.write_text(json.dumps(timeline.report, indent=2) + "\n")
+        if calibration_info is not None:
+            enrollment["calibration_detector"] = calibration_info
+        if out is not None:
+            with _atomic_report(out / "live_session.json") as temporary:
+                if (practice.primary_runs or practice.removed or practice.has_drop_edits
+                        or check_floor_y is not None or practice.slowest_rate is not None
+                        or catch_events or catch_matching != CatchMatching.time or profiles or learn_colors_for is not None):
+                    report = final.model_dump()
+                    if check_floor_y is not None:
+                        report["check_floor_y"] = check_floor_y
+                    if practice.slowest_rate is not None:
+                        report["pictures_per_second"] = dict(
+                            mean=round(fps, 1), slowest_10_s=round(practice.slowest_rate, 1),
+                        )
+                    if practice.primary_runs:
+                        report["primary_runs"] = dict(
+                            schema_version=1, records=[r.model_dump() for r in practice.primary_runs],
+                        )
+                    if practice.removed or practice.has_drop_edits:
+                        report["practice"] = dict(catches_total=practice_total,
+                                                  manually_removed=practice.removed)
+                        if practice.has_drop_edits:
+                            report["practice"]["drops_total"] = practice_drops
+                        if practice.removed_drops:
+                            report["practice"]["manually_removed_drops"] = practice.removed_drops
+                        if practice.added_drops:
+                            report["practice"]["manually_added_drops"] = practice.added_drops
+                        if practice_runs:
+                            report["practice"]["primary_run_catches"] = practice_runs
+                    if preview is not None:
+                        report["color_catch_previews"] = dict(schema_version=1, source=src,
+                            clock="live_source_relative_seconds", events=preview.records, **provenance)
+                        if detector_info is not None:
+                            report["color_catch_previews"]["detector"] = detector_info
+                    if support:
+                        report["attached_support"] = support
                     if learn_colors_for is not None:
-                        report["catch_events"]["color_enrollment"] = enrollment
+                        report["color_enrollment"] = {**enrollment, **provenance}
+                        if detector_info is not None:
+                            report["color_enrollment"]["detector"] = detector_info
+                        report["throws_and_runs_scope"] = "primary_detector_only"
                     if profiles:
-                        report["catch_events"]["live_recovery_after"] = live_recovery_after
-                        report["catch_events"]["live_recovery_clock"] = "live_source_relative_seconds"
-                    if detector_info is not None:
-                        report["catch_events"]["detector"] = detector_info
-                temporary.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-            else:
-                temporary.write_text(final.model_dump_json(indent=2))
+                        report["live_recovery_profiles"] = [p.model_dump() for p in profiles]
+                        report["live_recovery_after"] = live_recovery_after
+                        report["live_recovery_clock"] = "live_source_relative_seconds"
+                        report["throws_and_runs_scope"] = "primary_detector_only"
+                    if catch_matching != CatchMatching.time:
+                        report["catch_matching"] = catch_matching.value
+                    if catch_events:
+                        from juggletrack.pipeline.catch_timing import summarize_catch_timing
+
+                        report["catch_events"] = dict(schema_version=1, source=src,
+                            config=config.model_dump(), confirmations=confirmations,
+                            confirmation_timing=summarize_catch_timing(confirmations), **provenance)
+                        if learn_colors_for is not None:
+                            report["catch_events"]["color_enrollment"] = enrollment
+                        if profiles:
+                            report["catch_events"]["live_recovery_after"] = live_recovery_after
+                            report["catch_events"]["live_recovery_clock"] = "live_source_relative_seconds"
+                        if detector_info is not None:
+                            report["catch_events"]["detector"] = detector_info
+                    temporary.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+                else:
+                    temporary.write_text(final.model_dump_json(indent=2))
+                # A practice session cannot be repeated, so never replace one.
+                earlier += _set_aside(out, protected + own)
+    except OSError as exc:
+        unsaved = exc.strerror or str(exc)
+    finally:
+        _print_streaks(practice)
+    if unsaved is not None:
+        typer.echo(f"this session could not be saved: {unsaved}", err=True)
+    elif out is not None:
+        typer.echo(f"results in {out / 'live_session.json'}")
+    if recording is not None:
+        recording.close()
+        if recording.saved:
+            typer.echo(f"video in {recording.video}")
+        if recording.error is not None:
+            typer.echo(f"{'the video ends early' if recording.saved else 'no video was saved'}: {recording.error}")
+        elif recording.lost:
+            typer.echo(f"the video lacks {recording.lost} of {recording.added} pictures, because the computer was too busy")
+    if earlier:
+        typer.echo(f"earlier session kept as {', '.join(map(str, earlier))}")
     typer.echo(
         f"{final.runs_completed} runs, {final.catches_total} catches, "
         f"{final.drops_total} drops @ {fps:.0f} fps"
@@ -1876,10 +2147,20 @@ def live(
         other = getattr(final, "primary_catches_total", final.catches_total) - sum(counts)
         if other:
             typer.echo(f"Other primary catches already in the total: {other}")
+    if practice.has_drop_edits:
+        edits = []
+        if practice.added_drops:
+            edits.append(f"{practice.added_drops} manually added")
+        if practice.removed_drops:
+            edits.append(f"{practice.removed_drops} manually removed")
+        typer.echo(f"Practice drops: {practice_drops} ({', '.join(edits)})")
     if practice.removed:
         typer.echo(f"Practice total: {practice_total} catches ({practice.removed} manually removed)")
         if practice_runs:
             typer.echo(f"Practice runs: last {practice_runs[-1]} catches, best {max(practice_runs)} catches")
+    stop.raise_error()
+    if unsaved is not None:
+        raise typer.Exit(1)
 
 
 
@@ -2373,6 +2654,9 @@ def propose_colors(
     ballistic_apex: bool = typer.Option(
         False, help="Experimental: five-position color apex witness; camera and carry artifacts remain",
     ),
+    separate_neighbors: bool = typer.Option(
+        False, help="Experimental: follow a ball across a one-frame gap beside a similar color.",
+    ),
     merge_overlapping_profiles: bool = typer.Option(
         False, help="Experimental: merge nearby proposals from overlapping hue profiles; may miss balls",
     ),
@@ -2386,6 +2670,8 @@ def propose_colors(
 
     try:
         _check_report_output(out, [video, *profile])
+        if separate_neighbors and (ballistic_apex or merge_overlapping_profiles):
+            raise ValueError("--separate-neighbors cannot combine with other proposal modes")
         if ballistic_apex and merge_overlapping_profiles:
             raise ValueError("--ballistic-apex cannot combine with --merge-overlapping-profiles")
         profiles = []
@@ -2410,6 +2696,7 @@ def propose_colors(
                 proposals = registered_proposals(
                     frames(), profiles,
                     profile_merge_fraction=.75 if merge_overlapping_profiles else 0.,
+                    separate_neighbors=separate_neighbors,
                 )
             save_detections_jsonl(proposals, path)
             if not decoded:

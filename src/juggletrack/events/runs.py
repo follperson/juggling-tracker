@@ -9,11 +9,27 @@ from juggletrack.events.periodicity import periodicity_score
 from juggletrack.types import Arc, CatchEvent, Run, ThrowEvent
 
 
-def estimate_period(throws: list[ThrowEvent], default: float = 0.5) -> float:
-    if len(throws) < 3:
-        return default
-    ts = sorted(e.t for e in throws)
-    return float(np.median(np.diff(ts)))
+# Throws less than this many seconds apart are one moment: both hands throw together.
+# Hands that alternate unevenly have such gaps too, and then those do not count either.
+TOGETHER = 0.07
+
+
+def _throw_gaps(times: list[float], together: float) -> np.ndarray:
+    """Times between throws, where balls thrown together count as one throw."""
+    gaps = np.diff(sorted(times))
+    return gaps[gaps >= together]
+
+
+def estimate_period(
+    throws: list[ThrowEvent], default: float = 0.5, together: float = TOGETHER,
+) -> float:
+    times = sorted(e.t for e in throws)
+    gaps = _throw_gaps(times, together)
+    if len(gaps) >= 2:
+        return float(np.median(gaps))
+    # Two balls together and a third one after a long wait: the default would
+    # split them, and two throws are too few for a run.
+    return max(default, float(np.median(np.diff(times)))) if len(times) >= 3 else default
 
 
 def arc_landing_t(arc: Arc, hand_line: float) -> float:
@@ -40,12 +56,13 @@ def segment_runs(
     gap_factor: float = 1.3,
     min_arcs: int = 3,
     default_period: float = 0.5,
+    together: float = TOGETHER,
 ) -> list[Run]:
     throw_arc_ids = {e.arc_id for e in throws}
     juggling_arcs = sorted((a for a in arcs if a.id in throw_arc_ids), key=lambda a: a.t_start)
     if not juggling_arcs:
         return []
-    period = estimate_period(throws, default_period)
+    period = estimate_period(throws, default_period, together)
 
     groups: list[list[Arc]] = [[juggling_arcs[0]]]
     cur_end = arc_landing_t(juggling_arcs[0], hand_line)
@@ -67,7 +84,8 @@ def segment_runs(
         start_t = run_throws[0]
         end_t = flight_span_end(group, hand_line)
         assert end_t is not None  # groups are nonempty
-        p = float(np.median(np.diff(run_throws))) if len(run_throws) >= 3 else None
+        gaps = _throw_gaps(run_throws, together)
+        p = float(np.median(gaps)) if len(run_throws) >= 3 and len(gaps) else None
         # Score periodicity over the arcs' OWN span (min t_start .. max
         # arc-end), not [start_t, end_t]: detect_drops later moves end_t to
         # the run's first drop, which can land mid-group -- throws the

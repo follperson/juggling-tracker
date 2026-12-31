@@ -69,8 +69,11 @@ The top-level manifest records whole-scene train and validation assignments. A s
 
 ```sh
 uv run juggletrack train /tmp/juggle-sim/dataset/data.yaml \
-  --model yolo11n.yaml --epochs 1 --imgsz 64 --device cpu --project /tmp/juggle-train
+  --model yolo11n.yaml --epochs 1 --imgsz 64 --device cpu --project /tmp/juggle-train \
+  --skip-data-check
 ```
+
+The [training data check](training-data.md) refuses generated scenes, because nobody audited their labels. A smoke test skips it.
 
 Use fixed seeds and library versions to reproduce the same labeled frames. Generated masks, footage and weights belong outside Git. A training smoke test establishes that the model loader accepts the data. Measure localization, false detections and timed catches on real recordings to evaluate whether the data improves a detector. [Research plan](research-plan.md#synthetic-data-for-detector-research)
 
