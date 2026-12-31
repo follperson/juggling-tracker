@@ -844,6 +844,33 @@ extra catch or false drop appeared. The other 18 views were unchanged.
 This does not establish a gain on new recordings. Default and live
 counting are unchanged.
 
+### Stopping the camera during a throw
+
+In a [simulated 60-throw cascade](../tests/test_held_arrivals.py) sampled
+every fifth frame at 50 fps, ending the recording at 27.81 s erased
+the entire streak. The last frame at 27.78 s showed one ball still in
+flight. Its partial path prevented the tracker from checking earlier
+landings.
+
+With `analyze --recover-noisy-flights`, the last ball can now explain
+its own observations without establishing the hand height or counting
+as a catch. The tracker still checks every earlier flight and requires
+two held samples for a new arrival. When box sizes are available,
+the tracker checks for disjoint ranges of width, height or area
+from launch through the hold. This helps reject a spare that takes
+the place of a dropped ball. It can also prevent recovery when
+detector boxes fluctuate. The two examples below use centers only.
+The run remains marked `video_end`.
+
+Of 59 scripted arrivals before the cut, the clean replay went from
+zero to 58 matches. The 59th ball appeared in the hand only once.
+With position noise, the tracker already counted that reception.
+It kept all 33 prior reports and their trajectories and reached 59
+matches. The 84 added reports across the two replays were 6–40 ms
+late. Neither replay gained a false catch or drop. These are two
+versions of one simulation. Recording cuts at other points can still
+erase a streak. Default and live counting are unchanged.
+
 ## Ending before a ball is parked
 
 Holding a ball still after practice can remove earlier detections from

@@ -476,14 +476,18 @@ def _retry_sparse_cascade(
     if group is None:
         return result
     arcs, hand = list(group.arcs), group.hand_line
+    if group.pending is not None:
+        arcs.append(group.pending)
     candidate = _events_from_arcs(arcs, t_last, cfg, hand_line_override=hand)
-    if (len(candidate.runs) != 1 or candidate.drops or candidate.runs[0].catches != len(arcs)
+    if (len(candidate.runs) != 1 or candidate.drops or candidate.runs[0].catches != len(group.arcs)
             or mark_missed_flights(dets, arcs, hand, cfg.resid_tol, join_short_falls=join_short_falls) != arcs
             or mark_parked_fall(candidate, dets, cfg) != arcs):
         return result
-    if hand == result.hand_line_y:
+    if group.pending is not None and candidate.runs[0].end_reason != "video_end":
+        return result
+    if hand == result.hand_line_y or group.pending is not None:
         # Extending an uncounted fragment can add an event under its old ID.
-        added = {a.id for a in arcs} - {c.arc_id for c in landing_catches(result)}
+        added = {a.id for a in group.arcs} - {c.arc_id for c in landing_catches(result)}
         return _preserve_reports(result, candidate, added, dets, cfg)
     candidate.meta["sparse_flights_recovered"] = len(arcs)
     return candidate

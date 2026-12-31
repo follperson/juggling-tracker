@@ -39,6 +39,8 @@ if TYPE_CHECKING:
 class LocalFlightGroup:
     arcs: tuple[Arc, ...]
     hand_line: float
+    # An interrupted launch explains detections but is never a reception.
+    pending: Arc | None = None
 
 
 def _verify(
@@ -247,8 +249,21 @@ def recover_held_cascade(
     arcs = relink()
     tol = cfg.resid_tol
     group = _verify(arcs, tol)
+    terminal = None
     if group is None or len(group.arcs) != len(arcs):
-        return None
+        # A flight cut off in midair can explain the last few frames, but
+        # cannot establish the hand line or earn a catch. Only remove that
+        # one flight from the check, never an unexplained interior gap.
+        if (original.drops or original.runs[0].end_reason != "video_end"
+                or not arcs or arcs[-1].t_end != times[-1]):
+            return None
+        group = _verify(arcs[:-1], tol, allow_terminal_launch=True)
+        if group is None or len(group.arcs) != len(arcs) - 1:
+            return None
+        terminal = arcs[-1]
+        if (terminal.y_at(terminal.t_end) >= group.hand_line - tol
+                or derive_events([terminal], group.hand_line)[1]):
+            return None
     hand = group.hand_line
     if (any(d.y > hand + tol for d in dets)
             or stable_cohort(arcs, hand, tol) is None
@@ -257,14 +272,12 @@ def recover_held_cascade(
 
     # All three balls must stay visible from the third launch until the
     # last landing. A missing prop could be the very drop under review.
-    if any(len(frames[t]) != 3 for t in times if arcs[2].t_start <= t < arcs[-1].t_end):
+    end = bisect_left(times, arcs[-1].t_end) if terminal is None else len(times)
+    if any(len(frames[t]) != 3 for t in times[bisect_left(times, arcs[2].t_start):end]):
         return None
 
     if not original.drops:
-        # Count against the existing line. Earlier reports must stay exact.
-        if abs(hand - original.hand_line_y) > tol:
-            return None
-        return _restore_held_arrivals(original, arcs, hand, frames, times, cfg)
+        return _restore_held_arrivals(original, arcs, hand, frames, times, cfg, terminal=terminal)
     if hand <= original.hand_line_y + FLOOR_MARGIN:
         return None
 
@@ -375,9 +388,25 @@ def _observed_flights(
     return tracks
 
 
+def _size_step(points: list[Detection]) -> bool:
+    """Look for a change of prop anywhere from launch through the hold."""
+    # Two distinct regimes can be hidden by pooling the whole track.
+    # A switch could precede the apex or follow a brief touch. At every
+    # possible split require overlapping ranges, including the last
+    # sample. A rotating prop can trade width for height, so check area too.
+    for sizes in ([d.w for d in points if d.w > 0], [d.h for d in points if d.h > 0],
+                  [d.w * d.h for d in points if d.w > 0 and d.h > 0]):
+        for i in range(1, len(sizes)):
+            before, after = sizes[:i], sizes[i:]
+            if min(after) > max(before) or max(after) < min(before):
+                return True
+    return False
+
+
 def _observed_hold(
     a: Arc, track: dict[float, Detection], frames: dict[float, list[Detection]],
     times: list[float], hand: float, cfg: AnalyzeConfig, owners: dict[int, Arc],
+    *, interrupted: bool,
 ) -> tuple[int, int] | None:
     """See a distinct descent arrive at a previously empty hand and stay there."""
     _, landing = hand_line_crossings(a, hand)
@@ -408,6 +437,10 @@ def _observed_hold(
                 and (held_still.t != hold_owner.t_start or hold_owner.bx * a.bx >= 0)):
             continue
         descent = [track[t] for t in approach]
+        if interrupted:
+            flight = [track[t] for t in sorted(track) if t < arrival.t]
+            if _size_step([*flight, arrival, held_still]):
+                continue
         if (hypot(arrival.x - held_still.x, arrival.y - held_still.y) <= cfg.resid_tol / 2
                 and all(b.y - prev.y > cfg.resid_tol / 2 for prev, b in pairwise([*descent, arrival]))
                 and consistent_box_size([*descent, arrival, held_still], cfg.resid_tol)):
@@ -418,11 +451,18 @@ def _observed_hold(
 def _restore_held_arrivals(
     original: SessionResult, proposals: list[Arc], hand: float,
     frames: dict[float, list[Detection]], times: list[float], cfg: AnalyzeConfig,
+    *, terminal: Arc | None = None,
 ) -> LocalFlightGroup | None:
     """Extend cut-off flights without moving any previously counted catch."""
     prior = landing_catches(original)
-    if not prior:
+    # Keep the line that produced the existing reports. A recording cut
+    # short can also have no reports at all and an unusable original line.
+    if prior:
+        if abs(hand - original.hand_line_y) > cfg.resid_tol:
+            return None
+    elif terminal is None:
         return None
+    event_hand = original.hand_line_y if prior else hand
     caught = {c.arc_id for c in prior}
     matches: dict[int, Arc] = {}
     for a in original.arcs:
@@ -442,23 +482,42 @@ def _restore_held_arrivals(
     used_holds: set[int] = set()
     next_id = max(a.id for a in original.arcs) + 1
     flights = []
+    pending = None
     for trial in proposals:
         old = matches.get(trial.id)
+        trial_id = old.id if old is not None else next_id
+        if trial is terminal:
+            if trial_id in caught:
+                return None
+            pending = trial.model_copy(update={"id": trial_id})
+            continue
         if old is not None and old.id in caught:
             flights.append(old)
             continue
-        # Never extend the streak past its last confirmed reception.
-        crossing = hand_line_crossings(trial, original.hand_line_y)
-        if crossing is None or crossing[1] >= prior[-1].t or (old is not None and old.t_end >= trial.t_end):
+        # If there are earlier reports, keep the last one as the boundary.
+        crossing = hand_line_crossings(trial, event_hand)
+        if crossing is None or (prior and crossing[1] >= prior[-1].t):
             return None
-        hold = _observed_hold(trial, tracks[trial.id], frames, times, hand, cfg, owners)
+        hold = _observed_hold(
+            trial, tracks[trial.id], frames, times, hand, cfg, owners,
+            interrupted=terminal is not None,
+        )
+        # The penultimate ball may have reached the hand only in the
+        # final frame. One held sample cannot confirm another reception.
+        if (hold is None and terminal is not None and trial is proposals[-2]
+                and bisect_right(times, hand_line_crossings(trial, hand)[1]) == len(times) - 1):
+            continue
         if hold is None or used_holds.intersection(hold):
             return None
+        if prior and old is not None and old.t_end >= trial.t_end:
+            return None
         used_holds.update(hold)
-        flights.append(trial.model_copy(update={"id": next_id if old is None else old.id}))
+        flights.append(trial.model_copy(update={"id": trial_id}))
         if old is None:
             next_id += 1
-    return LocalFlightGroup(tuple(flights), original.hand_line_y)
+    if len(flights) <= len(prior):
+        return None
+    return LocalFlightGroup(tuple(flights), event_hand, pending=pending)
 
 
 def _sparse_tracks(
