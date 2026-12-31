@@ -1157,8 +1157,22 @@ to 57 reports. Two fits counted throw 13 twice. Keeping just the
 longer fit preserved all 53 matched catches and their confirmation frames, including
 the estimate at 7.453 s for a 7.450 s landing. Seven misses and four
 unsupported reports remained. An extra ball hidden until the landing
-could look the same. The earlier duplicate on seed 208007 remains,
-and the default matcher is unchanged.
+could look the same.
+
+On the earlier landing in seed 208007, the short fit took both
+centers at the crossing. The paired matcher can now follow the rise
+and fall through that frame. It checks the rhythm of both throws
+and catches and looks for a release from the same hand. The ball
+can be visible on its next throw before the tracker can predict
+where it will land.
+
+This took the replay from 58 reports to 57. All 57 matched catches
+kept their estimates and confirmation frames. Three catches were
+still missing. For the 4.750 s landing, the longer fit gave 4.723 s.
+The discarded copy was closer in time at 4.742 s, but it included a
+point from the rising ball. A second incoming ball hidden behind the
+first could still lose a catch. These results are from simulation
+with experimental paired matching. Default matching is unchanged.
 
 ### When two different colors land close together
 
