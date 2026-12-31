@@ -871,6 +871,24 @@ late. Neither replay gained a false catch or drop. These are two
 versions of one simulation. Recording cuts at other points can still
 erase a streak. Default and live counting are unchanged.
 
+Stopping one sampled frame earlier can leave **two balls in the air**.
+At 27.68 s a ball was still descending and a later throw was near its
+peak. The second tracking pass lost that throw where the paths crossed.
+It projected a catch just after the recording ended and rejected the
+entire retry.
+
+The same option can now use the original fit for the later throw. Both
+balls must have distinct observations through the last frame. The later
+throw must start where that ball was held. A change of size that suggests
+a substitution blocks the retry. Neither unfinished flight earns a catch.
+
+In this simulation the tracker recovered 58 of 58 completed catches,
+up from zero with clean centers and 32 with noisy centers. It preserved
+the paths and times of all 32 prior reports. The 84 new reports were
+6–40 ms late. The clean recording still scored zero at 27.58 s.
+Mirroring the 27.68 s views left an existing extra catch in each.
+These checks do not establish a gain on real recordings.
+
 ## Ending before a ball is parked
 
 Holding a ball still after practice can remove earlier detections from
