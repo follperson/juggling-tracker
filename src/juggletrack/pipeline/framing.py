@@ -49,6 +49,11 @@ def no_drop_seen(hand_line_y: float, catches: int) -> str:
     return "no drop seen" + (" (hands too low)" if hands_too_low(hand_line_y, catches) else "")
 
 
+def drops_seen(count: int) -> str:
+    """The words for a number of drops that nobody checked, for the same reason."""
+    return f"{count} {'drop' if count == 1 else 'drops'} seen"
+
+
 def run_ending(run: Run, session_hand_line_y: float) -> str:
     """How ``analyze`` and its marked video say that a run ended."""
     if run.end_reason != "stop":

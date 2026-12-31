@@ -500,7 +500,7 @@ def analyze(
 
             motion = opposing_motion(evidence, session.arcs, analysed, config)
 
-    from juggletrack.pipeline.framing import first_leaving_throws, hands_too_low, run_ending
+    from juggletrack.pipeline.framing import drops_seen, first_leaving_throws, hands_too_low, run_ending
     from juggletrack.practice.activity import run_activity
     from juggletrack.practice.streak_stats import describe
     from juggletrack.types import run_hand_line
@@ -531,7 +531,7 @@ def analyze(
         f"{sum(r.throws for r in session.runs)} throws"
     )
     typer.echo(
-        f"{len(session.runs)} run(s), {len(session.drops)} drop(s); "
+        f"{len(session.runs)} run(s), {drops_seen(len(session.drops))}; "
         f"results in {out_dir}"
     )
     if any(hands_too_low(run_hand_line(run, session.hand_line_y), run.catches) for run in session.runs):
@@ -1828,6 +1828,7 @@ def live(
     Press d to subtract a drop from the practice total. Press u to undo
     the latest edit. Automatic counts and events stay unchanged.
     """
+    from juggletrack.pipeline.framing import drops_seen
     from juggletrack.pipeline.live import (
         PracticeScore,
         SessionStop,
@@ -2148,7 +2149,7 @@ def live(
         typer.echo(f"earlier session kept as {', '.join(map(str, earlier))}")
     typer.echo(
         f"{final.runs_completed} runs, {final.catches_total} catches, "
-        f"{final.drops_total} drops @ {fps:.0f} fps"
+        f"{drops_seen(final.drops_total)} @ {fps:.0f} fps"
     )
     if practice.primary_runs:
         counts = [r.catches for r in practice.primary_runs]

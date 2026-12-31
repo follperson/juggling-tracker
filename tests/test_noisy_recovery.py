@@ -659,18 +659,18 @@ def test_replay_announces_a_catch_changed_to_a_drop(tmp_path, monkeypatch):
     assert line not in analyze("ordinary").output
     revised = analyze("revised", "--recover-noisy-flights")
     assert "added 2 catches" in revised.stderr and line in revised.stderr
-    assert "1 drop(s)" in revised.stdout
+    assert "1 drop seen" in revised.stdout
 
     # A save confirmed in the picture takes the drop back.
     monkeypatch.setattr(low_catches, "_verify", lambda *_, **__: dets[-1].t)
     saved = analyze("saved", "--recover-noisy-flights", "--recover-low-catches")
-    assert "0 drop(s)" in saved.stdout and line not in saved.stderr
+    assert "0 drops seen" in saved.stdout and line not in saved.stderr
 
     # Another drop, seen by the floor check, does not bring the line back.
     other = analyze_detections(dets).runs[0].arc_ids[1]
     monkeypatch.setattr(floor, "_trace", lambda *_, **__: {other: 5.})
     floored = analyze("floored", "--recover-noisy-flights", "--recover-low-catches", "--check-floor-y", ".95")
-    assert "1 drop(s)" in floored.stdout and line not in floored.stderr
+    assert "1 drop seen" in floored.stdout and line not in floored.stderr
 
 
 @pytest.mark.parametrize("case", [
