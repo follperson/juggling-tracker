@@ -1261,6 +1261,19 @@ All 72 simulated saves and rethrows kept their catches. These are
 different views of one exercise. A catch entirely outside the frame
 can still look like a miss.
 
+At 24 fps, the slipping ball can disappear between two frames while
+the spare is still falling. The experimental paired matcher now
+checks whether the last visible edge of the slipping ball was moving
+fast enough to clear the picture. It follows the spare until it can
+leave through the bottom. A ball that comes back higher up the side,
+even between two views of the border, can still be a save.
+
+Replaying the same 24 views reduced false credits from eight to four.
+All four corrections were at 24 fps. At 25 fps the remaining ball was
+close enough to be the original coming back, so the tracker kept the
+catch. All 72 saves and rethrows kept their confirmation times.
+These are simulated results. Default matching is unchanged.
+
 Keep recording after a miss. In the corrected replays, the tracker
 would have credited the miss 1.52 to 1.61 seconds after contact. A shorter
 clip, a slower descent or a wall without visible detail can leave the
