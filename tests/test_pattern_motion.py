@@ -1,7 +1,7 @@
 """Opposing motion in a replay can support a description without another catch."""
 
 import json
-from math import ceil, floor, sin, tau
+from math import ceil, floor, inf, nextafter, sin, tau
 
 import pytest
 from typer.testing import CliRunner
@@ -376,6 +376,51 @@ def test_live_motion_clears_the_old_direction_before_confirming_a_reversal(mirro
     assert labels[cut - 1] == old
     assert not any(labels[cut + 6:cut + 49])
     assert labels[cut + 49:cut + 65] == [new] * 16
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+def test_live_motion_clears_after_a_lone_reversed_launch(mirror):
+    fps, cut = 60, 240
+    points = [p for p in sequence(fps=fps, mirror=mirror) if p.frame_idx < cut]
+    for p in sequence(fps=fps, mirror=not mirror, lead=120):
+        # The file clock can round one step below a saved timestamp
+        # on a refit. That must not flash the old cue back on screen.
+        if p.frame_idx == cut + 23:
+            p = p.model_copy(update={"t": nextafter(p.t, inf)})
+        points.append(p)
+
+    labels = _live_directions(points, fps, cut + 3 * fps)
+    old = "High left, low right" if mirror else "High right, low left"
+    new = "High right, low left" if mirror else "High left, low right"
+    assert labels[cut - 1] == old
+    # Only the reversed throw is visible. Wait for two low returns
+    # before describing the new direction.
+    assert not any(labels[cut + 21:cut + 148])
+    assert labels[cut + 148:] == [new] * 32
+
+
+@pytest.mark.parametrize("gap", [True, False])
+def test_live_motion_checks_the_whole_launch_before_clearing(gap):
+    fps, cut = 60, 240
+    points = [p for p in sequence(fps=fps) if p.frame_idx < cut]
+    points.extend(sequence(fps=fps, mirror=True, lead=120, throws=1))
+    if gap:
+        points = [p for p in points if p.frame_idx != cut + 6]
+    else:
+        # Another ball remains in view just after launch, before
+        # the rising throw reaches the upper half.
+        points.extend(p for p in sequence(fps=fps) if cut <= p.frame_idx <= cut + 6)
+    labels = _live_directions(sorted(points, key=lambda p: p.t), fps, cut + 35)
+    assert labels[cut + 21:] == ["High right, low left"] * 14
+
+
+def test_live_motion_keeps_the_original_cue_when_a_mask_lifts():
+    # A correction is the only visible throw for 0.4 seconds.
+    # The original pattern returns between fits, before a new low return.
+    points = [p for p in sequence() if not 151 <= p.frame_idx < 163]
+    points.extend(sequence(mirror=True, lead=151, throws=1, returns=[]))
+    labels = _live_directions(sorted(points, key=lambda p: p.t), 30, 176)
+    assert labels[163:] == ["High right, low left"] * 13
 
 
 def test_live_motion_keeps_direction_when_a_crossing_hides_a_high_throw():

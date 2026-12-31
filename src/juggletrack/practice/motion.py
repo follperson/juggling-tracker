@@ -47,12 +47,20 @@ class MotionCue:
     reversal: bool = False
     return_end_t: float | None = None  # last observed low return, before cue expiry
     opposing_high: bool = False
+    lone_high: Arc | None = None
 
     def visible(self, t: float, points: list[Detection], tol: float) -> bool:
         if not self.start_t <= t < self.end_t:
             return False
         # The fit is refreshed less often than the display. A pickup can
         # interrupt a pending throw between two analyses.
+        # A lone reversed launch can be a correction. As soon as
+        # another ball reappears, let the usual cue checks run again.
+        if self.lone_high is not None and len(points) == 1:
+            p = points[0]
+            if (abs(p.x - self.lone_high.x_at(t)) <= tol
+                    and abs(p.y - self.lone_high.y_at(t)) <= tol):
+                return False
         arc = self.pending
         return arc is None or any(
             abs(p.x - arc.x_at(t)) <= tol and abs(p.y - arc.y_at(t)) <= tol for p in points
@@ -290,11 +298,30 @@ def _low_return_in_view(
     return False
 
 
-def _replaces_high(
+def _lone_launch(
+    points: list[Detection], arc: Arc, high: float, hand: float, cfg: AnalyzeConfig,
+) -> bool:
+    """Only the reversed throw has been visible since it left the hand."""
+    path = [p for p in points if p.t >= arc.t_start]
+    if not path or path[0].t != arc.t_start or abs(path[0].y - hand) > cfg.resid_tol:
+        return False
+    # The display clock can round just below the last fitted sample.
+    # Use the observations available now and recheck the ball at display time.
+    window = path[-1].t - cfg.link_max_dt
+    if window < arc.t_start or arc.y_at(window) > high:
+        return False
+    # Exactly one observation per frame, all on the same fit.
+    return all(
+        p.frame_idx == path[0].frame_idx + i and _on_arc(p, arc, cfg.resid_tol)
+        for i, p in enumerate(path)
+    )
+
+
+def _reversal_evidence(
     upper: list[Detection], arcs: list[Arc], flight: PatternFlight, hand: float,
     high: float, points: list[Detection], cfg: AnalyzeConfig,
-) -> bool:
-    """Find sustained upper motion between the same hands in reverse."""
+) -> tuple[bool, Arc | None]:
+    """Distinguish a reversed exchange from a single opposing throw."""
     tol = cfg.resid_tol
     # A crossing ball can hide a continuing high throw. If we saw
     # them together, allow the original throw to reach the hand.
@@ -318,9 +345,12 @@ def _replaces_high(
         if crossings is not None and all(
             abs(arc.x_at(t) - x) <= tol
             for t, x in zip(crossings, (flight.landing_x, flight.launch_x))
-        ) and _low_return_in_view(points, step, flight, high, hand, cfg):
-            return True
-    return False
+        ):
+            if _low_return_in_view(points, step, flight, high, hand, cfg):
+                return True, None
+            if _lone_launch(points, arc, high, hand, cfg):
+                return False, arc
+    return False, None
 
 
 def _separate(
@@ -607,14 +637,16 @@ def recent_motion(
         key=lambda s: (s.first.t, s.last.t),
         default=None,
     )
+    opposing_high, lone_high = False, None
+    if pending is None and latest is None:
+        opposing_high, lone_high = _reversal_evidence(
+            upper, session.arcs, flight, pattern.hand_line_y, high, points, cfg,
+        )
     return MotionCue(
         now, end, cue.high_right, cue.last_high_id, pending,
         hand_y=pattern.hand_line_y, high_step=latest,
         high_y=high, high_speed_x=abs(arc.bx),
         reversal=reversal,
         return_end_t=cue.end_t,
-        opposing_high=(
-            pending is None and latest is None
-            and _replaces_high(upper, session.arcs, flight, pattern.hand_line_y, high, points, cfg)
-        ),
+        opposing_high=opposing_high, lone_high=lone_high,
     )
