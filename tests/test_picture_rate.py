@@ -220,6 +220,16 @@ def test_the_juggler_can_read_what_to_do_after_the_streak(monkeypatch, rate, wor
         (True, False, ""), (False, False, ""), (False, True, hint), (True, True, "")}
 
 
+def test_the_large_hint_does_not_flicker_when_the_rate_is_just_at_the_limit(monkeypatch):
+    slow = cycle([True, False])
+    monkeypatch.setattr(PictureRate, "feed", lambda *_: SimpleNamespace(cause="camera", per_second=19.6)
+                        if next(slow) else None)
+    sim, read = simulate_cascade(n_throws=10, seed=1), []
+    monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: read.append(large))
+    live.run_live(0, _webcam(monkeypatch, 30, detector=FakeDetector(sim.detections)), display=False)
+    assert {large.hint for large in read if large and large.final} == {"add light"}
+
+
 def test_the_window_shows_it_only_between_streaks(monkeypatch):
     sim = simulate_cascade(n_throws=20, fps=15., seed=1)
     drawn, seen = [], []

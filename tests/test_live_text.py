@@ -137,7 +137,7 @@ def test_the_ending_stands_below_the_number_and_the_hint_below_the_ending():
     assert hint_top > bottom - 5 and hint_bottom - hint_top > 72
 
 
-# Everything that can stand there in a break after corrections, with four hints.
+# More than a break after corrections can show at once without color recovery.
 LINES = [
     "REC  runs 12  catches 1145  drops 12  fps 30", "Pending catches: 3", "[u] undo catch edit",
     "Practice drops 11", "[d] drop -1", "Practice 1143 catches", "[-] catch -1  [s] last primary run & total -1",
@@ -151,8 +151,9 @@ LINES = [
 
 @pytest.mark.parametrize("size,lines", [
     ((1280, 720), LINES), ((1920, 1080), LINES), ((1080, 1920), [line for line in LINES if len(line) < 45]),
-    # The upper edge of a small 4:3 picture has room for short lines only.
-    ((640, 480), [line for line in LINES if len(line) < 22 or line.startswith(("REC", "[-]", "Best", "Hands"))]),
+    # Beside the number, a small 4:3 picture has room for short lines only.
+    ((640, 480), [line for line in LINES
+                  if len(line) < 22 or line.startswith(("REC", "[-]", "history", "Best", "Hands"))]),
 ])
 @pytest.mark.parametrize("large", [
     None, LargeText(3, final=False),
@@ -177,6 +178,9 @@ def test_every_small_line_can_be_read_to_its_end(monkeypatch, size, lines, large
         area = taken[base - above:base, left:left + length]
         assert not area.any()
         area[:] = 1
+    for column in {x for _, x, _ in drawn}:
+        rows = [y for _, x, y in drawn if x == column]
+        assert rows == sorted(rows)
 
 
 @pytest.mark.parametrize("size", [(1280, 720), (1080, 1920), (720, 720)])

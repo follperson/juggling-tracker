@@ -605,6 +605,8 @@ def run_live(
     got = perf_counter()
     printed_hints: set[str] = set()
     latest_streak = LatestStreak()
+    # For the large text. A hint stays until the next streak, so it does not flicker.
+    hints: set[str] = set()
     records: tuple[RunRecord, ...] = ()
     # The hand line in every frame of the running streak.
     hand_lines: list[float] = []
@@ -836,7 +838,8 @@ def run_live(
             if state.run_active and run_history:
                 shown = state.model_copy(update={"catches_current_run": analyzer.current_streak})
             hud = _hud_lines(shown, run_history, fps_ema)
-            hints = set()
+            if state.run_active:
+                hints.clear()
             if recording is not None:
                 if recording.error is None:
                     hud[0] = f"REC  {hud[0]}"
