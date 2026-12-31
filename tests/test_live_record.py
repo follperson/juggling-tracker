@@ -248,7 +248,7 @@ def practice(source, monkeypatch):
 
 def test_recording_leaves_the_session_as_it_is(tmp_path, practice, source, monkeypatch):
     shown = []
-    monkeypatch.setattr(live, "draw_hud", lambda _frame, text, **_: shown.append(text))
+    monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: shown.extend(lines))
     plain = practice(tmp_path / "plain")
     assert not any("REC" in line for line in shown)
     recorded = practice(tmp_path / "recorded", "--record")
@@ -327,8 +327,9 @@ def test_a_session_that_ends_early_keeps_its_video(tmp_path, practice, monkeypat
 
 
 def test_the_count_goes_on_when_the_recording_fails(tmp_path, practice, monkeypatch):
-    shown, recordings = [], []
-    monkeypatch.setattr(live, "draw_hud", lambda _frame, text, **_: shown.append(text))
+    shown, recordings, hints = [], [], set()
+    monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: shown.extend(lines))
+    monkeypatch.setattr(live, "dim_live_text", lambda frame, large, lines: hints.add(large and large.hint))
     monkeypatch.setattr(LiveRecording, "__enter__", lambda self: recordings.append(self) or self)
 
     def kill_the_encoder():
@@ -344,6 +345,7 @@ def test_the_count_goes_on_when_the_recording_fails(tmp_path, practice, monkeypa
     assert result.output.count(HINT) == 1
     assert "the video ends early: the program that writes it has ended (-9)" in result.output
     assert "Not recording, still counting" in shown
+    assert "not recording" in hints
 
 
 def contents(folder):

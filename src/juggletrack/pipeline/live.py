@@ -30,10 +30,10 @@ from juggletrack.pipeline.draw import (
     draw_arc_tails,
     draw_detections,
     draw_hand_line,
-    draw_hud,
 )
 from juggletrack.pipeline.drop_timeline import DropTimeline
 from juggletrack.pipeline.framing import LeavingThrows, PictureRate, hands_too_low
+from juggletrack.pipeline.live_text import LatestStreak, dim_live_text, draw_live_text
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState, RunRecord
 from juggletrack.practice.motion import MotionPreview
 from juggletrack.types import Arc, CatchEvent, Detection
@@ -604,6 +604,10 @@ def run_live(
     pictures = PictureRate()
     got = perf_counter()
     printed_hints: set[str] = set()
+    latest_streak = LatestStreak()
+    # For the large text. A hint stays until the next streak, so it does not flicker.
+    hints: set[str] = set()
+    records: tuple[RunRecord, ...] = ()
     # The hand line in every frame of the running streak.
     hand_lines: list[float] = []
     hands_low = False
@@ -818,12 +822,6 @@ def run_live(
                     practice.primary_runs = records
                 run_history = [run.catches for run in records]
 
-            draw_hand_line(frame, state.hand_line_y)
-            if dets:
-                verified = assign_detections(dets, state.window_arcs)
-                draw_detections(frame, [d for d, a in zip(dets, verified) if a != -1])
-            draw_arc_tails(frame, state.window_arcs, t)
-
             # HUD fps is an EMA of INSTANTANEOUS per-frame fps (reflects a
             # recent slowdown/speedup quickly); the warmup-corrected mean
             # returned to the caller is computed separately, below.
@@ -840,11 +838,14 @@ def run_live(
             if state.run_active and run_history:
                 shown = state.model_copy(update={"catches_current_run": analyzer.current_streak})
             hud = _hud_lines(shown, run_history, fps_ema)
+            if state.run_active:
+                hints.clear()
             if recording is not None:
                 if recording.error is None:
                     hud[0] = f"REC  {hud[0]}"
                 else:
                     hud.append("Not recording, still counting")
+                    hints.add("not recording")
                     if "recording" not in printed_hints:
                         printed_hints.add("recording")
                         _print_hint(f"the video is not being saved: {recording.error}. The count goes on")
@@ -875,6 +876,7 @@ def run_live(
             last_start = records[-1].start_t if state.runs_completed else 0.0
             if framing_hint and not state.run_active and framing_hint_t >= last_start:
                 hud.append(framing_hint)
+                hints.add("step back")
             if state.run_active:
                 hand_lines.append(state.hand_line_y)
             else:
@@ -882,12 +884,15 @@ def run_live(
                     hands_low = judge_hands()
                 if hands_low:
                     hud.append("Hands low, a drop can go unseen: step back")
+                    hints.add("step back")
             # The speed of a file replay does not change its count.
             if not is_file and (few := pictures.feed(t, worked)):
-                start, advice = {
-                    "computer": ("this computer is too busy and counts only", "close other programs"),
-                    "camera": ("the camera sends only", "add light"),
-                    "unclear": ("the counter gets only", "close other programs first, then add light"),
+                start, advice, hint = {
+                    "computer": ("this computer is too busy and counts only", "close other programs",
+                                 "close apps"),
+                    "camera": ("the camera sends only", "add light", "add light"),
+                    "unclear": ("the counter gets only", "close other programs first, then add light",
+                                "close apps"),
                 }[few.cause]
                 if few.cause not in printed_hints:
                     printed_hints.add(few.cause)
@@ -895,8 +900,18 @@ def run_live(
                                 f"catches and drops: {advice}")
                 if not state.run_active:
                     hud.append(f"Only {few.per_second:.0f} pictures a second: {advice}")
-            for i, line in enumerate(hud):
-                draw_hud(frame, line, y=24 + 24 * i)
+                    hints.add(hint)
+            large = latest_streak.feed(
+                t, shown.catches_current_run, records,
+                corrected=practice.primary_run_catches if practice is not None else None, hints=hints)
+            # High throws share the top with the text: dim first, so their marks stay bright.
+            dim_live_text(frame, large, hud)
+            draw_hand_line(frame, state.hand_line_y)
+            if dets:
+                verified = assign_detections(dets, state.window_arcs)
+                draw_detections(frame, [d for d, a in zip(dets, verified) if a != -1])
+            draw_arc_tails(frame, state.window_arcs, t)
+            draw_live_text(frame, large, hud)
 
             if on_state is not None:
                 on_state(state, frame)

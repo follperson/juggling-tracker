@@ -130,7 +130,7 @@ def test_run_live_hud_run_history_tracks_completed_runs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(live_module, "_hud_lines", spy)
     labels = []
-    monkeypatch.setattr(live_module, "draw_hud", lambda frame, line, y: labels.append(line))
+    monkeypatch.setattr(live_module, "draw_live_text", lambda frame, large, lines: labels.extend(lines))
 
     final, _ = run_live(str(video), FakeDetector(dets), display=False)
 
@@ -629,7 +629,7 @@ def test_live_window_adds_a_late_catch_to_the_streak_it_belongs_to(tmp_path, mon
         lines.clear()
         return keys.pop() if keys and "history: 2" in frames[-1] else -1
 
-    monkeypatch.setattr(live_module, "draw_hud", lambda frame, line, y: lines.append(line))
+    monkeypatch.setattr(live_module, "draw_live_text", lambda frame, large, small: lines.extend(small))
     monkeypatch.setattr(cv2, "imshow", lambda *_: None)
     monkeypatch.setattr(cv2, "waitKey", press)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)

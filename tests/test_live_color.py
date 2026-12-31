@@ -204,7 +204,7 @@ def test_live_ledger_and_hud_keep_color_identity_after_multiple_primary_matches(
     video = tmp_path / 'late-primary.mp4'
     write_test_video(video, n_frames=9, fps=10)
     ledger, states, hud = [], [], []
-    monkeypatch.setattr(live, 'draw_hud', lambda frame, text, **kwargs: hud.append(text))
+    monkeypatch.setattr(live, 'draw_live_text', lambda frame, large, lines: hud.extend(lines))
     final, _ = run_live(str(video), FakeDetector([]), display=False,
                         recovery_profiles=[enrollment()], catch_events=ledger,
                         on_state=lambda state, frame: states.append(state))

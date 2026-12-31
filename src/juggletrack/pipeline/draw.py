@@ -57,7 +57,7 @@ def draw_arc_tails(frame: np.ndarray, arcs: list[Arc], t: float, *, tail_s: floa
             cv2.polylines(frame, [pts], False, GREEN, _px(2, _scale(frame)))
 
 
-def draw_hud(frame: np.ndarray, text: str, *, y: int = 24) -> None:
+def draw_hud(frame: np.ndarray, text: str, *, y: float = 24, x: float = 10) -> None:
     """Draw one line of HUD text at baseline row ``y`` (default: the
     original single-line position). ``y`` lets callers stack multiple HUD
     lines (e.g. live.py's run-history line below the main status line).
@@ -65,8 +65,18 @@ def draw_hud(frame: np.ndarray, text: str, *, y: int = 24) -> None:
     import cv2
 
     s = _scale(frame)
-    cv2.putText(frame, text, (_px(10, s), _px(y, s)), cv2.FONT_HERSHEY_SIMPLEX, 0.6 * s,
+    cv2.putText(frame, text, (_px(x, s), _px(y, s)), cv2.FONT_HERSHEY_SIMPLEX, 0.6 * s,
                 WHITE, _px(2, s))
+
+
+def text_area(frame: np.ndarray, text: str, *, y: float = 24, x: float = 10) -> np.ndarray:
+    """The part of the picture behind a line of ``draw_hud``. Dimmed, it keeps the text readable."""
+    import cv2
+
+    s = _scale(frame)
+    (w, h), below = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.6 * s, _px(2, s))
+    left, base, pad = _px(x, s), _px(y, s), _px(3, s)
+    return frame[max(0, base - h - pad):base + below, left - pad:left + w + pad]
 
 
 def draw_drop_marker(frame: np.ndarray, x: float, y: float) -> None:
