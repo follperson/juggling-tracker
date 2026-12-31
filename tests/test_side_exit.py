@@ -12,7 +12,10 @@ _UPPER_EDGE = ("high-save", "turning-spare", "hidden-spare", "passing-spare")
 
 
 def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False, *, faint=False):
+    late = scene.startswith("late-side")
     contact_x = 400 if faint else 420
+    if late:
+        contact_x = 353
     clear_next = scene.startswith("clear-next")
     outward_speed = 350 if faint else 230
     if clear_next:
@@ -39,7 +42,7 @@ def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False, *, faint=
             cv2.rectangle(image, (180, 70), (256, 85), (65, 80, 120), 3)
         for j, end in enumerate((1., 1.5, 2., 2.5, 3., 3.5)):
             dt = t - end
-            if dt < -.75 or (dt > 0 and (j != 3 or dt > .4)):
+            if dt < -.75 or (dt > 0 and (j != 3 or dt > (.7 if late else .4))):
                 continue
             x = 420 + 230 * dt
             if faint and j == 3:
@@ -49,12 +52,35 @@ def _practice(monkeypatch, scene, fps=30, mode="paired", mirror=False, *, faint=
             y = 184 + 490 * dt * (dt + .75)
             if j % 2 == 0:
                 x = 480 - x
-            if clear_next and scene != "clear-next-busy" and j == 5:
+            if j == 5 and ((clear_next and scene != "clear-next-busy")
+                           or (late and scene != "late-side-busy")):
                 # Keep a later catch in the ledger, away from the exit band.
                 x -= 65
             if dt <= 0:
                 boxes.append(Detection(frame_idx=len(times), t=t, x=(479-x if mirror else x) / 480,
                                        y=y / 360, w=16 / 480, h=16 / 360))
+            elif late:
+                # The incoming arc falls below the picture at 0.34 s.
+                # The ball is still visible after the hand slows it.
+                y = 184 + 150 * dt + 490 * dt**2
+                if scene == "late-side-stray" and i == 72:
+                    # The next sliver is too low to be the same ball.
+                    x, y = 484, 346
+                if scene == "late-side-high" and i == 76:
+                    # A delayed return is first visible well above the exit.
+                    x, y = 439, 205
+                if scene == "late-side-palm" and dt > .38:
+                    cv2.circle(image, (451, 302), 10, (191, 193, 196), -1)
+                    continue
+                if scene == "late-side-return" and dt > .38:
+                    # The save clears the narrow strip in a single frame.
+                    x, y = 452, 289
+                if scene == "late-side-save" and dt > .31:
+                    x, y = contact_x + outward_speed * (.62 - dt), 278 - 220 * (dt - .31)
+                if scene == "late-side-gap" and .27 < dt < .31:
+                    continue
+                if scene == "late-side-carry":
+                    y = 184 + 320 * dt
             elif scene in ("braked", "uniform", "retrieved", "two"):
                 # The hand redirects the prop toward the side. Only the
                 # freely falling prop accelerates down under gravity.
@@ -329,3 +355,17 @@ def test_side_exit_with_a_spare_when_the_next_frame_has_no_crescent(monkeypatch,
     assert events == expected
     assert state.catches_total == len(expected)
     assert state.drops_total == 0
+
+
+@pytest.mark.parametrize("scene", [
+    "late-side", "late-side-save", "late-side-return", "late-side-gap",
+    "late-side-carry", "late-side-busy", "late-side-palm", "late-side-stray", "late-side-high",
+])
+@pytest.mark.parametrize("mirror", [False, True])
+def test_glancing_fall_outlasts_the_original_forecast(monkeypatch, scene, mirror):
+    original, prior = _practice(monkeypatch, scene, 25, "flight", mirror, faint=True)
+    events, state = _practice(monkeypatch, scene, 25, mirror=mirror, faint=True)
+    assert len(original) == 6
+    assert events == (original[:3] + original[4:] if scene == "late-side" else original)
+    assert state.throws_total == prior.throws_total
+    assert state.drops_total == prior.drops_total == 0
