@@ -214,7 +214,8 @@ class SessionResult(BaseModel):
     catches: list[TimedCatch] | None = None
     # The streaks with enough throws to measure. None when nobody measured them.
     streak_stats: list[StreakStats] | None = None
-    # Start and end in seconds of each stretch whose throws the count lacks. None without any.
+    # Start and end in seconds of each part that shows more catches when it is counted alone.
+    # None without any.
     uncounted: list[tuple[float, float]] | None = None
     meta: dict[str, float | int | str] = Field(default_factory=dict)
 

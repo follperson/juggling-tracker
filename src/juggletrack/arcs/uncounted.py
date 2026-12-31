@@ -25,6 +25,9 @@ _MIN_THROWS = 6
 # The ends of a few flights do not place the hands exactly. Values shared by streaks
 # from one place can cost a stretch this share of its catches, and one in any case.
 _MAX_MISSING = .05
+# A part to count alone begins and ends this far from its streak. Less than half a
+# pause, so that it does not reach the next one.
+_MARGIN_S = 1.
 
 
 def _throws(flights: list[Arc]) -> list[Arc]:
@@ -66,7 +69,7 @@ def _between_pauses(throws: list[Arc], result: SessionResult) -> list[tuple[floa
 
 
 def uncounted_stretches(flights: list[Arc], result: SessionResult) -> list[tuple[float, float]]:
-    """Start and end of each stretch that lacks catches because of the shared values.
+    """Start and end of each part that seems to lack catches because of the shared values.
 
     ``flights`` are the fits before the gravity check, which can leave out all
     those of a streak.
@@ -89,5 +92,5 @@ def uncounted_stretches(flights: list[Arc], result: SessionResult) -> list[tuple
         counted = sum(first <= t < last for t in caught)
         most = _catches(own, estimate_hand_line(own))
         if most - max(counted, possible) > max(1, _MAX_MISSING * most):
-            uncounted.append((start, end))
+            uncounted.append((round(max(start - _MARGIN_S, 0.), 1), round(end + _MARGIN_S, 1)))
     return uncounted

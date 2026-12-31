@@ -46,7 +46,9 @@ def test_the_streak_from_another_place_is_named(first, second):
     dets = _after(a, b)
     result = analyze_detections(dets)
     missing = analyze_detections(a).runs[0]
-    assert result.uncounted == [(pytest.approx(missing.start_t, abs=.4), pytest.approx(missing.end_t, abs=.4))]
+    (start, end), = result.uncounted
+    assert start == pytest.approx(max(missing.start_t - 1, 0), abs=.4)
+    assert end == pytest.approx(missing.end_t + 1, abs=.4)
     assert SessionResult.model_validate_json(result.model_dump_json()).uncounted == result.uncounted
 
 
@@ -54,6 +56,16 @@ def test_the_streak_from_another_place_is_named(first, second):
 def test_a_complete_count_names_nothing(second):
     result = analyze_detections(_after(_streak(NEAR), _streak(second, throws=20, drop=19, seed=2), pause=20.0))
     assert result.uncounted is None and "uncounted" not in result.model_dump()
+
+
+def test_a_part_that_shows_no_more_alone_is_not_named(monkeypatch):
+    dets = _after(_streak(NEAR), _streak(CLOSE, throws=20, seed=2))
+    missing, = analyze_detections(dets).uncounted
+    counted = (missing[1] + 1, max(d.t for d in dets) + 1)
+    monkeypatch.setattr("juggletrack.analyze.uncounted_stretches",
+                        lambda flights, result: ([missing, counted] if result.meta["n_detections"] == len(dets)
+                                                 else []))
+    assert analyze_detections(dets).uncounted == [missing]
 
 
 def test_missing_catches_need_values_that_do_not_fit():
@@ -81,7 +93,7 @@ def test_other_movements_in_the_pause_do_not_join_the_streaks():
             n_points=15, rmse=.002)
         for k, ay in enumerate([.2, .9, .4, 2.5, .1, .6, 1.4])]
     (start, _), = uncounted_stretches([*_flights(dets), *carried], analyze_detections(near))
-    assert start > end + 7
+    assert start > end + 6
 
 
 @pytest.mark.parametrize("options", [{"whole_recording": False}, {"recover_merged_flights": False}])
