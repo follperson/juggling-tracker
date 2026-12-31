@@ -464,11 +464,15 @@ def _restore_truncated_flights(
 
 def _retry_sparse_cascade(
     result: SessionResult, dets: list[Detection], t_last: float, cfg: AnalyzeConfig, join_short_falls: bool,
+    relink: Callable[[], list[Arc]],
 ) -> SessionResult:
-    from juggletrack.arcs.local_cascade import recover_sparse_cascade
+    from juggletrack.arcs.local_cascade import recover_held_cascade, recover_sparse_cascade
     from juggletrack.arcs.parked_fall import mark_parked_fall
+    from juggletrack.events.catches import landing_catches
 
     group = recover_sparse_cascade(result, dets, cfg)
+    if group is None and result.runs[0].catches < len(result.arcs):
+        group = recover_held_cascade(result, dets, cfg, relink)
     if group is None:
         return result
     arcs, hand = list(group.arcs), group.hand_line
@@ -478,11 +482,11 @@ def _retry_sparse_cascade(
             or mark_parked_fall(candidate, dets, cfg) != arcs):
         return result
     if hand == result.hand_line_y:
-        added = {a.id for a in arcs} - {a.id for a in result.arcs}
+        # Extending an uncounted fragment can add an event under its old ID.
+        added = {a.id for a in arcs} - {c.arc_id for c in landing_catches(result)}
         return _preserve_reports(result, candidate, added, dets, cfg)
     candidate.meta["sparse_flights_recovered"] = len(arcs)
     return candidate
-
 
 
 def _remove_split_descents(
@@ -675,7 +679,9 @@ def analyze_detections(
             result, event_dets, t_last, cfg, relink, join_short_falls=join_short_falls,
         )
     if revisit and len(result.runs) == 1 and not result.drops and not missed and result.catches is None:
-        result = _retry_sparse_cascade(result, event_dets, t_last, cfg, join_short_falls)
+        result = _retry_sparse_cascade(
+            result, event_dets, t_last, cfg, join_short_falls, lambda: dedup(extract(frame_assignment=True)),
+        )
     if revisit and result.drops and not missed and result.catches is None:
         from juggletrack.arcs.local_cascade import recover_held_cascade
 
