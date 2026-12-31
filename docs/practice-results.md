@@ -1118,6 +1118,20 @@ went from 59 to 58 catches. All 57 matched flights kept their original
 fits and timing. Three misses and a different duplicate remained.
 These results describe a simulation. The default mode did not change.
 
+A crossing can also split a descent after the shorter fit has
+already started. In this case, the experimental paired matcher checks
+for both centers on each side of the crossing and a single return
+from the same hand. If an earlier throw was seen only on the way up,
+the catch rhythm must also agree.
+
+With the same settings and seed 208016, the live replay went from 58
+to 57 reports. Two fits counted throw 13 twice. Keeping just the
+longer fit preserved all 53 matched catches and their confirmation frames, including
+the estimate at 7.453 s for a 7.450 s landing. Seven misses and four
+unsupported reports remained. An extra ball hidden until the landing
+could look the same. The earlier duplicate on seed 208007 remains,
+and the default matcher is unchanged.
+
 ### When two different colors land close together
 
 If the last throw of a streak disappears into a neighboring flight, try
