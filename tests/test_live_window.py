@@ -3,7 +3,7 @@
 The tests say what a person gets, not how the loop works. They also run with a loop whose
 detector works in a thread of its own while the window shows the picture before. When `q` or a
 signal comes, such a loop can already hold the next picture. It may then end one picture later
-than the numbers here, but it has to count and record that picture as well.
+than the numbers here, but it has to count, record and show that picture as well.
 """
 import json
 import signal
@@ -28,7 +28,7 @@ def picture(n):
 
 
 def number(image):
-    """The number of a picture, from a corner in which the counter never draws."""
+    """The number of a picture, from its last pixel, which the text of the counter does not reach."""
     low, high, _ = image[-1, -1].tolist()
     return low + 256 * high
 
@@ -40,10 +40,10 @@ def plain(state):
 class Practice:
     """A made-up camera, detector, window and recording, which share one made-up clock.
 
-    Only the camera, the count and the window move the clock, all on the main thread. The
-    detector notes when its boxes are ready, and the clock goes there once their picture is
-    counted. So it does not matter in which thread the detector runs. A loop that waits for
-    boxes and then reads on before it counts their picture would need the clock to move there.
+    Only the main thread moves the clock. A detector in another thread notes when its boxes
+    are ready, and the clock goes there once their picture is counted. So the numbers do not
+    depend on how fast the threads run. A loop that waits for such boxes and looks at the time
+    before it counts them needs a clock that moves where the loop waits.
     """
 
     def __init__(self, monkeypatch, *, pictures=200, rate=30, detect=(.01,), window=.005, during=None):
@@ -103,10 +103,14 @@ class Practice:
         self.came.append(self.now)
         return True, picture(n)
 
-    def detect(self, frame, _idx, _t):
+    def detect(self, frame, idx, t):
         n = number(frame)
+        assert (idx, t) == (n, self.came[n] - self.came[0])
         self._happens("detected", n)
-        self.free = self.ready[n] = max(self.free, self.came[n]) + next(self.work)
+        if threading.current_thread() is threading.main_thread():
+            self.now = self.ready[n] = self.now + next(self.work)
+        else:
+            self.free = self.ready[n] = max(self.free, self.came[n]) + next(self.work)
         self.detected.append(n)
         return self.boxes[n]
 
@@ -185,6 +189,7 @@ def test_a_detector_error_costs_only_its_own_picture(practice):
     assert (session.result.exit_code, str(session.result.exception)) == (1, "out of memory")
     steps = session.steps
     assert steps["counted"] == steps["shown"] == [*range(90)]
+    # The video also has the picture on which it failed. A loop that records as it reads may have one more.
     assert steps["recorded"] == [*range(91)]
     assert session.saved["catches_total"] == 4
 
@@ -194,6 +199,11 @@ def test_a_closed_window_opens_again_and_the_count_goes_on(practice):
     assert session.opened == 2
     assert session.steps == dict.fromkeys(session.steps, [*range(200)])
     assert session.saved["catches_total"] == 12
+
+
+def test_a_key_corrects_the_score(practice):
+    session = practice(rate=15, during={("shown", 150): lambda _: ord("-")})
+    assert session.saved["practice"] == {"catches_total": 11, "manually_removed": 1}
 
 
 def test_the_window_changes_neither_the_count_nor_the_recording(practice):
@@ -229,6 +239,7 @@ UNCLEAR = ("hint: the counter gets only {} pictures a second, which can cost cat
 @pytest.mark.parametrize(("rate", "detect", "window", "hint"), [
     pytest.param(30, (.01,), .005, None, id="fast enough"),
     pytest.param(30, (.066,), .0005, BUSY.format(15), id="computer"),
+    pytest.param(30, (.01,), .04, BUSY.format(15), id="slow window"),
     pytest.param(15, (.02,), .005, CAMERA.format(15), id="camera"),
     # The work of the picture before or after would not name the computer.
     pytest.param(30, (.033, .033, .133), .0003, BUSY.format(15), id="every third picture is slow"),
@@ -238,6 +249,7 @@ UNCLEAR = ("hint: the counter gets only {} pictures a second, which can cost cat
 ])
 def test_the_hint_names_what_costs_the_pictures(practice, rate, detect, window, hint):
     session = practice(rate=rate, detect=detect, window=window)
+    assert session.result.exit_code == 0, session.result.output
     assert [line for line in session.result.output.splitlines() if line.startswith("hint")] == [hint] * bool(hint)
 
 
