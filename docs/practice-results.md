@@ -330,6 +330,30 @@ These comparisons used scripted detections and repeated paths. The
 familiar webcam replay showed no change. We haven't measured setup
 time or retries on physical cameras.
 
+### When a moving object passes where the ball was
+
+Two shapes can stay separate in every picture but touch when the
+preview combines pictures to follow a missed detection. That could
+make the warm-up ask a juggler to step back during fully visible tosses.
+
+The optional framing check now looks for both shapes in each picture.
+The other object has to stay behind the throw and overlap its own
+previous position. The preview also checks for room above the ball
+and changes against the background that could reveal a faint rim.
+
+In 90 simulated warm-ups at 30 fps, unnecessary prompts fell from 16
+to 14 in the 45 cases with at most one clipped toss. The two changes
+shared the same approach. One had two clear throws and the other had
+one high throw. The same 40 of 45 repeated clips prompted on the same
+frames. The five misses all clipped between samples.
+
+In a separate test varying the direction, camera orientation and
+timing around that approach, unnecessary prompts fell from 92 to 64
+in 96 cases. All 96 repeated clips kept their original warning times.
+A JPEG version of a smaller test showed no improvement. These checks
+used scripted detections and repeated paths. We haven’t measured
+setup time or retries on physical cameras.
+
 ### When the camera skips frames near the top
 
 If the preview misses frames on the way up, a second moving object

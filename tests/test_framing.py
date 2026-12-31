@@ -317,6 +317,84 @@ def test_warmup_uses_visible_outlines_beside_a_moving_object(obscured, rim):
             assert hint.startswith("Step back" if warn else "Inconclusive")
 
 
+@pytest.mark.parametrize("direction", [-1, 1])
+@pytest.mark.parametrize("case", [
+    "clear", "one high", "both high", "gone", "gap", "edge", "extra",
+    "rim", "exposure", "strip", "speck",
+])
+def test_moving_neighbor_passes_the_previous_position_of_a_toss(direction, case):
+    import cv2
+
+    check = FramingCheck()
+    frame = np.empty((360, 640, 3), np.uint8)
+    ink = (145,) * 3
+    for throw in range(2):
+        high = case == "both high" or (case == "one high" and throw == 1)
+        # The neighbor touches the ball's earlier outline in a combined
+        # picture. They stay separate in every individual picture.
+        hints = []
+        for k in range(-7, 9):
+            t = throw + (k + 7) / 30
+            if case == "gap" and k >= 2:
+                t += .1
+            x = 320 + direction * 3 * k
+            y = round((1.1 if high else 8.2) + 1.42 * (k - 1.5)**2)
+            frame.fill(119)
+            if case == "extra":
+                cv2.circle(frame, (348 + round(.8 * k), 23), 2, ink, -1)
+            if case in ("rim", "exposure", "strip", "speck"):
+                # The bright core fits but the faint rim obscures a
+                # light strip at the top. Exposure can mask the change.
+                frame[0] = 125
+                if case == "strip":
+                    frame[0], frame[1] = 121, 125
+                if case == "speck":
+                    frame[1:5] = 121
+                    if k > 0:
+                        frame[0, 320 - direction * 30] = 121
+                cv2.circle(frame, (x, y), 10, (121,) * 3, -1)
+            other_x = 320 + direction * round(-11 + .8 * k)
+            other_y = 3 if case == "edge" else round(14.7 + .4 * k)
+            cv2.circle(frame, (other_x, other_y), 4, ink, -1, cv2.LINE_AA)
+            if case != "gone" or k < 2:
+                cv2.circle(frame, (x, y), 4, ink, -1, cv2.LINE_AA)
+            if case == "exposure" and k > 0:
+                frame += 4
+            boxes = [Detection(frame_idx=throw * 16 + k + 7, t=t, x=x/640, y=y/360,
+                               w=8/640, h=8/360)] if k <= 0 else []
+            if check.preview(frame, t, boxes).startswith("Step back"):
+                hints.append(k)
+        if not throw or case in ("clear", "one high", "extra"):
+            assert not hints
+        else:
+            assert hints[0] == (1 if case in ("both high", "edge") else 2)
+
+
+def test_trailing_shape_cannot_hide_a_faint_rim_at_the_top():
+    import cv2
+
+    # Only the bright core is detected. On the first missed frame
+    # the outer rim reaches the top, before the neighbor moves closer.
+    check = FramingCheck()
+    ink = (151, 155, 159)
+    for throw in range(2):
+        hints = []
+        for i, y in enumerate([50, 32, 19, 9, 5, 6, 11, 20]):
+            t = throw + i / 24
+            x = 202 + 2 * i
+            frame = np.full((240, 384, 3), 116, np.uint8)
+            cv2.circle(frame, (x, y), 5, (120, 121, 122), -1)
+            cv2.circle(frame, (x, y), 4, ink, -1)
+            # Half-pixel positions for the faster object catching up.
+            other_y = [22, 22, 22, 22, 23, 24, 26, 28][i]
+            cv2.circle(frame, (352 + 9 * i, other_y), 10, ink, -1, shift=1)
+            boxes = [Detection(frame_idx=throw * 8 + i, t=t, x=x/384, y=y/240,
+                               w=8/384, h=8/240)] if i < 4 else []
+            if check.preview(frame, t, boxes).startswith("Step back"):
+                hints.append(i)
+        assert hints == ([5, 6, 7] if throw else [])
+
+
 @pytest.mark.parametrize("case", ["clear", "missing", "different path", "clip", "wrong box"])
 def test_ball_touches_neighbor_at_one_pixel_corner(case):
     import cv2
