@@ -213,3 +213,51 @@ def test_interrupted_cascade_allows_recurring_box_sizes():
     ]
     result = analyze_detections(rows, AnalyzeConfig(recover_noisy_flights=True))
     assert [c.t for c in reported_catches(result)] == pytest.approx(sim.catch_times[:58], abs=.14)
+
+
+@pytest.mark.parametrize("noise", [0, .001])
+def test_cut_during_two_flights_keeps_the_streak_without_extrapolating_a_catch(noise):
+    sim = simulate_cascade(60, fps=50, include_held=True, noise=noise, seed=7239)
+    rows = [d for d in sim.detections if d.frame_idx % 5 == 4 and d.t <= 27.68]
+    before = analyze_detections(rows)
+    result = analyze_detections(rows, AnalyzeConfig(recover_noisy_flights=True))
+    run, = result.runs
+    assert run.end_reason == "video_end"
+    assert run.catches == 58
+    assert not result.drops
+    # The next ball would reach the hand only 20 ms after the cut.
+    assert sim.catch_times[57] < rows[-1].t < sim.catch_times[58]
+    events = reported_catches(result)
+    assert [e.t for e in events] == pytest.approx(sim.catch_times[:58], abs=.14)
+    assert all(e.t < rows[-1].t for e in events)
+    arcs = {a.id: a for a in result.arcs}
+    for event, launch in zip(events, sim.throw_times[:58], strict=True):
+        assert arcs[event.arc_id].apex_t() == pytest.approx(launch + sim.params.flight_s / 2, abs=.10)
+    for event in reported_catches(before):
+        assert event in events
+        assert arcs[event.arc_id] in before.arcs
+    pending, = set(run.arc_ids) - {event.arc_id for event in events}
+    assert arcs[pending] == max(before.arcs, key=lambda a: a.t_start)
+    assert arcs[pending].t_end == rows[-1].t
+
+
+@pytest.mark.parametrize("case", ["descending", "launch", "gap", "spare", "fall"])
+def test_two_unfinished_flights_need_continuous_evidence(case):
+    sim = simulate_cascade(60, fps=50, include_held=True, drop_at_throw=57 if case == "fall" else None)
+    rows = []
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if d.frame_idx % 5 != 4 or d.t > 27.68:
+            continue
+        if case == "gap" and ball == 3 and d.t == 27.48:
+            continue
+        # Change one silhouette in the final frame or replace the ball
+        # that reached the hand just before the video ended.
+        changed = ((case == "descending" and ball == 2 and d.t == 27.68)
+                   or (case == "launch" and ball == 3 and d.t == 27.68)
+                   or (case == "spare" and ball == 1 and d.t > sim.catch_times[57]))
+        rows.append(d.model_copy(update={"w": .05 if changed else .03, "h": .03}))
+    result = analyze_detections(rows, AnalyzeConfig(recover_noisy_flights=True))
+    assert "noisy_flights_recovered" not in result.meta
+    assert all(abs(c.t - sim.catch_times[57]) > .14 for c in reported_catches(result))
+    if case == "fall":
+        assert len(result.drops) == 1
