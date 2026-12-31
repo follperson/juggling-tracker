@@ -618,15 +618,16 @@ def _live_hints(monkeypatch, capsys, detections, n_frames, hint="Throws leave at
     return states, capsys.readouterr().err.splitlines(), shown
 
 
-def test_a_hint_stands_large_below_the_last_streak(monkeypatch, capsys):
+@pytest.mark.parametrize("hand_y,small", [(.93, LOW_HANDS), (.2, "Throws leave at the top: step back")])
+def test_a_hint_stands_large_below_the_last_streak(monkeypatch, capsys, hand_y, small):
     read = []
     monkeypatch.setattr(live, "dim_live_text", lambda frame, large, lines: read.append(large))
-    low = _hands_at(.93, drop_at_throw=11)
-    states, _, shown = _live_hints(monkeypatch, capsys, low + _later(low, 450), 30 * 30, LOW_HANDS)
+    streak = _hands_at(hand_y)
+    states, _, shown = _live_hints(monkeypatch, capsys, streak + _later(streak, 450), 30 * 30, small)
     # The next streak hides it like the small line, even before its first catch.
     assert {(state.run_active, large.final, large.hint) for state, large in zip(states, read) if large} == {
         (True, False, ""), (False, False, ""), (False, True, "step back"), (True, True, "")}
-    assert all(small for small, large in zip(shown, read) if large and large.hint)
+    assert all(line for line, large in zip(shown, read) if large and large.hint)
 
 
 def _later(detections, frames):

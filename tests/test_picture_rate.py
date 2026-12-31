@@ -204,9 +204,9 @@ def test_a_failed_read_counts_as_waiting_for_the_camera(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("rate,work,uneven,hint", [
-    (15, .06, (0.,), "close programs"),
+    (15, .06, (0.,), "close apps"),
     (15, .02, (0.,), "add light"),
-    (30, .031, (0., .004), "close programs"),
+    (30, .031, (0., .004), "close apps"),
 ])
 def test_the_juggler_can_read_what_to_do_after_the_streak(monkeypatch, rate, work, uneven, hint):
     first = simulate_cascade(n_throws=10, fps=15., seed=1).detections

@@ -6,12 +6,12 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import count
 
 import cv2
 import numpy as np
 
 from juggletrack.pipeline.draw import WHITE, YELLOW, _px, _scale, draw_hud, text_area
-from juggletrack.pipeline.framing import no_drop_seen
 from juggletrack.pipeline.realtime import RunRecord
 
 # A closed streak can still gain a catch or a drop. In 14 recordings, 24 streaks closed
@@ -19,7 +19,7 @@ from juggletrack.pipeline.realtime import RunRecord
 SETTLE_S = 1.5
 # Only the first that applies is shown. A recording that failed stays failed, so it comes
 # last and hides no other.
-HINTS = ("step back", "close programs", "add light", "not recording")
+HINTS = ("step back", "close apps", "add light", "not recording")
 # Heights as parts of the shorter side of the picture. At 3 m, a word in a window 25 cm wide
 # is then about as high as the smallest text advised for reading (16 arc minutes).
 _NUMBER, _WORDS = .26, .1
@@ -58,8 +58,7 @@ class LatestStreak:
             return LargeText(running, final=False, words=f"last {catches}")
         if t - self._unchanged_since < SETTLE_S:
             return LargeText(catches, final=False, words="counting")
-        # The short words. A small line says when the hands were too low.
-        ending = {0: no_drop_seen(0., record.catches), 1: "drop"}.get(record.drops, f"{record.drops} drops")
+        ending = {0: "no drop seen", 1: "drop"}.get(record.drops, f"{record.drops} drops")
         return LargeText(catches, final=True, words=ending,
                          hint=next((hint for hint in HINTS if hint in hints), ""))
 
@@ -102,15 +101,17 @@ def _panel(large: LargeText, short_side: int) -> np.ndarray:
     return panel
 
 
-def places(count: int, height: float, right: float, below: float) -> list[tuple[float, float]]:
+def places(widths: Sequence[float], height: float, right: float, below: float) -> list[tuple[float, float]]:
     """Left end and baseline of each small line, for a picture 480 on its shorter side.
 
-    The lines stand below the panel, which ends at ``right`` and ``below``. The ones without
-    room there continue beside it.
+    The lines stand below the panel, which ends at ``right`` and ``below``. When there is no
+    room for all of them, the shortest stand beside it, where a long one could be cut off.
     """
-    room = max(0, int((height - below - 6) // _LINE))
-    return [(10, below + _LINE * (i + 1)) if i < room or not right else
-            (right + 10, _LINE * (i - room + 1)) for i in range(count)]
+    room = max(0, int((height - below - 6) // _LINE)) if right else len(widths)
+    beside = set(sorted(range(len(widths)), key=widths.__getitem__)[:max(0, len(widths) - room)])
+    left, top = count(1), count(1)
+    return [(right + 10, _LINE * next(top)) if i in beside else (10, below + _LINE * next(left))
+            for i in range(len(widths))]
 
 
 def _layout(frame: np.ndarray, large: LargeText | None, lines: Sequence[str],
@@ -121,8 +122,9 @@ def _layout(frame: np.ndarray, large: LargeText | None, lines: Sequence[str],
     panel = (np.zeros((0, 0, 3), np.uint8) if large is None else
              _panel(large, min(height, width))[:height, :width])
     below, right = panel.shape[:2]
+    widths = [cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, .6, 2)[0][0] for line in lines]
     return panel, [(line, x, y) for line, (x, y) in
-                   zip(lines, places(len(lines), height / s, right / s, below / s))]
+                   zip(lines, places(widths, height / s, right / s, below / s))]
 
 
 def dim_live_text(frame: np.ndarray, large: LargeText | None, lines: Sequence[str]) -> None:

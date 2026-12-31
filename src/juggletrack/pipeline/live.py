@@ -886,10 +886,10 @@ def run_live(
             if not is_file and (few := pictures.feed(t, worked)):
                 start, advice, hint = {
                     "computer": ("this computer is too busy and counts only", "close other programs",
-                                 "close programs"),
+                                 "close apps"),
                     "camera": ("the camera sends only", "add light", "add light"),
                     "unclear": ("the counter gets only", "close other programs first, then add light",
-                                "close programs"),
+                                "close apps"),
                 }[few.cause]
                 if few.cause not in printed_hints:
                     printed_hints.add(few.cause)
@@ -899,7 +899,7 @@ def run_live(
                     hud.append(f"Only {few.per_second:.0f} pictures a second: {advice}")
                     hints.add(hint)
             large = latest_streak.feed(
-                t, shown.catches_current_run if state.run_active else 0, records,
+                t, shown.catches_current_run, records,
                 corrected=practice.primary_run_catches if practice is not None else None, hints=hints)
             # High throws share the top with the text: dim first, so their marks stay bright.
             dim_live_text(frame, large, hud)
