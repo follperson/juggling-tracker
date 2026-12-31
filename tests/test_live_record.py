@@ -343,14 +343,15 @@ def test_a_killed_session_keeps_its_video_too(tmp_path, practice):
                     "raw-2.mp4": "raw.mp4", "frames-2.csv": "frames.csv"}
 
 
+@pytest.mark.parametrize("name", ["raw.mp4", "frames.csv"])
 @pytest.mark.parametrize("options", [[], ["--record"]])
-def test_a_video_that_cannot_be_renamed_costs_no_session(tmp_path, practice, monkeypatch, options):
-    for name in ("live_session.json", "raw.mp4", "frames.csv"):
-        (tmp_path / name).write_text(name)
+def test_a_recording_that_cannot_be_renamed_costs_no_session(tmp_path, practice, monkeypatch, options, name):
+    for earlier in ("live_session.json", "raw.mp4", "frames.csv"):
+        (tmp_path / earlier).write_text(earlier)
     rename = Path.rename
 
     def locked(self, target):
-        if self.name == "raw.mp4":
+        if self.name == name:
             raise PermissionError(1, "Operation not permitted")
         return rename(self, target)
 
@@ -359,7 +360,8 @@ def test_a_video_that_cannot_be_renamed_costs_no_session(tmp_path, practice, mon
     assert result.exit_code == 0, result.output
     assert saved(tmp_path)["throws_total"] > 0
     assert (tmp_path / "live_session-1.json").read_text() == "live_session.json"
-    assert [(tmp_path / name).read_text() for name in ("raw.mp4", "frames.csv")] == ["raw.mp4", "frames.csv"]
+    assert [(tmp_path / kept).read_text() for kept in ("raw.mp4", "frames.csv")] == ["raw.mp4", "frames.csv"]
+    assert not list(tmp_path.glob("raw-*")) and not list(tmp_path.glob("frames-*"))
     assert "video in" not in result.output
     assert ("no video was saved" in result.output) == bool(options)
 

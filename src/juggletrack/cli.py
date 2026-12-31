@@ -194,8 +194,8 @@ def _result_name(video: Path) -> str:
 def _set_aside(out: Path, keep: list[Path]) -> list[Path]:
     """Rename what an earlier live session left to name-N, with N one above the highest
     number in the folder. The video and its clock stay together. A raw.mp4 without
-    frames.csv is not from ``live`` and stays. So does a video that cannot be renamed:
-    it must not cost the new session."""
+    frames.csv is not from ``live`` and stays. So do both when one of them cannot be
+    renamed: they must not cost the new session."""
     video, clock = out / "raw.mp4", out / "frames.csv"
     files = [out / "live_session.json"]
     if clock.exists() and not {video.resolve(), clock.resolve()} & {path.resolve() for path in keep}:
@@ -213,6 +213,8 @@ def _set_aside(out: Path, keep: list[Path]) -> list[Path]:
         except OSError:
             if path.suffix == ".json":
                 raise
+            if path == clock and video in files:
+                moved.pop().rename(video)
             break
     return moved
 
