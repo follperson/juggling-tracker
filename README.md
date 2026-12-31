@@ -146,9 +146,15 @@ and the frame limit. This requires a display and a webcam index.
 
 To fix a score between runs, focus the live window.
 
-- Press `s` to subtract one from the last completed primary run and the
-  practice total. The large number follows. The window shows the last five
-  practice runs and your adjusted best. A run at zero stays at zero.
+- Type the number of catches that you counted, such as `47`, and press Enter.
+  The number replaces the count of the streak that the large number shows, and
+  the practice total changes by the difference. Backspace or `u` removes a
+  digit. The other correction keys wait until you press Enter. Digits without
+  Enter are not saved. As with all of these keys, a streak must have closed,
+  about two seconds after its last flight.
+- Press `s` to subtract one from that streak and the practice total. The large
+  number follows. The window shows the last five practice runs and your
+  adjusted best. A run at zero stays at zero.
 - Press `-` to remove one catch from the session total alone.
 - Press `d` to subtract one false drop from the practice total. It belongs to
   no streak, so the large words stay as they are.
@@ -158,17 +164,29 @@ The closing summary includes the practice total and, after a streak edit,
 the adjusted last and best runs. Automatic counts, run records, timestamps
 and color cohorts stay unchanged. With `--out`, `live_session.json` saves
 `practice.catches_total` and `practice.manually_removed` while corrections
-remain. If a streak correction remains, `practice.primary_run_catches`
-lists adjusted counts in the same order as `primary_runs.records`.
+remain, or `practice.manually_added` when you entered more catches than you
+removed. If a streak correction remains, `practice.primary_run_catches`
+lists adjusted counts in the same order as `primary_runs.records`, which keep
+the automatic counts. In the same order, `practice.primary_run_entered` says
+which lengths you entered yourself, also when you entered the same number.
+
+A number that you entered stays, even if the counter confirms another catch
+of that streak later. If the counter split a streak in two, enter the whole
+length for the last part. The first part stays in the total until you set it to
+0 in the score window. If the counter missed a streak completely, you cannot
+enter it: the number would replace the streak before it. While you type, the
+window names the run and its count. Catches that color recovery added stay in
+the total on top of the length that you enter.
 
 During a break, the window shows the adjusted drop count. To correct
 the final score, run `juggletrack live 0 --review-score`. Press `q` to
 stop the camera. The score window opens after the last confirmations,
 including when a file ends or you reach `--max-frames`.
 
-Use the break keys above, plus `a` to add a missed drop. For example,
-if the tracker counted your last slip as a catch, press `s` to subtract
-the catch from the last run and the total, then `a` to add the drop.
+Use the break keys above, plus `p` and `n` to go to the previous or next
+streak, and `a` to add a missed drop. For example, if the tracker counted
+your last slip as a catch, press `s` to subtract the catch from the last run
+and the total, then `a` to add the drop.
 Each press of `u` undoes one edit. Adding a drop is available only
 here because more drops can still come in during a break.
 
@@ -177,9 +195,10 @@ With `--out`, drop edits save `practice.drops_total` and the applicable
 counts. They leave individual run drops and the automatic timeline intact.
 
 The automatic totals stay visible below the practice totals. Press Enter
-to finish and write any requested output. Closing the window also keeps
-your edits. This option requires a display. Ctrl-C during capture skips
-the score window.
+to finish and write any requested output. After digits, Enter saves the
+number, and the next Enter finishes. Closing the window also keeps your
+edits. This option requires a display. Ctrl-C during capture skips the
+score window.
 
 Between runs, `history` shows the last five completed streaks. The live
 window totals older streaks under `catches in earlier runs`. A catch that is
@@ -193,7 +212,7 @@ After a streak closes, the live window shows your best completed primary
 run. Stopping practice also finishes an open run. The terminal then lists
 every streak with its start, last catch, count and drops, and ends with the
 last and best primary counts. These are automatic estimates. Color recovery
-stays separate. A count that you corrected with `s` shows both numbers. A
+stays separate. A count that you corrected or entered shows both numbers. A
 streak with `drops 1` can still have catches after that drop.
 
 `live --out DIR` saves the session as `live_session.json` and prints its
