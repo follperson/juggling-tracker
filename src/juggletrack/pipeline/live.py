@@ -884,15 +884,15 @@ def run_live(
                     hud.append("Hands low, a drop can go unseen: step back")
             # The speed of a file replay does not change its count.
             if not is_file and (few := pictures.feed(t, worked)):
-                if few.computer_busy:
-                    cause, advice = "computer", "close other programs"
-                    message = f"this computer is too busy and counts only {few.per_second:.0f} pictures"
-                else:
-                    cause, advice = "camera", "add light"
-                    message = f"the camera sends only {few.per_second:.0f} pictures"
-                if cause not in printed_hints:
-                    printed_hints.add(cause)
-                    _print_hint(f"{message} a second, which can cost catches and drops: {advice}")
+                start, advice = {
+                    "computer": ("this computer is too busy and counts only", "close other programs"),
+                    "camera": ("the camera sends only", "add light"),
+                    "unclear": ("the counter gets only", "close other programs first, then add light"),
+                }[few.cause]
+                if few.cause not in printed_hints:
+                    printed_hints.add(few.cause)
+                    _print_hint(f"{start} {few.per_second:.0f} pictures a second, which can cost "
+                                f"catches and drops: {advice}")
                 if not state.run_active:
                     hud.append(f"Only {few.per_second:.0f} pictures a second: {advice}")
             for i, line in enumerate(hud):
