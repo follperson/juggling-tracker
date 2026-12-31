@@ -30,7 +30,7 @@ def helper(monkeypatch):
                              read=lambda: (True, picture.copy()))
     monkeypatch.setattr(live.cv2, "VideoCapture", lambda _: camera)
     monkeypatch.setattr(live.cv2, "imshow", lambda *_: None)
-    monkeypatch.setattr(live.cv2, "waitKey", lambda _: -1)
+    monkeypatch.setattr(live.cv2, "waitKeyEx", lambda _: -1)
     monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
     monkeypatch.setattr(live, "subprocess", SimpleNamespace(Popen=Popen))
     monkeypatch.setattr(sys, "platform", "darwin")
@@ -49,7 +49,7 @@ def test_the_helper_runs_as_long_as_the_loop(helper):
 
 def test_the_helper_starts_before_the_camera_setup(helper, monkeypatch):
     started = []
-    monkeypatch.setattr(live.cv2, "waitKey", lambda _: ord(" "))
+    monkeypatch.setattr(live.cv2, "waitKeyEx", lambda _: ord(" "))
     detector = SimpleNamespace(detect=lambda *_: started.append(list(helper)) or [])
     live.run_live(0, detector, check_framing=True, max_frames=1)
     assert started == [[KEEP_ON], [KEEP_ON]]

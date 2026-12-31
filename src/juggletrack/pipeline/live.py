@@ -91,6 +91,15 @@ def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list
 # The first is the Enter key of a number pad on a Mac.
 _ENTER = (3, 10, 13)
 _ESCAPE = 27
+# The arrow keys of a Mac.
+_LEFT, _RIGHT = 0xF702, 0xF703
+
+
+def _wait_key(delay: int) -> int:
+    """The pressed key, 255 without one. The keys of a Mac that write no character, such as
+    the arrows, keep their whole code: its low byte can be an Enter, a digit or a correction key."""
+    code = cv2.waitKeyEx(delay)
+    return code if 0xF700 <= code <= 0xF8FF else code & 0xFF
 
 
 @dataclass(frozen=True)
@@ -114,6 +123,8 @@ class PracticeScore:
     slowest_rate: float | None = None
     # The digits of a streak length before Enter.
     typed: str = ""
+    # When the latest digit of a number that was begun too early came.
+    _early_t: float = float("-inf")
     # The run that the keys correct, when it can be another than the latest: while a number
     # is typed, and in the final review.
     _chosen: int | None = None
@@ -195,10 +206,16 @@ class PracticeScore:
         return self.run is not None and self._counts[self.run] > 0
 
     def handle_key(self, key: int, state: RealtimeState, *, final: bool = False) -> None:
+        digit = ord("0") <= key <= ord("9")
         if state.run_active:
             # A number without Enter must not reach the next streak.
             self.typed = ""
-        elif ord("0") <= key <= ord("9"):
+            if digit:
+                self._early_t = state.t
+        elif digit and not final and state.t - self._early_t < 1:
+            # The rest of a number that was begun before the streak closed is another number.
+            self._early_t = state.t
+        elif digit:
             if self.run is not None and len(self.typed) < 4:
                 # A late catch can make another run the latest. The number stays with this one.
                 self._chosen = self.run
@@ -221,8 +238,8 @@ class PracticeScore:
             self._edits.append("add_drop")
         elif key == ord("d") and self.drop_total(state) > 0:
             self._edits.append("drop")
-        elif key in (ord("p"), ord("n")) and final and self.primary_runs:
-            step = -1 if key == ord("p") else 1
+        elif key in (ord("p"), ord("n"), _LEFT, _RIGHT) and final and self.primary_runs:
+            step = -1 if key in (ord("p"), _LEFT) else 1
             self._chosen = min(max(self.run + step, 0), len(self.primary_runs) - 1)
         elif key == ord("-") or (key == ord("s") and self.can_shorten):
             before = self.catch_total(state)
@@ -322,7 +339,7 @@ def _review_score(practice: PracticeScore, state: RealtimeState, stop: SessionSt
     try:
         cv2.imshow(title, _score_view(practice, state))
         while stop is None or not stop.requested:
-            key = cv2.waitKey(50) & 0xFF
+            key = _wait_key(50)
             done = key in (*_ENTER, _ESCAPE) and not practice.typed
             if done or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                 break
@@ -544,7 +561,7 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
         idx += 1
         try:
             cv2.imshow("juggletrack live", preview)
-            key = cv2.waitKey(1) & 0xFF
+            key = _wait_key(1)
         except cv2.error as exc:
             raise SetupCancelled("Camera setup requires a working display") from exc
         if key == ord(" "):
@@ -1019,7 +1036,7 @@ def run_live(
                 # normally either way.
                 try:
                     cv2.imshow("juggletrack live", frame)
-                    key = cv2.waitKey(1) & 0xFF
+                    key = _wait_key(1)
                     quit_pressed = key == ord("q")
                     if practice is not None:
                         practice.handle_key(key, state)

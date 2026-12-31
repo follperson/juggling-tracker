@@ -2152,7 +2152,7 @@ def live(
     )
     if practice.primary_runs:
         counts = [r.catches for r in practice.primary_runs]
-        typer.echo(f"Primary runs: last {counts[-1]} catches, best {max(counts)} catches")
+        typer.echo(f"Primary runs: last {counts[practice.latest]} catches, best {max(counts)} catches")
         other = getattr(final, "primary_catches_total", final.catches_total) - sum(counts)
         if other:
             typer.echo(f"Other primary catches already in the total: {other}")

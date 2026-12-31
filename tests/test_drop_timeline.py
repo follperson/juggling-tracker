@@ -73,7 +73,7 @@ def test_actual_loop_separates_feed_hud_from_finalize(monkeypatch, stop):
     kwargs = {'max_frames': 1} if stop == 'max_frames' else {}
     if stop == 'quit_key':
         monkeypatch.setattr('juggletrack.pipeline.live.cv2.imshow', lambda *args: None)
-        monkeypatch.setattr('juggletrack.pipeline.live.cv2.waitKey', lambda delay: ord('q'))
+        monkeypatch.setattr('juggletrack.pipeline.live.cv2.waitKeyEx', lambda delay: ord('q'))
         monkeypatch.setattr('juggletrack.pipeline.live.cv2.destroyAllWindows', lambda: None)
     final, _ = run_live('file.mp4', FakeDetector([]), display=stop == 'quit_key',
                         on_state=on_state, drop_timeline=timeline, **kwargs)

@@ -263,7 +263,7 @@ def test_a_window_error_saves_the_session(tmp_path, monkeypatch, practice, stopp
             raise RuntimeError("window is gone")
 
     monkeypatch.setattr(live.cv2, "imshow", show)
-    monkeypatch.setattr(live.cv2, "waitKey", lambda _: -1)
+    monkeypatch.setattr(live.cv2, "waitKeyEx", lambda _: -1)
     monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
     result = practice(tmp_path, "--display", "--review-score")
     assert result.exit_code == 1
@@ -302,7 +302,7 @@ def test_a_signal_during_camera_setup_cancels_it(monkeypatch, number):
     camera = SimpleNamespace(isOpened=lambda: True, get=lambda _: 30, read=read, release=lambda: None)
     monkeypatch.setattr(live.cv2, "VideoCapture", lambda _: camera)
     monkeypatch.setattr(live.cv2, "imshow", lambda *_: None)
-    monkeypatch.setattr(live.cv2, "waitKey", lambda _: -1)
+    monkeypatch.setattr(live.cv2, "waitKeyEx", lambda _: -1)
     monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
     stop = live.SessionStop()
     with stop.on_signals(), pytest.raises(live.SetupCancelled, match="Setup cancelled"):
@@ -325,7 +325,7 @@ def test_a_signal_closes_the_score_window(tmp_path, monkeypatch, practice, stopp
         return -1
 
     monkeypatch.setattr(live.cv2, "imshow", lambda title, _image: titles.append(title))
-    monkeypatch.setattr(live.cv2, "waitKey", wait)
+    monkeypatch.setattr(live.cv2, "waitKeyEx", wait)
     monkeypatch.setattr(live.cv2, "getWindowProperty", lambda *_: 1)
     monkeypatch.setattr(live.cv2, "destroyWindow", lambda _: press())
     monkeypatch.setattr(live.cv2, "destroyAllWindows", press if while_the_camera_closes else lambda: None)

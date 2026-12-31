@@ -151,12 +151,13 @@ To fix a score between runs, focus the live window.
   the practice total changes by the difference. Backspace or `u` removes a
   digit. The other correction keys do nothing until you press Enter. Digits
   without Enter are not saved. As with all of these keys, a streak must have
-  closed, about two seconds after its last flight.
+  closed, about two seconds after its last flight. If you begin a number
+  before that, all of it is ignored. Wait a second and type it again.
 - Press `s` to subtract one from that streak and the practice total. The large
   number follows. The window shows the last five practice runs and your
   adjusted best. A run at zero stays at zero.
-- Press `-` to remove one catch from the session total alone. Entering a
-  length later does not bring it back.
+- Press `-` to remove one catch from the session total alone. It counts in
+  addition to a length that you enter, also when the total already shows 0.
 - Press `d` to subtract one false drop from the practice total. It belongs to
   no streak, so the large words stay as they are.
 - Press `u` to undo the latest correction, even during a later break.
@@ -187,8 +188,9 @@ the final score, run `juggletrack live 0 --review-score`. Press `q` to
 stop the camera. The score window opens after the last confirmations,
 including when a file ends or you reach `--max-frames`.
 
-Use the break keys above, plus `p` and `n` to go to the previous or next
-streak, and `a` to add a missed drop. For example, if the tracker counted
+Use the break keys above, plus `p` and `n` (on a Mac also the left and right
+arrow keys) to go to the previous or next streak, and `a` to add a missed
+drop. For example, if the tracker counted
 your last slip as a catch, press `s` to subtract the catch from the last run
 and the total, then `a` to add the drop. Each press of `u` undoes one edit.
 Adding a drop is available only here because more drops can still come in

@@ -16,6 +16,9 @@ from juggletrack.sim import simulate_cascade
 from tests.helpers import write_test_video
 
 ENTER, BACKSPACE, ESCAPE = "\r", "\x7f", "\x1b"
+# What a Mac gives for the keys that write no character, and for Enter on the number pad.
+LEFT, RIGHT, F5, F10, F24, PAGE_DOWN, CLEAR = "\uf702\uf703\uf708\uf70d\uf71b\uf72d\uf739"
+PAD_ENTER = "\x03"
 
 
 def records(*catches):
@@ -35,8 +38,7 @@ def press(score, state, keys, **options):
         score.handle_key(ord(key), state, **options)
 
 
-# The last is the Enter key of a number pad on a Mac.
-@pytest.mark.parametrize("enter", ["\r", "\n", "\x03"])
+@pytest.mark.parametrize("enter", [ENTER, "\n", PAD_ENTER])
 def test_the_entered_length_replaces_the_count_of_the_last_streak(enter):
     score, state = practice(12, 45, other=2)
     press(score, state, "47")
@@ -152,7 +154,7 @@ def test_digits_without_enter_do_not_reach_the_next_streak():
     running = state.model_copy(update={"run_active": True})
     press(score, running, "7" + ENTER)
     score.primary_runs = records(45, 20)
-    after = state.model_copy(update={"catches_total": 65, "runs_completed": 2})
+    after = state.model_copy(update={"t": 120, "catches_total": 65, "runs_completed": 2})
     press(score, after, ENTER)
     assert not score.typed and not score.edited
     press(score, after, "21" + ENTER)
@@ -169,6 +171,27 @@ def test_the_keys_correct_the_streak_that_the_large_number_shows():
     assert score.primary_run_catches == [46, 0]
     large = LatestStreak().feed(0., 0, score.primary_runs, corrected=score.primary_run_catches)
     assert large.number == 46
+
+
+@pytest.mark.parametrize("gap", [.1, .2, .5, .9])
+def test_a_number_begun_before_the_streak_closes_is_saved_whole_or_not_at_all(gap):
+    saved = {}
+    for start in np.arange(-3, 1, .05).round(2):
+        score, state = practice(12, 45)
+        for i, key in enumerate("147" + ENTER):
+            t = start + i * gap
+            press(score, state.model_copy(update={"t": 100 + t, "run_active": bool(t < 0)}), key)
+        saved[start] = score.primary_run_catches
+    assert all(counts == ([12, 147] if start >= 0 else None) for start, counts in saved.items())
+
+
+def test_a_second_after_the_digits_that_came_too_early_a_number_counts_again():
+    score, state = practice(45)
+    press(score, state.model_copy(update={"t": 99.9, "run_active": True}), "4")
+    press(score, state.model_copy(update={"t": 100.1}), "7" + ENTER)
+    assert not score.edited
+    press(score, state.model_copy(update={"t": 101.2}), "47" + ENTER)
+    assert score.primary_run_catches == [47]
 
 
 def test_after_a_late_catch_the_keys_follow_the_large_number():
@@ -271,7 +294,7 @@ def score_window(monkeypatch):
     def run(score, state, keys):
         pictures, waiting = [], [*keys]
         monkeypatch.setattr(live.cv2, "imshow", lambda _, image: pictures.append(image))
-        monkeypatch.setattr(live.cv2, "waitKey", lambda _: ord(waiting.pop(0)))
+        monkeypatch.setattr(live.cv2, "waitKeyEx", lambda _: ord(waiting.pop(0)))
         monkeypatch.setattr(live.cv2, "getWindowProperty", lambda *_: 1)
         monkeypatch.setattr(live.cv2, "destroyWindow", lambda _: None)
         _review_score(score, state)
@@ -304,6 +327,35 @@ def test_the_score_window_can_put_a_split_streak_right(score_window):
     assert score.catch_total(state) == 58
 
 
+# On Linux, Enter has a longer code, and Num Lock adds to it.
+@pytest.mark.parametrize("enter", [ENTER, PAD_ENTER, "\uff0d", "\U0010ff0d"])
+def test_enter_works_with_the_codes_of_each_system(score_window, enter):
+    score, state = practice(45)
+    score_window(score, state, f"47{enter}{enter}")
+    assert score.primary_run_catches == [47]
+
+
+def test_the_arrow_keys_choose_a_streak_in_the_score_window(score_window):
+    score, state = practice(12, 20, 25)
+    score_window(score, state, f"{RIGHT}s{LEFT}s{LEFT}{LEFT}s{RIGHT}s{ENTER}")
+    assert score.primary_run_catches == [11, 18, 24]
+
+
+@pytest.mark.parametrize("key", [LEFT, RIGHT, F5, F10, F24, PAGE_DOWN, CLEAR])
+def test_a_key_without_a_character_is_no_enter_and_no_digit(score_window, key):
+    score, state = practice(45)
+    score_window(score, state, f"{key}4{key}7{key}{PAD_ENTER}{key}{PAD_ENTER}")
+    assert score.primary_run_catches == [47] and score.catch_total(state) == 47
+
+
+def test_a_digit_from_the_streak_does_not_lock_the_score_window(score_window):
+    """The clock of the session stands still there."""
+    score, state = practice(45)
+    press(score, state.model_copy(update={"run_active": True}), "1")
+    score_window(score, state, f"47{ENTER}{ENTER}")
+    assert score.primary_run_catches == [47]
+
+
 def test_digits_typed_before_the_end_stay_with_their_streak(score_window):
     """The last analysis can find another streak after the person began to type."""
     score, state = practice(45)
@@ -332,7 +384,7 @@ def session(tmp_path, monkeypatch):
 
         monkeypatch.setattr(live, "draw_live_text", lambda _, large, lines: shown.append((large, list(lines))))
         monkeypatch.setattr(live.cv2, "imshow", lambda *_: None)
-        monkeypatch.setattr(live.cv2, "waitKey", key)
+        monkeypatch.setattr(live.cv2, "waitKeyEx", key)
         monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
         result = CliRunner().invoke(app, ["live", str(video), "--detections", str(dets), "--display",
                                           "--out", str(tmp_path / name)])
@@ -376,7 +428,7 @@ def test_the_same_number_is_saved_as_the_word_of_the_person(session):
     assert "Practice total" not in output
 
 
-@pytest.mark.parametrize("keys", [f"47{ENTER}u", "47"])
+@pytest.mark.parametrize("keys", [f"47{ENTER}u", "47", f"47{RIGHT}{F10}", PAGE_DOWN])
 def test_undone_or_without_enter_the_file_is_the_automatic_one(session, keys):
     _, automatic, _ = session("automatic")
     _, report, output = session("typed", {2: keys})
@@ -398,4 +450,5 @@ def test_the_summary_calls_the_streak_last_that_the_window_showed(tmp_path, monk
     result = CliRunner().invoke(app, ["live", str(tmp_path / "v.mp4"), "--detections", str(dets), "--no-display"])
     assert result.exit_code == 0, result.output
     assert "catches 45 (your count 46)" in result.output
+    assert "Primary runs: last 45 catches, best 45 catches" in result.output
     assert "Practice runs: last 46 catches, best 46 catches" in result.output
