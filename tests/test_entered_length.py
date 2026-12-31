@@ -173,6 +173,7 @@ def test_the_keys_correct_the_streak_that_the_large_number_shows():
 
 def test_after_a_late_catch_the_keys_follow_the_large_number():
     score, state = practice(2, 0)
+    assert "[-] catch -1  [s] run 1 & total -1" in score.hints(state)
     press(score, state, "9" + ENTER)
     score.primary_runs = records(2, 2)
     later = state.model_copy(update={"catches_total": 4})
@@ -360,7 +361,7 @@ def test_a_typed_length_reaches_the_window_the_file_and_the_summary(session):
     assert f"Run 1: {first} catches -> 47_" in lines
     assert f"Practice {automatic['catches_total'] - second - first + 47} catches" in lines
     assert "Practice runs: 47  best 47" in lines and "[u] undo entered length" in lines
-    assert f"catches {first} (you entered 47)  no drop seen" in output
+    assert f"catches {first} (your count 47)  no drop seen" in output
     assert f"Practice total: {total} catches ({47 - first} manually added)" in output
     assert f"Practice runs: last {second} catches, best 47 catches" in output
 
@@ -371,7 +372,7 @@ def test_the_same_number_is_saved_as_the_word_of_the_person(session):
     _, report, output = session("typed", {2: f"{second}{ENTER}"})
     assert report["practice"] == {"catches_total": automatic["catches_total"], "manually_removed": 0,
                                   "primary_run_catches": [first, second], "primary_run_entered": [False, True]}
-    assert f"catches {second} (you entered {second})" in output
+    assert f"catches {second} (your count {second})" in output
     assert "Practice total" not in output
 
 
@@ -380,13 +381,13 @@ def test_undone_or_without_enter_the_file_is_the_automatic_one(session, keys):
     _, automatic, _ = session("automatic")
     _, report, output = session("typed", {2: keys})
     assert report == automatic
-    assert "entered" not in output and "Practice" not in output
+    assert "your count" not in output and "Practice" not in output
 
 
 def test_the_summary_calls_the_streak_last_that_the_window_showed(tmp_path, monkeypatch):
     def run(_source, _detector, *, practice, **_options):
         score, state = PracticeScore(primary_runs=records(45, 0)), RealtimeState(t=20, catches_total=45, runs_completed=2)
-        press(score, state, "47" + ENTER)
+        press(score, state, "47" + ENTER + "s")
         practice.primary_runs, practice._edits = score.primary_runs, score._edits
         return state, 30.
 
@@ -396,4 +397,5 @@ def test_the_summary_calls_the_streak_last_that_the_window_showed(tmp_path, monk
     monkeypatch.setattr(live, "run_live", run)
     result = CliRunner().invoke(app, ["live", str(tmp_path / "v.mp4"), "--detections", str(dets), "--no-display"])
     assert result.exit_code == 0, result.output
-    assert "Practice runs: last 47 catches, best 47 catches" in result.output
+    assert "catches 45 (your count 46)" in result.output
+    assert "Practice runs: last 46 catches, best 46 catches" in result.output

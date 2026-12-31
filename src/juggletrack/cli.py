@@ -232,7 +232,7 @@ def _print_streaks(practice: PracticeScore) -> None:
         if run.last_catch_t is not None:
             span += f" to {run.last_catch_t:.2f}s"
         corrected = practice_runs[i] if practice_runs else run.catches
-        edited = (f" (you entered {corrected})" if entered and entered[i] else
+        edited = (f" (your count {corrected})" if entered and entered[i] else
                   f" (corrected to {corrected})" if corrected != run.catches else "")
         # A streak can go on after a drop, so do not say that the drop ended it.
         ending = f"drops {run.drops}" if run.drops else no_drop_seen(practice.hand_lines.get(i, 0.), run.catches)

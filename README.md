@@ -169,8 +169,9 @@ With `--out`, `live_session.json` saves `practice.catches_total` and
 catches than you removed, that is 0 and `practice.manually_added` holds the
 difference. If a streak correction remains, `practice.primary_run_catches`
 lists adjusted counts in the same order as `primary_runs.records`, which keep
-the automatic counts. In the same order, `practice.primary_run_entered` says
-which lengths you entered yourself, also when you entered the same number.
+the automatic counts. If you entered a length,
+`practice.primary_run_entered` says in the same order for which streaks, also
+when you entered the same number.
 
 A number that you entered stays, even if the counter confirms another catch
 of that streak later. If the counter split a streak in two, enter the whole
