@@ -15,6 +15,14 @@ if TYPE_CHECKING:
     from juggletrack.analyze import AnalyzeConfig
 
 
+def consistent_box_size(points: list[Detection], tol: float) -> bool:
+    """Allow box jitter but reject a change of a whole prop width or height."""
+    for side in ([d.w for d in points if d.w > 0], [d.h for d in points if d.h > 0]):
+        if side and max(side) - min(side) >= min(tol, min(side)):
+            return False
+    return True
+
+
 def _same_size(*legs: np.ndarray) -> bool:
     """Dimensions must agree across contact when the detector supplies them."""
     for column in (3, 4):

@@ -676,6 +676,18 @@ def analyze_detections(
         )
     if revisit and len(result.runs) == 1 and not result.drops and not missed and result.catches is None:
         result = _retry_sparse_cascade(result, event_dets, t_last, cfg, join_short_falls)
+    if revisit and result.drops and not missed and result.catches is None:
+        from juggletrack.arcs.local_cascade import recover_held_cascade
+
+        group = recover_held_cascade(result, event_dets, cfg, lambda: dedup(extract(frame_assignment=True)))
+        if group is not None:
+            flights = list(group.arcs)
+            retry = _events_from_arcs(flights, t_last, cfg, hand_line_override=group.hand_line)
+            if (len(retry.runs) == 1 and not retry.drops and retry.runs[0].catches == len(flights)
+                    and mark_missed_flights(event_dets, flights, group.hand_line, cfg.resid_tol,
+                                            join_short_falls=join_short_falls) == flights):
+                result = retry
+                result.meta["held_cascade_recovered"] = len(flights)
     if whole_recording and cfg.estimate_contact_times and result.runs and result.catches is None:
         from juggletrack.events.contact_motion import timed_catches
 

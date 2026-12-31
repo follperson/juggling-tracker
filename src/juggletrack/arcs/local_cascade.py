@@ -6,11 +6,12 @@ Only the explicit parked-cell retry can bridge a missing apex.
 """
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import pairwise
-from math import floor
+from math import floor, hypot
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -20,10 +21,10 @@ from juggletrack.arcs.extract import (
     fit_gravity_range, picture_shape,
 )
 from juggletrack.arcs.fit import fit_arc, points_array, values_of, x_residuals, y_residuals
-from juggletrack.arcs.parked_fall import _same_size
-from juggletrack.arcs.recover import propose_apex_flights
+from juggletrack.arcs.parked_fall import _same_size, consistent_box_size
+from juggletrack.arcs.recover import propose_apex_flights, stable_cohort
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, FLOOR_MARGIN
-from juggletrack.events.catches import derive_events, hand_line_crossings
+from juggletrack.events.catches import derive_events, hand_line_crossings, landing_catches
 from juggletrack.events.handline import estimate_hand_line
 from juggletrack.events.runs import estimate_period
 from juggletrack.tracking.offline import associate_detections
@@ -223,6 +224,101 @@ def recover_parked_cascade(
                 if prefix is not None:
                     return prefix, moving
     return None
+
+
+def recover_held_cascade(
+    original: SessionResult, dets: list[Detection], cfg: AnalyzeConfig,
+    relink: Callable[[], list[Arc]],
+) -> LocalFlightGroup | None:
+    """Check whether swapped fragments put a sparse cascade's hands in midair."""
+    if any(set(d.signals) != {"floor_descent", "periodicity_collapse"} for d in original.drops):
+        return None
+    frames: dict[float, list[Detection]] = defaultdict(list)
+    for d in dets:
+        frames[d.t].append(d)
+    times = sorted(frames)
+    if (any(len(frame) > 3 for frame in frames.values())
+            or any(not cfg.link_max_dt / 2 < b - a <= cfg.link_max_dt for a, b in pairwise(times))):
+        return None
+
+    arcs = relink()
+    tol = cfg.resid_tol
+    group = _verify(arcs, tol)
+    if group is None or len(group.arcs) != len(arcs):
+        return None
+    hand = group.hand_line
+    if (hand <= original.hand_line_y + FLOOR_MARGIN or any(d.y > hand + tol for d in dets)
+            or stable_cohort(arcs, hand, tol) is None
+            or any(a.bx * b.bx >= 0 for a, b in pairwise(arcs))):
+        return None
+
+    # All three balls must stay visible from the third launch until the
+    # last landing. A missing prop could be the very drop under review.
+    if any(len(frames[t]) != 3 for t in times if arcs[2].t_start <= t < arcs[-1].t_end):
+        return None
+
+    # Require a distinct observation for each flight at every sample.
+    # Only the hands can explain observations outside the fitted flights.
+    owners = assign_detections(dets, arcs, resid_tol=tol, time_margin=0.)
+    assigned = {id(d): owner for d, owner in zip(dets, owners, strict=True)}
+    tracks: dict[int, dict[float, Detection]] = defaultdict(dict)
+    for d, owner in zip(dets, owners, strict=True):
+        if owner < 0:
+            if abs(d.y - hand) > tol:
+                return None
+        elif d.t in tracks[owner]:
+            return None
+        else:
+            tracks[owner][d.t] = d
+
+    witnessed = []
+    for a in arcs:
+        track = tracks[a.id]
+        first = bisect_left(times, a.t_start)
+        last = bisect_right(times, a.t_end)
+        if len(track) != last - first:
+            return None
+        _, landing = hand_line_crossings(a, hand)
+        x = a.x_at(landing)
+        i = bisect_right(times, landing)
+        if not first + 3 <= i <= last or i + 1 >= len(times):
+            return None
+        # An earlier hold can outlast the incoming ball, even if the
+        # holder moves just before contact. Watch the whole approach
+        # and require three distinct centers through the hold.
+        approach = times[i - 3:i]
+        occupied = any(d is not track[t] and hypot(d.x - x, d.y - hand) <= cfg.link_max_dist
+                       for t in approach for d in frames[t])
+        if occupied or any(len(frames[t]) != 3 for t in times[i:i + 2]):
+            if a is arcs[-1]:
+                break
+            return None
+        held = []
+        for t in times[i:i + 2]:
+            near = [d for d in frames[t] if hypot(d.x - x, d.y - hand) <= tol]
+            if len(near) != 1 or assigned[id(near[0])] not in (-1, a.id):
+                return None
+            held.append(near[0])
+        if not consistent_box_size([track[t] for t in approach] + held, tol):
+            return None
+        witnessed.append(a)
+
+    # A later attempt elsewhere must not replace an earlier arrival or
+    # explain away a drop. Match both kinds of event to distinct flights.
+    old = {a.id: a for a in original.arcs}
+    arrivals = {c.arc_id: c.t for c in derive_events(witnessed, hand)[1]}
+    taken = set()
+    for event in [*landing_catches(original), *original.drops]:
+        if event.arc_id is None:
+            return None
+        prior = old[event.arc_id]
+        matches = [a.id for a in witnessed
+                   if abs(arrivals[a.id] - event.t) <= CATCH_EXTRAPOLATION_MARGIN and a.bx * prior.bx > 0
+                   and _same_flight(a, prior, cfg.arc_dedup_overlap_frac, cfg.link_max_dist, 5)]
+        if len(matches) != 1 or matches[0] in taken:
+            return None
+        taken.add(matches[0])
+    return LocalFlightGroup(tuple(witnessed), hand)
 
 
 def _sparse_tracks(
