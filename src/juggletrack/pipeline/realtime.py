@@ -611,7 +611,9 @@ class RealtimeAnalyzer:
                 ]
                 if self.cfg.catch_matching == "paired":
                     pending = [
-                        pending[i] for i in self._paired_indices(pending, range(len(pending)), thrown)
+                        pending[i] for i in self._paired_indices(
+                            pending, range(len(pending)), thrown, preview=True,
+                        )
                     ]
                 self._update_preview([(o.event.t, o.arc.t_end) for o in pending])
             if self.on_catch_confirmed is not None:
@@ -1458,6 +1460,7 @@ class RealtimeAnalyzer:
     def _one_landing_past_throw(
         self, fragment: _CatchObservation, full: _CatchObservation,
         flights: list[_CatchObservation], current_throws: list[_CatchObservation] | None,
+        *, preview: bool = False,
     ) -> bool:
         """Two fits keep exchanging a descent after it crosses a known throw."""
         tail, whole = fragment.arc, full.arc
@@ -1469,17 +1472,30 @@ class RealtimeAnalyzer:
                 and abs(fragment.event.x - full.event.x) <= cfg.resid_tol
                 and self._now >= tail.t_end + cfg.link_max_dt):
             return False
+        shared_frame = len({t for t, _, _ in tail._members}) < len(tail._members)
+        if preview and not shared_frame:
+            return False
         # A single rethrow cannot rule out another ball held in the hand.
         # Require three consecutive, alternating launches in an established
         # cascade. A descent-only extrapolation is not a witnessed launch.
         launches = [o for o in self._issued_flights["throw"]
                     if isinstance(o.arc, SupportedArc)
                     and o.arc.t_start < o.arc.apex_t() < o.arc.t_end]
+        if preview and launches and current_throws:
+            # The confirmation delay can leave recent beats out of the
+            # history. A new supporting throw must already be visible
+            # before the long fit ends and have samples across its apex.
+            last_launch = max(o.event.t for o in launches)
+            launches.extend(o for o in current_throws
+                            if o.event.t > last_launch and isinstance(o.arc, SupportedArc)
+                            and o.arc.t_start <= whole.t_end
+                            and o.arc.t_start < o.arc.apex_t() < o.arc.t_end
+                            and not any(self._same_members(k.arc, o.arc)
+                                        for k in self._issued_flights["throw"]))
         throws = sorted((o for o in launches if o.event.t < whole.t_end), key=lambda o: o.event.t)
         # A following throw can already be visible in the last frame
         # of the long fit, even if its predicted release is later.
-        if (len(throws) >= 2 and self._same_members(throws[-2].arc, whole)
-                and len({t for t, _, _ in tail._members}) < len(tail._members)):
+        if shared_frame and len(throws) >= 2 and self._same_members(throws[-2].arc, whole):
             boundary = [o for o in launches if o.arc.t_start == whole.t_end <= o.event.t]
             if len(boundary) == 1:
                 throws.extend(boundary)
@@ -1501,12 +1517,17 @@ class RealtimeAnalyzer:
         if traced is None:
             return False
         path, late_split, both_in_fragment = traced
+        # Additional preview evidence is only for the overlap where the
+        # short fit includes both centers at the crossing.
+        if preview and not both_in_fragment:
+            return False
         if following.event.t >= whole.t_end and not both_in_fragment:
             return False
-        if both_in_fragment and not self._regular_cascade_support(
-            full, self._issued_flights["catch"],
-        ):
-            return False
+        if both_in_fragment:
+            catches = self._issued_flights["catch"]
+            if not self._regular_cascade_support(full, catches):
+                if not preview or not self._preview_catch_rhythm(full, previous, flights, catches):
+                    return False
         if not self._regular_cascade_support(launch, throws[:-3]):
             # An earlier launch can be observed only on its rise. Allow
             # that interrupted observation to restore a missing beat when
@@ -1552,6 +1573,31 @@ class RealtimeAnalyzer:
         return self._single_return(
             fragment, full, flights, contact, beat, crossed=True, throws=throws, landing_x=landing_x,
         )
+
+    def _preview_catch_rhythm(
+        self, full: _CatchObservation, previous: _CatchObservation,
+        flights: list[_CatchObservation], history: list[_CatchObservation],
+    ) -> bool:
+        """Bridge one unconfirmed beat with the preceding throw's observed landing."""
+        if not history:
+            return False
+        last_landing = max(o.event.t for o in history)
+        before = [o for o in flights if last_landing < o.event.t < full.event.t]
+        if len(before) != 1:
+            return False
+        landing = before[0]
+        arc = landing.arc
+        if not (isinstance(arc, SupportedArc) and self._same_members(previous.arc, arc)
+                and self._regular_cascade_support(landing, history)
+                and self._regular_cascade_support(full, [*history, landing])):
+            return False
+        descent = sorted(p for p in arc._members if arc.apex_t() < p[0])
+        if len(descent) < 2:
+            return False
+        earlier, later = descent[-2:]
+        return (earlier[0] <= landing.event.t <= later[0]
+                and 0 < later[0] - earlier[0] <= self.cfg.analyze.link_max_dt
+                and earlier[2] < landing.hand_line <= later[2])
 
     def _descent_past_throw(
         self, whole: SupportedArc, tail: SupportedArc, rise: SupportedArc,
@@ -1700,7 +1746,8 @@ class RealtimeAnalyzer:
 
     def _paired_indices(self, observations: list[_CatchObservation],
                         candidates: list[int] | range,
-                        current_throws: list[_CatchObservation] | None = None) -> list[int]:
+                        current_throws: list[_CatchObservation] | None = None, *,
+                        preview: bool = False) -> list[int]:
         caught = [observations[i] for i in candidates]
         keep = [i for i in candidates if not self._split_descent(observations[i], caught)]
         # The preview may include several more beats. Pair only isolated
@@ -1722,6 +1769,9 @@ class RealtimeAnalyzer:
                 or self._one_landing_past_throw(
                     observations[i], observations[j], observations, current_throws,
                 )
+                or (preview and self._one_landing_past_throw(
+                    observations[i], observations[j], observations, current_throws, preview=True,
+                ))
             ):
                 keep.remove(i)
         return keep
@@ -1862,7 +1912,7 @@ class RealtimeAnalyzer:
     ) -> bool:
         """Check for the next beat of an established regular cascade.
 
-        Six already-issued events of the same kind must alternate sides, with regular
+        Six previous events of the same kind must alternate sides, with regular
         cadence. Gravity and rise must agree with their median flight geometry.
         These fixed experimental gates deliberately exclude mixed patterns.
         """
