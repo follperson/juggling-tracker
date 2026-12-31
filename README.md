@@ -39,6 +39,14 @@ uv run juggletrack live 0 --model models/juggletrack-v3/best.pt --display
 
 On a Mac, the screen stays on while the live window shows the webcam.
 
+One large number shows the count of your latest streak, sized to be read from
+about 3 m away. It is yellow while it can still change. When the streak is over
+and the number has stayed the same for 1.5 seconds, it turns white. The words
+below it then say `drop` or `no drop seen`. If something can cost you catches or
+drops, one short hint follows, such as `step back`. While you juggle, the words
+show the streak before, such as `last 17`. A late catch or drop can still turn
+the number yellow again.
+
 To see an early estimate while you juggle, add `--preview-catches`.
 The live window shows **Pending catches** separately while the tracker
 checks recent landings. The number can fall when a catch confirms or
@@ -139,8 +147,8 @@ and the frame limit. This requires a display and a webcam index.
 To fix a score between runs, focus the live window.
 
 - Press `s` to subtract one from the last completed primary run and the
-  practice total. The window shows the last five practice runs and your
-  adjusted best. A run at zero stays at zero.
+  practice total. The large number follows. The window shows the last five
+  practice runs and your adjusted best. A run at zero stays at zero.
 - Press `-` to remove one catch from the session total alone.
 - Press `d` to subtract one false drop from the practice total.
 - Press `u` to undo the latest correction, even during a later break.

@@ -201,13 +201,10 @@ def test_live_motion_waits_for_returns_and_clears_before_the_restart(
     save_detections_jsonl(points, det)
     frames = []
 
-    def draw(frame, text, *, y=24):
-        if y == 24:
-            frames.append([])
-        if text.startswith("Recent:"):
-            frames[-1].append(text)
+    def draw(frame, large, lines):
+        frames.append([line for line in lines if line.startswith("Recent:")])
 
-    monkeypatch.setattr(live, "draw_hud", draw)
+    monkeypatch.setattr(live, "draw_live_text", draw)
     monkeypatch.setattr(live.cv2, "imshow", lambda *_: None)
     monkeypatch.setattr(live.cv2, "waitKey", lambda _: -1)
     monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)

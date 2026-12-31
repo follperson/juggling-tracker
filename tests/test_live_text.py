@@ -1,10 +1,16 @@
 """What a juggler reads in the live window, and when."""
+from itertools import groupby
+
 import numpy as np
 import pytest
 
-from juggletrack.pipeline import live_text
-from juggletrack.pipeline.live_text import LargeText, LatestStreak, draw_live_text, places
+from juggletrack.detect.fake import FakeDetector
+from juggletrack.pipeline import live, live_text
+from juggletrack.pipeline.live import PracticeScore, run_live
+from juggletrack.pipeline.live_text import SETTLE_S, LargeText, LatestStreak, dim_live_text, draw_live_text, places
 from juggletrack.pipeline.realtime import RunRecord
+from juggletrack.sim import simulate_cascade
+from tests.helpers import write_test_video
 
 
 def _streak(catches, drops=0):
@@ -109,3 +115,70 @@ def test_no_letter_is_cut_off(text):
     image = live_text._drawn(text, 72, (240, 240, 240)).max(axis=2)
     assert image.any()
     assert not np.concatenate([image[0], image[-1], image[:, 0], image[:, -1]]).any()
+
+
+@pytest.fixture()
+def practice(tmp_path, monkeypatch):
+    """Two streaks, the first with a drop. Returns the score and what stood there at each time."""
+    dropped = simulate_cascade(n_throws=12, drop_at_throw=11, seed=1).detections
+    whole = [d.model_copy(update={"frame_idx": d.frame_idx + 450, "t": d.t + 15})
+             for d in simulate_cascade(n_throws=8, seed=2).detections]
+    video = tmp_path / "practice.mp4"
+    write_test_video(video, n_frames=900, fps=30.)
+
+    def run(press=lambda large: None):
+        read, times = [], []
+        monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: read.append(large))
+        monkeypatch.setattr(live.cv2, "imshow", lambda *_: None)
+        monkeypatch.setattr(live.cv2, "waitKey", lambda _: ord(press(read[-1]) or "x"))
+        monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
+        score = PracticeScore()
+        run_live(str(video), FakeDetector(dropped + whole), practice=score,
+                 on_state=lambda state, _: times.append(state.t))
+        return score, list(zip(times, read, strict=True))
+    return run
+
+
+def test_a_practice_from_the_first_catch_to_the_last_ending(practice):
+    score, read = practice()
+    first, second = [run.catches for run in score.primary_runs]
+    assert [run.drops for run in score.primary_runs] == [1, 0]
+    stages = [(key, [large.number for _, large in group]) for key, group in groupby(
+        ((t, large) for t, large in read if large), key=lambda item: (item[1].final, item[1].words))]
+    assert [key for key, _ in stages] == [
+        (False, ""), (False, "counting"), (True, "drop"), (False, f"last {first}"), (False, "counting"),
+        (True, "no drop seen"),
+    ]
+    assert all(numbers == sorted(numbers) for _, numbers in stages)
+    assert [numbers[-1] for _, numbers in stages[2::3]] == [first, second]
+
+
+def test_the_ending_waits_until_nothing_has_changed(practice):
+    _, read = practice()
+    changed, turned_white = 0., []
+    for (_, before), (t, now) in zip(read, read[1:]):
+        if (before and before.number) != (now and now.number):
+            changed = t
+        if now and now.final and not before.final:
+            turned_white.append(t - changed)
+    assert len(turned_white) == 2 and min(turned_white) >= SETTLE_S - .001
+
+
+def test_the_large_number_follows_the_correction_key(practice):
+    keys = ["s"]
+    score, read = practice(lambda large: keys.pop() if keys and large and large.final else None)
+    first = score.primary_runs[0].catches
+    after = [large for _, large in read if large and large.words == "drop"]
+    assert list(dict.fromkeys(after)) == [
+        LargeText(first, final=True, words="drop"), LargeText(first - 1, final=True, words="drop")]
+    assert any(large and large.words == f"last {first - 1}" for _, large in read)
+
+
+def test_marks_of_the_balls_stay_bright_behind_the_text():
+    frame = np.full((720, 1280, 3), 90, np.uint8)
+    large = LargeText(8, final=True, words="drop")
+    dim_live_text(frame, large, ["history: 8"])
+    assert (frame[5, 5] == 30).all() and (frame[5, 1200] == 90).all()
+    frame[4:9, 4:9] = (0, 255, 255)
+    draw_live_text(frame, large, ["history: 8"])
+    assert (frame[4:9, 4:9] == (0, 255, 255)).all()

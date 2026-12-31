@@ -606,7 +606,7 @@ def _live_hints(monkeypatch, capsys, detections, n_frames, hint="Throws leave at
     monkeypatch.setattr(live.cv2, "VideoCapture", lambda _: cap)
     monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
     states, shown, lines = [], [], []
-    monkeypatch.setattr(live, "draw_hud", lambda _, line, **kwargs: lines.append(line))
+    monkeypatch.setattr(live, "draw_live_text", lambda frame, large, small: lines.extend(small))
 
     def on_state(state, _):
         states.append(state)
@@ -616,6 +616,17 @@ def _live_hints(monkeypatch, capsys, detections, n_frames, hint="Throws leave at
     live.run_live(0, FakeDetector(detections), display=False, max_frames=n_frames,
                   on_state=on_state)
     return states, capsys.readouterr().err.splitlines(), shown
+
+
+def test_a_hint_stands_large_below_the_last_streak(monkeypatch, capsys):
+    read = []
+    monkeypatch.setattr(live, "dim_live_text", lambda frame, large, lines: read.append(large))
+    low = _hands_at(.93, drop_at_throw=11)
+    states, _, shown = _live_hints(monkeypatch, capsys, low + _later(low, 450), 30 * 30, LOW_HANDS)
+    # The next streak hides it like the small line, even before its first catch.
+    assert {(state.run_active, large.final, large.hint) for state, large in zip(states, read) if large} == {
+        (True, False, ""), (False, False, ""), (False, True, "step back"), (True, True, "")}
+    assert all(small for small, large in zip(shown, read) if large and large.hint)
 
 
 def _later(detections, frames):

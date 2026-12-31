@@ -135,7 +135,7 @@ def _webcam(monkeypatch, rate, work=.02, detector=None, keeps_newest=False, unev
 ])
 def test_live_names_the_cause_once_and_shows_it_in_the_break(monkeypatch, capsys, rate, work, hint):
     drawn = []
-    monkeypatch.setattr(live, "draw_hud", lambda frame, text, y: drawn.append(text))
+    monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: drawn.extend(lines))
     live.run_live(0, _webcam(monkeypatch, rate, work), display=False)
     assert capsys.readouterr().err.splitlines() == ([hint] if hint else [])
     shown = {text for text in drawn if "pictures a second" in text}
@@ -165,7 +165,7 @@ def test_an_uneven_camera_is_blamed_only_when_it_is_slow(monkeypatch, capsys, un
 
 def test_live_gives_the_advice_for_both_when_it_cannot_tell(monkeypatch, capsys):
     drawn = []
-    monkeypatch.setattr(live, "draw_hud", lambda frame, text, y: drawn.append(text))
+    monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: drawn.extend(lines))
     live.run_live(0, _webcam(monkeypatch, 30, .031, uneven=(0., .004)), display=False)
     assert capsys.readouterr().err.splitlines() == [
         "hint: the counter gets only 15 pictures a second, which can cost catches and drops: "
@@ -203,10 +203,27 @@ def test_a_failed_read_counts_as_waiting_for_the_camera(monkeypatch, capsys):
     assert "the camera sends only 5 pictures" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("rate,work,uneven,hint", [
+    (15, .06, (0.,), "close programs"),
+    (15, .02, (0.,), "add light"),
+    (30, .031, (0., .004), "close programs"),
+])
+def test_the_juggler_can_read_what_to_do_after_the_streak(monkeypatch, rate, work, uneven, hint):
+    first = simulate_cascade(n_throws=10, fps=15., seed=1).detections
+    again = [d.model_copy(update={"frame_idx": d.frame_idx + 135, "t": d.t + 9}) for d in first]
+    read, running = [], []
+    monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: read.append(large))
+    live.run_live(0, _webcam(monkeypatch, rate, work, FakeDetector(first + again), uneven=uneven), display=False,
+                  on_state=lambda state, _: running.append(state.run_active))
+    # The next streak hides it like the small line, even before its first catch.
+    assert {(run, large.final, large.hint) for run, large in zip(running, read, strict=True) if large} == {
+        (True, False, ""), (False, False, ""), (False, True, hint), (True, True, "")}
+
+
 def test_the_window_shows_it_only_between_streaks(monkeypatch):
     sim = simulate_cascade(n_throws=20, fps=15., seed=1)
     drawn, seen = [], []
-    monkeypatch.setattr(live, "draw_hud", lambda frame, text, y: drawn.append(text))
+    monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: drawn.extend(lines))
 
     def on_state(state, frame):
         seen.append((state.run_active, any("pictures a second" in text for text in drawn)))

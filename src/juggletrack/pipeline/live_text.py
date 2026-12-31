@@ -113,16 +113,29 @@ def places(count: int, height: float, right: float, below: float) -> list[tuple[
             (right + 10, _LINE * (i - room + 1)) for i in range(count)]
 
 
-def draw_live_text(frame: np.ndarray, large: LargeText | None, lines: Sequence[str]) -> None:
+def _layout(frame: np.ndarray, large: LargeText | None, lines: Sequence[str],
+            ) -> tuple[np.ndarray, list[tuple[str, float, float]]]:
+    """The panel with the large text, and each small line with its left end and baseline."""
     height, width = frame.shape[:2]
     s = _scale(frame)
-    right = below = 0
-    if large is not None:
-        panel = _panel(large, min(height, width))[:height, :width]
-        below, right = panel.shape[:2]
-        area = frame[:below, :right]
-        np.maximum(area // 3, panel, out=area)
-    for line, (x, y) in zip(lines, places(len(lines), height / s, right / s, below / s)):
-        behind = text_area(frame, line, y=y, x=x)
-        behind //= 3
+    panel = (np.zeros((0, 0, 3), np.uint8) if large is None else
+             _panel(large, min(height, width))[:height, :width])
+    below, right = panel.shape[:2]
+    return panel, [(line, x, y) for line, (x, y) in
+                   zip(lines, places(len(lines), height / s, right / s, below / s))]
+
+
+def dim_live_text(frame: np.ndarray, large: LargeText | None, lines: Sequence[str]) -> None:
+    """Dim the picture behind the text. Marks of the balls drawn after this stay bright."""
+    panel, small = _layout(frame, large, lines)
+    areas = [text_area(frame, line, y=y, x=x) for line, x, y in small]
+    for area in (frame[:panel.shape[0], :panel.shape[1]], *areas):
+        area //= 3
+
+
+def draw_live_text(frame: np.ndarray, large: LargeText | None, lines: Sequence[str]) -> None:
+    panel, small = _layout(frame, large, lines)
+    area = frame[:panel.shape[0], :panel.shape[1]]
+    np.maximum(area, panel, out=area)
+    for line, x, y in small:
         draw_hud(frame, line, y=y, x=x)

@@ -819,8 +819,8 @@ def test_live_preview_is_a_separate_hud_line_only(workspace, monkeypatch):
 
     _, video, dets, tmp = workspace
     labels = []
-    monkeypatch.setattr("juggletrack.pipeline.live.draw_hud",
-                        lambda frame, text, **kwargs: labels.append(text))
+    monkeypatch.setattr("juggletrack.pipeline.live.draw_live_text",
+                        lambda frame, large, lines: labels.extend(lines))
     saved = []
     for mode, flags in [("normal", []), ("preview", ["--preview-catches"])]:
         labels.clear()
@@ -1560,7 +1560,7 @@ def test_live_break_correction_keeps_automatic_counts(workspace, monkeypatch, co
             return keys.pop(0)
         return -1
 
-    monkeypatch.setattr(live, "draw_hud", lambda frame, text, **kw: frame_lines.append(text))
+    monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: frame_lines.extend(lines))
     monkeypatch.setattr(cv2, "imshow", lambda *args: None)
     monkeypatch.setattr(cv2, "waitKey", press)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
@@ -1722,7 +1722,7 @@ def test_live_drop_correction_keeps_automatic_counts(tmp_path, monkeypatch, undo
             return keys.pop(0)
         return -1
 
-    monkeypatch.setattr(live, "draw_hud", lambda frame, text, **kw: frame_lines.append(text))
+    monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: frame_lines.extend(lines))
     monkeypatch.setattr(cv2, "imshow", lambda *args: None)
     monkeypatch.setattr(cv2, "waitKey", press)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
@@ -1792,7 +1792,7 @@ def test_live_corrections_stay_on_their_streak_when_late_catches_arrive(
         frame_lines.clear()
         return ord(steps.pop(0)[1]) if ready else -1
 
-    monkeypatch.setattr(live, "draw_hud", lambda frame, text, **kw: frame_lines.append(text))
+    monkeypatch.setattr(live, "draw_live_text", lambda frame, large, lines: frame_lines.extend(lines))
     monkeypatch.setattr(cv2, "imshow", lambda *args: None)
     monkeypatch.setattr(cv2, "waitKey", press)
     monkeypatch.setattr(cv2, "destroyAllWindows", lambda: None)
