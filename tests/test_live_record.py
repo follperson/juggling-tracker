@@ -208,6 +208,22 @@ def test_the_recording_stops_before_the_disk_is_full(tmp_path):
     assert len(played(tmp_path / "raw.mp4")[0]) == len(clock(tmp_path)) == 60
 
 
+def test_a_refused_priority_does_not_cost_the_recording(tmp_path):
+    # macOS refuses it when `live` already runs at the lowest priority.
+    script = textwrap.dedent("""
+        import os
+        def refuse(_):
+            raise PermissionError(1, "Operation not permitted")
+        os.nice = refuse
+        from juggletrack.video import encode_recording
+        encode_recording.main()
+    """)
+    sent = b"".join(HEADER.pack(80, 64, i, 3000 * i, i / 30) + picture(i).tobytes() for i in range(PICTURES))
+    ended = subprocess.run([sys.executable, "-c", script, str(tmp_path)], input=sent, capture_output=True)
+    assert (ended.returncode, ended.stderr) == (0, b"")
+    assert len(played(tmp_path / "raw.mp4")[0]) == len(clock(tmp_path)) == PICTURES
+
+
 @pytest.fixture(scope="module")
 def source(tmp_path_factory):
     folder = tmp_path_factory.mktemp("source")
@@ -462,3 +478,8 @@ def test_one_picture_is_a_session_too(tmp_path, practice):
     ("raw.mp4", "evening"), ("raw-2.mp4", "evening-2"), ("raw-cut.mp4", "raw-cut"), ("other.mp4", "other")])
 def test_analyze_names_the_results_after_the_folder(tmp_path, name, expected):
     assert cli._result_name(tmp_path / "evening" / name) == expected
+
+
+def test_each_video_of_a_continuation_has_its_own_result_name():
+    names = [cli._result_name(Path("take-01/continuation") / name) for name in ("raw.mp4", "raw-1.mp4", "raw-2.mp4")]
+    assert names == ["take-01-continuation", "take-01-continuation-1", "take-01-continuation-2"]

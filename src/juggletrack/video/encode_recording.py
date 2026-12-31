@@ -8,7 +8,7 @@ import os
 import shutil
 import signal
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from fractions import Fraction
 from pathlib import Path
 
@@ -81,8 +81,10 @@ def main() -> None:
     # It ends when the pictures end. A shutdown stops `live` as well, which closes the pipe.
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     if hasattr(os, "nice"):  # Not on Windows.
-        # The counter comes first when the computer is busy.
-        os.nice(10)
+        # The counter comes first when the computer is busy. macOS refuses the call
+        # when `live` already runs at the lowest priority.
+        with suppress(OSError):
+            os.nice(10)
     try:
         encode(sys.stdin.buffer, Path(sys.argv[1]))
     except (OSError, ValueError) as exc:

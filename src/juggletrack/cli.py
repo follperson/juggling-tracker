@@ -185,10 +185,10 @@ def _result_name(video: Path) -> str:
     ``live --record`` numbers the earlier ones, such as raw-1.mp4."""
     if not (raw := re.fullmatch(r"raw(-\d+)?\.mp4", video.name)):
         return video.stem
-    take = video.parent.resolve()
+    take, number = video.parent.resolve(), raw[1] or ""
     if take.name == "continuation":
-        return f"{take.parent.name}-continuation"
-    return f"{take.name}{raw[1] or ''}" if take.name else video.stem
+        return f"{take.parent.name}-continuation{number}"
+    return f"{take.name}{number}" if take.name else video.stem
 
 
 # The files of ``live`` in its folder. The earlier ones have a number.
