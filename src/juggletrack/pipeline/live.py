@@ -37,6 +37,7 @@ from juggletrack.pipeline.framing import LeavingThrows, PictureRate, hands_too_l
 from juggletrack.pipeline.realtime import RealtimeAnalyzer, RealtimeConfig, RealtimeState, RunRecord
 from juggletrack.practice.motion import MotionPreview
 from juggletrack.types import Arc, CatchEvent, Detection
+from juggletrack.video.recording import LiveRecording
 
 
 def _hud_lines(state: RealtimeState, run_history: list[int], fps: float) -> list[str]:
@@ -518,6 +519,7 @@ def run_live(
     preview_catches: bool = False,
     pattern_motion: bool = False,
     stop: SessionStop | None = None,
+    recording: LiveRecording | None = None,
 ) -> tuple[RealtimeState, float]:
     """Run the realtime engine over a webcam (``source: int``) or file
     (``source: str``) until the stream ends, ``max_frames`` is reached,
@@ -765,6 +767,9 @@ def run_live(
             else:
                 t = now_wall - t_wall0
 
+            if recording is not None:
+                # Nothing is drawn on the picture yet. A file can wait, a webcam cannot.
+                recording.add(frame, idx, t, wait=is_file)
             dets = detector.detect(frame, idx, t)
             last_frame_idx = idx
             last_feed_t = t
@@ -835,6 +840,14 @@ def run_live(
             if state.run_active and run_history:
                 shown = state.model_copy(update={"catches_current_run": analyzer.current_streak})
             hud = _hud_lines(shown, run_history, fps_ema)
+            if recording is not None:
+                if recording.error is None:
+                    hud[0] = f"REC  {hud[0]}"
+                else:
+                    hud.append("Not recording, still counting")
+                    if "recording" not in printed_hints:
+                        printed_hints.add("recording")
+                        _print_hint(f"the video is not being saved: {recording.error}. The count goes on")
             if preview_catches:
                 label = "Pending primary catches" if color is not None else "Pending catches"
                 hud.insert(1, f"{label}: {len(analyzer.pending_catch_times)}")

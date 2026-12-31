@@ -762,7 +762,10 @@ def test_live_names_the_streaks_when_saving_fails(workspace, monkeypatch):
     assert result.stdout.splitlines() == [
         "run 1: 1.00s to 7.00s  catches 5  no drop seen",
         "run 2: 12.00s  catches 0  drops 1",
+        "2 runs, 5 catches, 1 drops @ 30 fps",
+        "Primary runs: last 0 catches, best 5 catches",
     ]
+    assert result.stderr.splitlines()[-1] == "this session could not be saved: no space left on device"
 
 
 def test_live_saves_the_session_when_printing_fails(workspace, monkeypatch):

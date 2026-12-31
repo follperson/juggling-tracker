@@ -181,22 +181,45 @@ def _atomic_report(out: Path, *, overwrite: bool = True):
 
 
 def _result_name(video: Path) -> str:
-    """The recorder calls every take raw.mp4, so only the folder tells two takes apart."""
-    if video.name != "raw.mp4":
+    """The recorder calls every take raw.mp4, so only the folder tells two takes apart.
+    ``live --record`` numbers the earlier ones, such as raw-1.mp4."""
+    if not (raw := re.fullmatch(r"raw(-\d+)?\.mp4", video.name)):
         return video.stem
-    take = video.parent.resolve()
+    take, number = video.parent.resolve(), raw[1] or ""
     if take.name == "continuation":
-        return f"{take.parent.name}-continuation"
-    return take.name or video.stem
+        return f"{take.parent.name}-continuation{number}"
+    return f"{take.name}{number}" if take.name else video.stem
 
 
-def _set_aside(path: Path) -> Path | None:
-    """Rename an existing file to name-N, with N one above the highest number in its folder."""
-    if not path.exists():
-        return None
-    name = re.compile(rf"{re.escape(path.stem)}-(\d+){re.escape(path.suffix)}")
-    numbers = [int(m[1]) for p in path.parent.iterdir() if (m := name.fullmatch(p.name))]
-    return path.rename(path.with_stem(f"{path.stem}-{max(numbers, default=0) + 1}"))
+# The files of ``live`` in its folder. The earlier ones have a number.
+_LIVE_FILE = re.compile(r"(?:live_session|raw|frames)(?:-(\d+))?\.(?:json|mp4|csv)", re.IGNORECASE)
+
+
+def _set_aside(out: Path, keep: list[Path]) -> list[Path]:
+    """Rename what an earlier live session left to name-N, with N one above the highest
+    number in the folder. The video and its clock stay together. A raw.mp4 without
+    frames.csv is not from ``live`` and stays. So do both when one of them cannot be
+    renamed: they must not cost the new session."""
+    video, clock = out / "raw.mp4", out / "frames.csv"
+    files = [out / "live_session.json"]
+    if clock.exists() and not {video.resolve(), clock.resolve()} & {path.resolve() for path in keep}:
+        files += [video, clock]
+    files = [path for path in files if path.exists()]
+    if not files:
+        return []
+    numbers = [int(m[1]) for path in out.iterdir() if (m := _LIVE_FILE.fullmatch(path.name)) and m[1]]
+    n = max(numbers, default=0) + 1
+    moved = []
+    for path in files:
+        try:
+            moved.append(path.rename(path.with_stem(f"{path.stem}-{n}")))
+        except OSError:
+            if path.suffix == ".json":
+                raise
+            if path == clock and video in files:
+                moved.pop().rename(video)
+            break
+    return moved
 
 
 def _print_streaks(practice: PracticeScore) -> None:
@@ -1749,6 +1772,11 @@ def live(
     ),
     max_frames: int | None = typer.Option(None, min=1),
     out: Path | None = typer.Option(None, help="Directory to write live_session.json into. An earlier one is kept under a number"),
+    record: bool = typer.Option(
+        False, "--record",
+        help="Save the video without drawings as raw.mp4 in --out, and the counter's time of each picture "
+             "in frames.csv. No sound.",
+    ),
     catch_events: bool = typer.Option(False, help="Save individual catch fits and confirmation frames in --out"),
     catch_matching: CatchMatching = typer.Option(
         CatchMatching.flight,
@@ -1861,6 +1889,8 @@ def live(
         _check_out_dir(out)
     if catch_events and out is None:
         raise typer.BadParameter("requires --out", param_hint="--catch-events")
+    if record and out is None:
+        raise typer.BadParameter("requires --out", param_hint="--record")
     if check_floor_y is not None and not 0 < check_floor_y < 1:
         raise typer.BadParameter("use a fraction strictly between 0 and 1", param_hint="--check-floor-y")
     if provisional_drops and drop_timeline is None:
@@ -1880,8 +1910,15 @@ def live(
         try:
             if drop_timeline is not None:
                 _check_report_output(drop_timeline, protected + (
-                    [out / "live_session.json", *out.glob("live_session-*.json")] if out is not None else []
+                    [out / "live_session.json", *(path for path in out.glob("*") if _LIVE_FILE.fullmatch(path.name))]
+                    if out is not None else []
                 ))
+                target = drop_timeline.resolve()
+                # Also a name that is still free: an earlier file may get it during the session.
+                if out is not None and _LIVE_FILE.fullmatch(target.name) and (
+                        target.parent == out.resolve() or
+                        (out.exists() and target.parent.exists() and target.parent.samefile(out))):
+                    raise ValueError(f"report output must not overwrite a file of live: {drop_timeline}")
                 if out is not None and (out.resolve().is_relative_to(drop_timeline.resolve()) or
                         (out / "live_session.json").resolve() in drop_timeline.resolve().parents):
                     raise ValueError("drop timeline and live session need distinct writable file paths")
@@ -1959,6 +1996,18 @@ def live(
     stop = SessionStop()
     # Until the command ends, so that no signal interrupts the saving.
     ctx.with_resource(stop.on_signals())
+    earlier: list[Path] = []
+    own: list[Path] = []
+    recording = None
+    if record:
+        from juggletrack.video.recording import LiveRecording
+
+        def make_room() -> None:
+            earlier.extend(_set_aside(out, protected))
+            # Only now. Without a picture or without room, these are the earlier session's.
+            own.extend((out / "raw.mp4", out / "frames.csv"))
+
+        recording = ctx.with_resource(LiveRecording(out, before_first=make_room))
     try:
         final, fps = run_live(
             src, detector, config=config,
@@ -1976,6 +2025,7 @@ def live(
             **({"catch_events": confirmations} if catch_events else {}),
             **({"color_preview": preview} if preview is not None else {}),
             **({"color_support_evidence": support} if profiles or learn_colors_for is not None else {}),
+            **({"recording": recording} if recording is not None else {}),
         )
     except SetupCancelled as exc:
         typer.echo(f"{exc}. No practice session saved.")
@@ -1989,6 +2039,9 @@ def live(
             message = f"could not open source {src}"
         raise typer.BadParameter(message, param_hint="source") from exc
     practice_runs = practice.primary_run_catches
+    practice_total = final.catches_total - practice.removed
+    practice_drops = practice.drop_total(final)
+    unsaved = None
     # Save before printing: the program that reads the output can be gone by now.
     try:
         if (timeline is not None or trace_catches) and local and sha256_file(src) != provenance["source_sha256"]:
@@ -2000,11 +2053,8 @@ def live(
             timeline.report.update(provenance)
             with _atomic_report(drop_timeline) as temporary:
                 temporary.write_text(json.dumps(timeline.report, indent=2) + "\n")
-        practice_total = final.catches_total - practice.removed
-        practice_drops = practice.drop_total(final)
         if calibration_info is not None:
             enrollment["calibration_detector"] = calibration_info
-        earlier = None
         if out is not None:
             with _atomic_report(out / "live_session.json") as temporary:
                 if (practice.primary_runs or practice.removed or practice.has_drop_edits
@@ -2068,13 +2118,25 @@ def live(
                 else:
                     temporary.write_text(final.model_dump_json(indent=2))
                 # A practice session cannot be repeated, so never replace one.
-                earlier = _set_aside(out / "live_session.json")
+                earlier += _set_aside(out, protected + own)
+    except OSError as exc:
+        unsaved = exc.strerror or str(exc)
     finally:
         _print_streaks(practice)
-    if out is not None:
+    if unsaved is not None:
+        typer.echo(f"this session could not be saved: {unsaved}", err=True)
+    elif out is not None:
         typer.echo(f"results in {out / 'live_session.json'}")
-    if earlier is not None:
-        typer.echo(f"earlier session kept as {earlier}")
+    if recording is not None:
+        recording.close()
+        if recording.saved:
+            typer.echo(f"video in {recording.video}")
+        if recording.error is not None:
+            typer.echo(f"{'the video ends early' if recording.saved else 'no video was saved'}: {recording.error}")
+        elif recording.lost:
+            typer.echo(f"the video lacks {recording.lost} of {recording.added} pictures, because the computer was too busy")
+    if earlier:
+        typer.echo(f"earlier session kept as {', '.join(map(str, earlier))}")
     typer.echo(
         f"{final.runs_completed} runs, {final.catches_total} catches, "
         f"{final.drops_total} drops @ {fps:.0f} fps"
@@ -2097,6 +2159,8 @@ def live(
         if practice_runs:
             typer.echo(f"Practice runs: last {practice_runs[-1]} catches, best {max(practice_runs)} catches")
     stop.raise_error()
+    if unsaved is not None:
+        raise typer.Exit(1)
 
 
 
