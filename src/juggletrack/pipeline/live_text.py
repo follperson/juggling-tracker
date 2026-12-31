@@ -1,0 +1,128 @@
+"""The text in the live window: one large number and a few short words that can be
+read from about 3 m, and the small lines for whoever stands at the keyboard.
+"""
+from __future__ import annotations
+
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
+from functools import lru_cache
+
+import cv2
+import numpy as np
+
+from juggletrack.pipeline.draw import WHITE, YELLOW, _px, _scale, draw_hud, text_area
+from juggletrack.pipeline.framing import no_drop_seen
+from juggletrack.pipeline.realtime import RunRecord
+
+# A closed streak can still gain a catch or a drop. In 14 recordings, 24 streaks closed
+# before the end. Of the 17 that then stayed the same for this long, 2 changed later.
+SETTLE_S = 1.5
+# Only the first that applies is shown. A recording that failed stays failed, so it comes
+# last and hides no other.
+HINTS = ("step back", "close programs", "add light", "not recording")
+# Heights as parts of the shorter side of the picture. At 3 m, a word in a window 25 cm wide
+# is then about as high as the smallest text advised for reading (16 arc minutes).
+_NUMBER, _WORDS = .26, .1
+_LINE = 24
+
+
+@dataclass(frozen=True)
+class LargeText:
+    """What the juggler reads. The number is yellow while it can change, then white."""
+
+    number: int
+    final: bool
+    words: str = ""
+    hint: str = ""
+
+
+class LatestStreak:
+    """Follows the latest streak that has a catch, running or closed."""
+
+    def __init__(self) -> None:
+        self._last: tuple[int, int, int] | None = None
+        self._unchanged_since = 0.0
+
+    def feed(self, t: float, running: int, records: Sequence[RunRecord], *,
+             corrected: Sequence[int] | None = None, hints: Collection[str] = ()) -> LargeText | None:
+        """``running`` is the count of the open streak, 0 without one. ``corrected`` holds the
+        count of each record after the user's own corrections."""
+        last = next((i for i in reversed(range(len(records))) if records[i].catches), None)
+        if last is None:
+            return LargeText(running, final=False) if running else None
+        record = records[last]
+        if (now := (last, record.catches, record.drops)) != self._last:
+            self._last, self._unchanged_since = now, t
+        catches = corrected[last] if corrected else record.catches
+        if running:
+            return LargeText(running, final=False, words=f"last {catches}")
+        if t - self._unchanged_since < SETTLE_S:
+            return LargeText(catches, final=False, words="counting")
+        # The short words. A small line says when the hands were too low.
+        ending = {0: no_drop_seen(0., record.catches), 1: "drop"}.get(record.drops, f"{record.drops} drops")
+        return LargeText(catches, final=True, words=ending,
+                         hint=next((hint for hint in HINTS if hint in hints), ""))
+
+
+@lru_cache(maxsize=32)
+def _font(height: int) -> tuple[float, int]:
+    """Scale and thickness for digits of this height. It depends on the version of OpenCV."""
+    scale, thickness = height / 21, _px(.12, height)
+    image = np.zeros((3 * height, 3 * height), np.uint8)
+    cv2.putText(image, "0", (height, 2 * height), cv2.FONT_HERSHEY_SIMPLEX, scale, 255, thickness)
+    return scale * height / np.count_nonzero(image.any(axis=1)), thickness
+
+
+@lru_cache(maxsize=64)
+def _drawn(text: str, height: int, color: tuple[int, int, int]) -> np.ndarray:
+    """The text on black. It is kept, because a large digit takes about .3 ms to draw."""
+    scale, thickness = _font(height)
+    (width, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
+    image = np.zeros((round(1.5 * height), width + _px(.05, height), 3), np.uint8)
+    cv2.putText(image, text, (0, round(1.05 * height)), cv2.FONT_HERSHEY_SIMPLEX,
+                scale, color, thickness, cv2.LINE_AA)
+    return image
+
+
+@lru_cache(maxsize=4)
+def _panel(large: LargeText, short_side: int) -> np.ndarray:
+    number, words = round(_NUMBER * short_side), round(_WORDS * short_side)
+    gap = _px(10, max(1., short_side / 480))
+    digits = [_drawn(digit, number, WHITE if large.final else YELLOW) for digit in str(large.number)]
+    rows = [(gap, np.hstack(digits))]
+    top = number + 2 * gap
+    for text, color in ((large.words, WHITE), (large.hint, YELLOW)):
+        if text:
+            rows.append((top, _drawn(text, words, color)))
+            top += round(1.4 * words)
+    panel = np.zeros((top + gap, gap + max(row.shape[1] for _, row in rows), 3), np.uint8)
+    for start, row in rows:
+        area = panel[start:start + row.shape[0], gap:gap + row.shape[1]]
+        np.maximum(area, row[:area.shape[0]], out=area)
+    return panel
+
+
+def places(count: int, height: float, right: float, below: float) -> list[tuple[float, float]]:
+    """Left end and baseline of each small line, for a picture 480 on its shorter side.
+
+    The lines stand below the panel, which ends at ``right`` and ``below``. The ones without
+    room there continue beside it.
+    """
+    room = max(0, int((height - below - 6) // _LINE))
+    return [(10, below + _LINE * (i + 1)) if i < room or not right else
+            (right + 10, _LINE * (i - room + 1)) for i in range(count)]
+
+
+def draw_live_text(frame: np.ndarray, large: LargeText | None, lines: Sequence[str]) -> None:
+    height, width = frame.shape[:2]
+    s = _scale(frame)
+    right = below = 0
+    if large is not None:
+        panel = _panel(large, min(height, width))[:height, :width]
+        below, right = panel.shape[:2]
+        area = frame[:below, :right]
+        np.maximum(area // 3, panel, out=area)
+    for line, (x, y) in zip(lines, places(len(lines), height / s, right / s, below / s)):
+        behind = text_area(frame, line, y=y, x=x)
+        behind //= 3
+        draw_hud(frame, line, y=y, x=x)

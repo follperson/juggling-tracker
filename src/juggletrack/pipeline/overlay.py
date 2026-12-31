@@ -20,13 +20,12 @@ import numpy as np
 from juggletrack.arcs.extract import assign_detections
 from juggletrack.events.catches import reported_catches
 from juggletrack.pipeline.draw import (
-    _px,
-    _scale,
     draw_arc_tails,
     draw_detections,
     draw_drop_marker,
     draw_hand_line,
     draw_hud,
+    text_area,
 )
 from juggletrack.pipeline.framing import run_ending
 from juggletrack.types import Detection, SessionResult, run_hand_line
@@ -54,10 +53,7 @@ def _pattern_label(pattern: RunPattern, t: float, window_starts: list[float]) ->
 
 def _dim_behind(frame: np.ndarray, text: str, y: int) -> None:
     """Dim the picture where ``draw_hud`` puts this line, so it can be read on a bright sky."""
-    s = _scale(frame)
-    (w, h), below = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.6 * s, _px(2, s))
-    left, base, pad = _px(10, s), _px(y, s), _px(3, s)
-    behind = frame[max(0, base - h - pad):base + below, left - pad:left + w + pad]
+    behind = text_area(frame, text, y=y)
     # The rings of --dots tracked are already on the frame. Leave them bright.
     orange = (0, 170, 255)
     rings = cv2.inRange(behind, orange, orange) > 0
