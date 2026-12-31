@@ -359,6 +359,54 @@ def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, e
         assert arc.t_start < arc.apex_t() < arc.t_end < t
 
 
+@pytest.mark.parametrize("case", [
+    "paired", "default", "second-incoming", "disrupted-rise-before", "disrupted-rise-after",
+    "shifted-return", "missing-following-launch",
+])
+def test_paired_traces_both_centers_taken_by_the_short_fit(case):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=208007)
+    frames = defaultdict(list)
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if case == "disrupted-rise-before" and ball == 3 and d.frame_idx == 128:
+            d = d.model_copy(update={"y": d.y + .03})
+        if case == "disrupted-rise-after" and ball == 3 and d.frame_idx == 135:
+            d = d.model_copy(update={"x": d.x + .03})
+        if case == "shifted-return" and ball == 2 and d.frame_idx in (150, 151):
+            d = d.model_copy(update={"x": d.x + .021})
+        if case == "missing-following-launch" and ball == 1 and d.frame_idx == 137:
+            continue
+        frames[d.frame_idx].append(d)
+    if case == "second-incoming":
+        # The long fit absorbs this additional visible approach.
+        frames[130].append(Detection(frame_idx=130, t=130 / 30, x=.485, y=.376))
+
+    mode = "flight" if case == "default" else "paired"
+    analyzer = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching=mode))
+    analyzer.preview_catches = True
+    target = sim.catch_times[7]
+    reports = []
+
+    def confirmed(event, arc, hand):
+        if abs(event.t - target) < .14:
+            reports.append((frame, event.t, arc))
+
+    expected = 1 if case == "paired" else 2
+    analyzer.on_catch_confirmed = confirmed
+    for frame in range(205):
+        analyzer.feed(frames[frame], frame / 30)
+        if frame == 185:
+            assert sum(abs(t - target) < .14 for t in analyzer.pending_catch_times) == expected
+    assert [issued for issued, _, _ in reports] == [188] * expected
+    if case == "paired":
+        _, estimate, arc = reports[0]
+        assert estimate == pytest.approx(4.722638)
+        assert arc.t_start < arc.apex_t() < arc.t_end < estimate
+
+
 @pytest.mark.parametrize("case", ["early-center", "hidden-return", "shifted-return"])
 def test_split_crossing_needs_one_approach_and_a_visible_return(case):
     from collections import defaultdict
