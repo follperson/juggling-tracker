@@ -516,6 +516,14 @@ def analyze(
             "free below your hands.",
             err=True,
         )
+    for number, part in enumerate(session.uncounted or [], 1):
+        typer.echo(
+            f"If you were juggling between {part.start_t:g}s and {part.end_t:g}s, catches can be missing from "
+            "the count, because the paths there do not fit the rest of the recording. To count this part "
+            f"alone, add --from-s {part.start_t:g} --to-s {part.end_t:g} and a new output directory such as "
+            f"--out part{number}.",
+            err=True,
+        )
     if left := first_leaving_throws(analysed):
         # An answer at the side can come from balls carried out in the hands.
         edge = "top" if "top" in left else "side"

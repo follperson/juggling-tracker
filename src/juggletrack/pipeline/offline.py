@@ -233,6 +233,11 @@ def run_offline(
     if from_s or to_s is not None:
         dets = [d for d in dets if d.t >= from_s and (to_s is None or d.t < to_s)]
     session = analyze_detections(dets, config)
+    for part in session.uncounted or []:
+        # The part was counted without the boxes outside the given times.
+        part.start_t = max(part.start_t, from_s)
+        if to_s is not None:
+            part.end_t = min(part.end_t, to_s)
     if from_s:
         session.meta["analysis_from_s"] = from_s
     if to_s is not None:
