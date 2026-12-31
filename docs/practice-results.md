@@ -822,6 +822,28 @@ There were no extra reports. All 20 corresponding views without held
 balls were unchanged. These are repeated samples of simulated throws.
 The default and live counters are unchanged.
 
+### When every other catch disappears
+
+A sparse recording can show the whole pattern while one set of tracks
+ends near the top of each throw. In one [three-ball simulation](../tests/test_held_arrivals.py),
+the tracker found 57 flights but counted only 29 catches. All 28
+uncounted fits were moving left and ended too soon to confirm a landing.
+
+With `analyze --recover-noisy-flights`, the offline counter can now
+try matching the whole frame even when it found no drop. It keeps
+the original catches and hand line. Every added arrival needs a
+distinct descent into an empty hand and two observations of the
+ball staying there. It stops short of extending the streak beyond the
+last confirmed landing.
+
+In the same 20 simulated views above, the two unmirrored views
+starting at frame 4 improved from 29 and 33 matches to 60 each.
+Across all 20, matches rose from 1,117 to 1,175 of 1,200. The 58
+added reports were 13–40 ms late. No earlier catch moved, and no
+extra catch or false drop appeared. The other 18 views were unchanged.
+This does not establish a gain on new recordings. Default and live
+counting are unchanged.
+
 ## Ending before a ball is parked
 
 Holding a ball still after practice can remove earlier detections from
