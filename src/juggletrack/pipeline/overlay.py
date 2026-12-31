@@ -99,7 +99,8 @@ def _timestamp_writer(out_path: str | Path, fps: float, source_path: str | Path)
             # exceeds a pipe buffer. Rendered frames are only streamed over stdin.
             with tempfile.TemporaryFile() as errors:
                 process = subprocess.Popen(
-                    [sys.executable, "-m", "juggletrack.video.encode_overlay",
+                    # -P: never import from the folder in which somebody starts the program.
+                    [sys.executable, "-P", "-m", "juggletrack.video.encode_overlay",
                      str(temporary), str(fps), str(Path(source_path).resolve())],
                     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors,
                 )
