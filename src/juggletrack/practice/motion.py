@@ -44,6 +44,7 @@ class MotionCue:
     high_step: _HighStep | None = None
     high_y: float | None = None
     high_speed_x: float = 0.0
+    reversal: bool = False
 
     def visible(self, t: float, points: list[Detection], tol: float) -> bool:
         if not self.start_t <= t < self.end_t:
@@ -67,14 +68,31 @@ class MotionPreview:
     previous_top: float = 1.0
     paused_at: float | None = None
     possible_hold: tuple[Detection, ...] = ()
+    older_points: tuple[Detection, ...] = ()
+    previous_points: tuple[Detection, ...] = ()
+    reversal_arc: Arc | None = None
 
     def label(
         self, cue: MotionCue | None, t: float, points: list[Detection], cfg: AnalyzeConfig,
     ) -> str | None:
         tol = cfg.resid_tol
         previous = self.previous_top
-        self.previous_top = min((p.y for p in points), default=1.0) if cue else 1.0
+        older, prior = self.older_points, self.previous_points
+        self.older_points, self.previous_points = prior, tuple(points)
         held, self.possible_hold = self.possible_hold, ()
+        if cue is not None and cue.reversal and cue.pending is not None:
+            # Keep the original fit so a wobbling spare cannot slow the
+            # reference speed. A preview cannot end a pause for a later
+            # completed-flight cue.
+            if self.reversal_arc is None or (self.reversal_arc.bx > 0) != cue.high_right:
+                self.reversal_arc = cue.pending
+            self.previous_top = 1.0
+            if (cue.visible(t, points, tol) and cue.hand_y is not None
+                    and _still_exchanging(self.reversal_arc, cue.hand_y, older, prior, points, cfg)):
+                return cue.label
+            return None
+        last_reversal, self.reversal_arc = self.reversal_arc, None
+        self.previous_top = min((p.y for p in points), default=1.0) if cue else 1.0
         if cue is None or not cue.visible(t, points, tol):
             return None
         if cue.pending is None and cue.hand_y is not None:
@@ -101,6 +119,14 @@ class MotionPreview:
             if self.paused_at is not None:
                 step = cue.high_step
                 if step is None or step.last.t <= self.paused_at:
+                    # A refit can briefly lose the high step at handoff.
+                    # Keep the early cue only while both paths still agree.
+                    if (last_reversal is not None and (last_reversal.bx > 0) == cue.high_right
+                            and _still_exchanging(
+                                last_reversal, cue.hand_y, older, prior, points, cfg,
+                            )):
+                        self.reversal_arc = last_reversal
+                        return cue.label
                     return None
                 if step.first.t <= self.paused_at or not step.continuous:
                     return cue.label
@@ -117,6 +143,58 @@ class MotionPreview:
 
 def _distance(a: Detection, b: Detection) -> float:
     return hypot(a.x - b.x, a.y - b.y)
+
+
+def _still_exchanging(
+    arc: Arc, hand: float, older: tuple[Detection, ...], prior: tuple[Detection, ...],
+    points: list[Detection], cfg: AnalyzeConfig,
+) -> bool:
+    """Require two steps each from the high throw and a separate low return."""
+    crossings = hand_line_crossings(arc, hand)
+    if crossings is None:
+        return False
+    left, right = sorted(arc.x_at(t) for t in crossings)
+    middle = (hand + arc.apex_y()) / 2
+    tol = cfg.resid_tol
+
+    def step(a: Detection, b: Detection) -> bool:
+        if b.frame_idx != a.frame_idx + 1 or b.t <= a.t:
+            return False
+        dx = b.x - a.x
+        expected = arc.bx * (b.t - a.t)
+        if max(a.y, b.y) < middle:
+            # The new position must fit the throw better than a hold.
+            dy = b.y - a.y
+            error = hypot(dx - expected, dy - (arc.y_at(b.t) - arc.y_at(a.t)))
+            return dx * expected > 0 and error < hypot(dx, dy) and all(
+                abs(p.x - arc.x_at(p.t)) <= tol and abs(p.y - arc.y_at(p.t)) <= tol
+                for p in (a, b)
+            )
+        # Require a quick return between these hands, not another ball
+        # moving elsewhere on screen.
+        return (
+            min(a.y, b.y) >= middle and max(a.y, b.y) <= hand + FLOOR_MARGIN
+            and min(a.x, b.x) >= left - tol and max(a.x, b.x) <= right + tol
+            and _distance(a, b) <= min((right - left) / 6, cfg.link_max_dist)
+            and dx * expected < 0 and abs(dx) > abs(expected)
+        )
+
+    high_steps = []
+    low_steps = []
+    for b in prior:
+        if any(step(a, b) for a in older):
+            steps = high_steps if b.y < middle else low_steps
+            steps.extend((b, c) for c in points if step(b, c))
+
+    # A camera shift can move two held balls together. Their vertical
+    # separation must close more like a descending throw than a hold.
+    for a, b in high_steps:
+        fall = arc.y_at(b.t) - arc.y_at(a.t)
+        for p, q in low_steps:
+            closing = (p.y - a.y) - (q.y - b.y)
+            if closing > 0 and abs(closing - fall) < closing:
+                return True
+    return False
 
 
 def _on_arc(p: Detection, arc: Arc, tol: float) -> bool:
@@ -397,18 +475,23 @@ def recent_motion(
         return None
     cues = opposing_motion([pattern], session.arcs, points, cfg).get(pattern.run_number)
     pending = None
+    reversal = False
+    ids = set(run.arc_ids)
+    paths = [a for a in session.arcs if a.id in ids]
+    previous = pattern.flights[-1]
+    if not cues or cues[-1].high_right != (previous.landing_x > previous.launch_x):
+        # The last two returns may confirm a reversal before the newest
+        # high throw lands, even while an older cue remains in the window.
+        newest = max(paths, key=lambda a: a.t_start)
+        ascent = _high_in_progress(newest, previous, pattern.hand_line_y, now, cfg)
+        if ascent is not None:
+            pattern.flights.append(ascent)
+            with_ascent = opposing_motion([pattern], session.arcs, points, cfg).get(pattern.run_number)
+            if with_ascent and with_ascent[-1].last_high_id == newest.id:
+                reversal = bool(cues)
+                cues, pending = with_ascent, newest
     if not cues:
-        # An exchange can finish before its high throw comes down. Try
-        # the newest arc with the same two-return check as a full flight.
-        ids = set(run.arc_ids)
-        pending = max((a for a in session.arcs if a.id in ids), key=lambda a: a.t_start)
-        ascent = _high_in_progress(pending, pattern.flights[-1], pattern.hand_line_y, now, cfg)
-        if ascent is None:
-            return None
-        pattern.flights.append(ascent)
-        cues = opposing_motion([pattern], session.arcs, points, cfg).get(pattern.run_number)
-        if not cues:
-            return None
+        return None
     cue = cues[-1]
     # Keep the actual high flight that witnessed the last return.
     # Another overlapping throw could have a different landing time.
@@ -428,7 +511,6 @@ def recent_motion(
     end = min(flight.landing_t + run.period_s, run.end_t + cfg.link_max_dt, seen + cfg.link_max_dt)
     if now >= end:
         return None
-    paths = [a for a in session.arcs if a.id in run.arc_ids]
     upper.sort(key=lambda d: d.t, reverse=True)
     # After a gap a different high throw can be in view. A high ball
     # going the other way cannot confirm the previous screen direction.
@@ -443,4 +525,5 @@ def recent_motion(
         now, end, cue.high_right, cue.last_high_id, pending,
         hand_y=pattern.hand_line_y, high_step=latest,
         high_y=high, high_speed_x=abs(arc.bx),
+        reversal=reversal,
     )

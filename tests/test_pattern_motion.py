@@ -1,7 +1,7 @@
 """Opposing motion in a replay can support a description without another catch."""
 
 import json
-from math import ceil, floor
+from math import ceil, floor, sin, tau
 
 import pytest
 from typer.testing import CliRunner
@@ -341,6 +341,118 @@ def test_live_motion_only_resumes_in_the_original_direction(mirror, reverse):
         assert not any(labels[195:])
     else:
         assert all(label == direction for label in labels[197:])
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize(("reversal", "stop", "wobble"), [
+    (False, None, 0),
+    (True, None, 0),
+    (True, 195, 0),
+    (True, 195, None),
+    (True, 198, .0015),
+    (True, 201, .0015),
+])
+def test_live_motion_uses_pending_ascent_after_two_reversed_returns(mirror, reversal, stop, wobble):
+    from juggletrack.pipeline.realtime import RealtimeAnalyzer
+    from juggletrack.practice.motion import MotionPreview
+
+    fps, cut, back = 30, 120, 122
+    before = [p for p in sequence(mirror=mirror) if p.frame_idx < cut]
+    # A single reversed exchange followed by more high throws cannot
+    # take over the old cue without the second low return.
+    after = sequence(mirror=not mirror, returns=range(9) if reversal else [0])
+    points = before + [
+        p.model_copy(update={"frame_idx": i, "t": i / fps})
+        for p in after if (i := p.frame_idx - 14 + back) < 222
+    ]
+    if stop is not None and wobble is None:
+        # The high throw continues, but the real return disappears.
+        # A lower ball moving outside the hands cannot stand in for it.
+        remaining = [p for p in points if p.frame_idx > stop]
+        points = [p for p in points if p.frame_idx <= stop]
+        for i in range(stop + 1, 203):
+            points.append(min((p for p in remaining if p.frame_idx == i), key=lambda p: p.y))
+            points.append(Detection(
+                frame_idx=i, t=i / fps, x=.15 - .015 * (i - stop) if mirror
+                else .035 + .015 * (i - stop), y=.64, w=.018, h=.025,
+            ))
+    elif stop is not None:
+        spare = min((p for p in points if p.frame_idx == stop), key=lambda p: p.y)
+        points = [p for p in points if p.frame_idx <= stop] + [
+            spare.model_copy(update={
+                "frame_idx": i, "t": i / fps,
+                "x": spare.x + wobble * (-1)**i, "y": spare.y + wobble * (i % 3 - 1),
+            })
+            for i in range(stop + 1, 222)
+        ]
+    analyzer = RealtimeAnalyzer()
+    analyzer.preview_motion = True
+    preview = MotionPreview()
+    labels = []
+    pending = []
+    for i in range(222):
+        detections = [p for p in points if p.frame_idx == i]
+        t = i / fps
+        state = analyzer.feed(detections, t)
+        cue = analyzer.motion_cue if state.run_active else None
+        labels.append(preview.label(cue, t, detections, analyzer.cfg.analyze))
+        pending.append(cue.pending if cue else None)
+
+    old = "High left, low right" if mirror else "High right, low left"
+    new = "High right, low left" if mirror else "High left, low right"
+    assert labels[cut - 1] == old
+    assert not any(labels[cut + 1:197])
+    if reversal and (stop is None or stop >= 197):
+        assert pending[197] is not None
+        end = 222 if stop is None else stop + 1
+        assert labels[197:end] == [new] * (end - 197)
+    else:
+        end = 197
+    assert not any(labels[end:203 if wobble is None else None])
+
+
+@pytest.mark.parametrize("ramp", [(.0021, -.0021), (.0045, 0, -.0045), None])
+def test_live_motion_distinguishes_camera_shake_from_a_stop(ramp):
+    from juggletrack.pipeline.realtime import RealtimeAnalyzer
+    from juggletrack.practice.motion import MotionPreview
+
+    fps, cut, back, stop = 90, 360, 366, 594
+    points = [p for p in sequence(fps=fps) if p.frame_idx < cut]
+    points += [
+        p.model_copy(update={"frame_idx": i, "t": i / fps})
+        for p in sequence(fps=fps, mirror=True) if (i := p.frame_idx - 42 + back) < stop + 65
+    ]
+    spares = [p for p in points if p.frame_idx == stop]
+    assert len(spares) >= 2
+    analyzer = RealtimeAnalyzer()
+    analyzer.preview_motion = True
+    preview = MotionPreview()
+    for i in range(stop + 65):
+        t = i / fps
+        detections = [p for p in points if p.frame_idx == i]
+        if ramp is None:
+            # A narrower view with the same camera movement on all balls.
+            detections = [
+                p.model_copy(update={"x": .5 + (p.x - .5) * .76 + .0022 * sin(i * tau / 6)})
+                for p in detections
+            ]
+        elif i > stop:
+            jitter = ramp[(i - stop - 1) % len(ramp)]
+            drift = -.0025 * jitter / .0045
+            detections = [
+                p.model_copy(update={
+                    "frame_idx": i, "t": t,
+                    "x": p.x + (jitter if p.y < .53 else -jitter), "y": p.y + drift,
+                })
+                for p in spares
+            ]
+        state = analyzer.feed(detections, t)
+        cue = analyzer.motion_cue if state.run_active else None
+        label = preview.label(cue, t, detections, analyzer.cfg.analyze)
+        if ramp is None and i >= stop:
+            assert label == "High left, low right"
+        elif i > stop:
+            assert label is None
 
 
 @pytest.mark.parametrize("fps", [30, 60])
