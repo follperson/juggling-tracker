@@ -366,6 +366,59 @@ def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, e
         assert arc.t_start < arc.apex_t() < arc.t_end < t
 
 
+@pytest.mark.parametrize("case", ["clear", "nudge", "earlier", "extra", "fall", "hesitation"])
+def test_paired_traces_a_second_fit_starting_just_before_the_peak(case):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=831022)
+    frames = defaultdict(list)
+    for d in sim.detections:
+        if case == "nudge" and d.frame_idx == 593 and d.y < .4:
+            # The same opposing center moves just inside the joint fit tolerance.
+            d = d.model_copy(update={"y": d.y + .00003})
+        if case == "hesitation" and d.frame_idx == 610 and d.x < .45:
+            d = d.model_copy(update={"x": .407, "y": .655})
+        frames[d.frame_idx].append(d)
+
+    # Extra motion outside the two fits can reveal a second approach
+    # before the peak or a fall below the hand before the next throw.
+    if case in ("earlier", "extra", "fall"):
+        if case == "fall":
+            start, end, left, right, visible = 18.95, 20.05, .59, .41, range(607, 610)
+        else:
+            visible = range(565, 569) if case == "earlier" else range(570, 579)
+            start, end, left, right = 18.99, 20.069, .65, .403
+        for i in visible:
+            t = i / 30
+            x = left + (right - left) * (t - start) / (end - start)
+            frames[i].append(Detection(frame_idx=i, t=t, x=x, y=.65 + (t - start) * (t - end)))
+
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    tracker.preview_catches = True
+    reports = []
+    target = sim.catch_times[41]
+
+    def record(event, arc, hand):
+        if abs(event.t - target) < .14:
+            reports.append((frame, event.t))
+
+    tracker.on_catch_confirmed = record
+    pending = []
+    for frame in range(668):
+        tracker.feed(frames[frame], frame / 30)
+        pending.append(sum(abs(t - target) < .14 for t in tracker.pending_catch_times))
+
+    count = 1 if case in ("clear", "nudge") else 2
+    assert pending[605:635] == [2] * 30
+    assert pending[635:647] == [count] * 12
+    assert pending[647:] == [0] * 21
+    assert [i for i, _ in reports] == [647] * count
+    assert [t for _, t in reports] == pytest.approx([20.024438, 20.039944][:count])
+
+
+
 @pytest.mark.parametrize("case", [
     "paired", "default", "second-incoming", "disrupted-rise-before", "disrupted-rise-after",
     "shifted-return", "missing-following-launch",
