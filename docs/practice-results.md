@@ -1451,6 +1451,19 @@ close enough to be the original coming back, so the tracker kept the
 catch. All 72 saves and rethrows kept their confirmation times.
 These are simulated results. Default matching is unchanged.
 
+A brush against the hand can slow a falling ball. Its original path
+can point below the picture while the ball is still visible at the
+side. Paired mode follows the slower fall to the edge. It checks a
+wider strip for a hand or a quick return before withholding the catch.
+If another sliver appears, it must shrink and keep falling along the
+same path.
+
+In 72 simulated slips at 25 fps, false credits fell from 67 to 59.
+All eight corrections came in views without a nearby spare. In those
+views the count went from 14 to 13 and the other catches kept their
+times. The tracker still credited all 36 slips beside a spare. These
+are variations of one exercise, with no measured gain on real footage.
+
 Keep recording after a miss. In the corrected replays, the tracker
 would have credited the miss 1.52 to 1.61 seconds after contact. A shorter
 clip, a slower descent or a wall without visible detail can leave the

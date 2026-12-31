@@ -9,6 +9,7 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
+from juggletrack.analyze import AnalyzeConfig
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.pipeline.realtime import RealtimeConfig
 from juggletrack.types import Arc
@@ -29,7 +30,11 @@ def _passing_patch(samples: list[_Frame], i: int, arc: Arc, x: float, tol: float
     cx, cy = round(x * width), round(y * height)
     # The predicted center may be just outside while the last sliver of
     # the ball is still visible. Require actual border contact in that case.
-    if not (-radius < cx < width + radius and 0 <= cy < height and radius > 0):
+    if not (-radius < cx < width + radius and cy >= 0 and radius > 0):
+        return None
+    # The incoming arc may already be below the picture while a ball
+    # slowed by contact is still descending toward the side.
+    if cy >= height and (slower_y is None or not 0 <= slower_y < 1):
         return None
     # Search both paths together so an intervening prop vetoes a match.
     high = y if slower_y is None else min(y, slower_y)
@@ -301,7 +306,10 @@ def _clear_next_to_spare(
     return False
 
 
-def _stays_out(samples: list[_Frame], start: int, border: slice, duration: float, max_gap: float) -> bool:
+def _stays_out(
+    samples: list[_Frame], start: int, border: slice, duration: float, max_gap: float,
+    *, contrast: float = _CONTRAST,
+) -> bool:
     """A save just outside the picture can return higher up before confirmation."""
     previous = samples[start][0]
     if samples[-1][0] - previous < duration:
@@ -311,7 +319,7 @@ def _stays_out(samples: list[_Frame], start: int, border: slice, duration: float
         if t - previous > max_gap:
             return False
         previous = t
-        if np.count_nonzero(cv2.absdiff(before, image[:, border]) >= _CONTRAST) >= _MIN_AREA:
+        if np.count_nonzero(cv2.absdiff(before, image[:, border]) >= contrast) >= _MIN_AREA:
             return False
     return True
 
@@ -472,6 +480,53 @@ def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: flo
     return False
 
 
+def _late_exit_clears(
+    samples: list[_Frame], i: int, points: list[tuple[float, float, float]],
+    arc: Arc, cfg: AnalyzeConfig, max_gap: float,
+) -> bool:
+    """A fast save can clear the narrow edge strip between two pictures."""
+    height, width = samples[0][1].shape
+    radius = round(cfg.link_max_dist * max(width, height))
+    band = slice(0, 2 * radius) if arc.bx < 0 else slice(-1, -2 * radius - 1, -1)
+    before = samples[0][1][:, band]
+    (t0, _, y0), (t1, x1, y1) = points[-2:]
+    inward = x1 if arc.bx < 0 else 1 - x1
+    # Check the whole reachable band for a second patch or a faint
+    # hand. Allow one shrinking sliver following the measured fall.
+    contrast = _CONTRAST / 4
+    last = i
+    for j in (i, i + 1):
+        t, image = samples[j]
+        if t - t1 > max_gap:
+            return False
+        changed = cv2.absdiff(before, image[:, band]) >= contrast
+        count = np.count_nonzero(changed)
+        if j > i and count < _MIN_AREA:
+            break
+        _, _, boxes, centers = cv2.connectedComponentsWithStats(changed.astype(np.uint8))
+        if len(boxes) == 1:
+            return False
+        patch = 1 + np.argmax(boxes[1:, 4])
+        x, y, w, h, area = boxes[patch]
+        if (x != 0 or y + h >= height or max(w, h) > radius
+                or area < _MIN_AREA or count - area >= _MIN_AREA):
+            return False
+        if j == i:
+            if not (inward * width < w and y <= y1 * height < y + h):
+                return False
+            initial_width, initial_area = w, area
+        else:
+            u, v = (centers[patch] + .5) / (width, height)
+            expected = y1 + (t - t1) * ((y1 - y0) / (t1 - t0) + arc.ay * (t - t0))
+            if (w >= initial_width or area >= initial_area or u >= inward or v <= y1
+                    or abs(v - expected) > cfg.resid_tol
+                    or hypot(u - inward, v - y1) > cfg.link_max_dist):
+                return False
+            last = j
+    # Watch for a delayed return at any height until confirmation.
+    return _stays_out(samples, last, band, cfg.min_duration, max_gap, contrast=contrast)
+
+
 def _slower_exit(points: list[tuple[float, float, float]], arc: Arc, crossing: float,
                  tol: float, min_duration: float) -> bool:
     """A glancing contact can redirect the ball but cannot change gravity."""
@@ -570,6 +625,10 @@ class FallThrough:
                     continue
                 if deflected and not _slower_exit(points, arc, crossing, cfg.resid_tol, cfg.min_duration):
                     return False
+                height = samples[i][1].shape[0]
+                if round(arc.y_at(t) * height) >= height:
+                    if not deflected or not _late_exit_clears(samples, i, points, arc, cfg, max_gap):
+                        return False
                 return (len(points) >= cfg.min_points and t - crossing >= cfg.min_duration
                         and _clear_background(samples, arc, crossing, cfg.resid_tol, points,
                                               wait, max_gap, cfg.link_max_dist))
