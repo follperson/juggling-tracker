@@ -8,7 +8,7 @@ from juggletrack.analyze import AnalyzeConfig, analyze_detections
 from juggletrack.arcs.local_cascade import LocalFlightGroup
 from juggletrack.events.catches import hand_line_crossings, landing_catches, reported_catches
 from juggletrack.pipeline.color_recovery import add_color_runs, uncovered_intervals
-from juggletrack.types import Arc, ColorRecoveredRun, SessionResult
+from juggletrack.types import Arc, ColorRecoveredRun, SessionResult, UncountedPart
 from tests.test_local_cascade import flights
 
 
@@ -42,14 +42,18 @@ def test_separate_visible_run_replays_at_its_own_hand_height():
     assert reopened.drops == base.drops
 
 
-def test_a_recovered_run_is_no_longer_named_as_uncounted():
+@pytest.mark.parametrize("missing", [1, 2])
+def test_a_part_stays_uncounted_until_color_recovery_finds_its_catches(missing):
     cfg = AnalyzeConfig()
     earlier, later = shifted_flights(1., .13), shifted_flights(9., -.08)
-    base = analyze_detections(later, cfg).model_copy(update={"uncounted": [(.8, 3.2), (20., 25.)]})
+    found = analyze_detections(earlier, cfg).runs[0].catches
+    part = UncountedPart(start_t=.8, end_t=3.2, catches=found + missing)
+    other = UncountedPart(start_t=20., end_t=25., catches=6)
+    base = analyze_detections(later, cfg).model_copy(update={"uncounted": [part, other]})
     points = sorted(earlier + later, key=lambda d: d.t)
     improved = add_color_runs(base, points, uncovered_intervals(base, 12.), cfg)
     assert len(improved.runs) == len(base.runs) + 1
-    assert improved.uncounted == [(20., 25.)]
+    assert improved.uncounted == ([other] if missing == 1 else [part, other])
 
 
 def test_covered_flights_or_falling_tracks_cannot_add_catches():

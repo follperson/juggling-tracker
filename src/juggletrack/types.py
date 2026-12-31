@@ -205,6 +205,14 @@ class ColorRecoveredRun(Run):
     hand_line_y: float
 
 
+class UncountedPart(BaseModel):
+    """A part of a recording that shows clearly more catches when it is counted alone."""
+    start_t: float
+    end_t: float
+    # Shown when the part is counted alone.
+    catches: int
+
+
 class SessionResult(BaseModel):
     schema_version: str = SCHEMA_VERSION
     runs: list[ColorRecoveredRun | Run] = Field(default_factory=list)
@@ -214,14 +222,13 @@ class SessionResult(BaseModel):
     catches: list[TimedCatch] | None = None
     # The streaks with enough throws to measure. None when nobody measured them.
     streak_stats: list[StreakStats] | None = None
-    # Start and end in seconds of each part that shows more catches when it is counted alone.
     # None without any.
-    uncounted: list[tuple[float, float]] | None = None
+    uncounted: list[UncountedPart] | None = None
     meta: dict[str, float | int | str] = Field(default_factory=dict)
 
     @model_serializer(mode="wrap")
     def _serialize_session(self, handler: SerializerFunctionWrapHandler) -> dict:
-        """Leave absent streak stats and stretches out, so a result without them is saved as before."""
+        """Leave absent streak stats and uncounted parts out, so a result without them is saved as before."""
         data = handler(self)
         for name in ("streak_stats", "uncounted"):
             if data.get(name, 0) is None:

@@ -8,11 +8,11 @@ from typer.testing import CliRunner
 
 from juggletrack.analyze import AnalyzeConfig, analyze_detections
 from juggletrack.arcs.extract import extract_arcs
-from juggletrack.arcs.uncounted import uncounted_stretches
+from juggletrack.arcs.uncounted import lacks_catches, uncounted_stretches
 from juggletrack.cli import app
 from juggletrack.pipeline.offline import save_detections_jsonl
 from juggletrack.sim import CascadeParams, simulate_cascade
-from juggletrack.types import Arc, SessionResult
+from juggletrack.types import Arc, Run, SessionResult, UncountedPart
 
 FPS = 30.0
 NEAR = CascadeParams()
@@ -46,9 +46,10 @@ def test_the_streak_from_another_place_is_named(first, second):
     dets = _after(a, b)
     result = analyze_detections(dets)
     missing = analyze_detections(a).runs[0]
-    (start, end), = result.uncounted
-    assert start == pytest.approx(max(missing.start_t - 1, 0), abs=.4)
-    assert end == pytest.approx(missing.end_t + 1, abs=.4)
+    part, = result.uncounted
+    assert part.start_t == pytest.approx(max(missing.start_t - 1, 0), abs=.4)
+    assert part.end_t == pytest.approx(missing.end_t + 1, abs=.4)
+    assert part.catches == missing.catches
     assert SessionResult.model_validate_json(result.model_dump_json()).uncounted == result.uncounted
 
 
@@ -61,11 +62,28 @@ def test_a_complete_count_names_nothing(second):
 def test_a_part_that_shows_no_more_alone_is_not_named(monkeypatch):
     dets = _after(_streak(NEAR), _streak(CLOSE, throws=20, seed=2))
     missing, = analyze_detections(dets).uncounted
-    counted = (missing[1] + 1, max(d.t for d in dets) + 1)
+    spans = [(missing.start_t, missing.end_t), (missing.end_t + 1, max(d.t for d in dets) + 1)]
     monkeypatch.setattr("juggletrack.analyze.uncounted_stretches",
-                        lambda flights, result: ([missing, counted] if result.meta["n_detections"] == len(dets)
-                                                 else []))
+                        lambda flights, result: spans if result.meta["n_detections"] == len(dets) else [])
     assert analyze_detections(dets).uncounted == [missing]
+
+
+@pytest.mark.parametrize("alone, shown, lacks", [(3, 0, True), (2, 0, True), (1, 0, False), (16, 15, False),
+                                                 (16, 14, True), (100, 95, False), (100, 94, True)])
+def test_a_part_lacks_catches_from_two_missing_and_more_than_a_twentieth(alone, shown, lacks):
+    run = Run(start_t=5, end_t=9, catches=shown, throws=shown, arc_ids=[0], end_reason="stop")
+    after = run.model_copy(update={"start_t": 12.0, "end_t": 20.0, "catches": 50})
+    assert lacks_catches(UncountedPart(start_t=4, end_t=10, catches=alone), [run, after]) == lacks
+
+
+def test_the_part_is_counted_with_the_given_settings(monkeypatch):
+    dets = _after(_streak(NEAR), _streak(CLOSE, throws=20, seed=2))
+    span = analyze_detections(dets).uncounted[0]
+    strict = AnalyzeConfig(min_arcs=15)
+    monkeypatch.setattr("juggletrack.analyze.uncounted_stretches",
+                        lambda flights, result: ([(span.start_t, span.end_t)]
+                                                 if result.meta["n_detections"] == len(dets) else []))
+    assert analyze_detections(dets, strict).uncounted is None
 
 
 def test_missing_catches_need_values_that_do_not_fit():
@@ -109,26 +127,45 @@ def test_the_count_itself_does_not_change(monkeypatch):
     assert analyze_detections(dets) == named.model_copy(update={"uncounted": None})
 
 
-def test_analyze_says_how_to_count_the_part_alone(tmp_path):
-    video, boxes = tmp_path / "two.mp4", tmp_path / "boxes.jsonl"
-    first = _streak(NEAR)
-    dets = _after(first, _streak(CLOSE, throws=20, seed=2))
-    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (64, 48))
-    for _ in range(max(d.frame_idx for d in dets) + 30):
-        writer.write(np.zeros((48, 64, 3), np.uint8))
-    writer.release()
-    save_detections_jsonl(dets, boxes)
-
-    def run(out, *options):
-        return CliRunner().invoke(app, ["analyze", str(video), "--detections", str(boxes), "--no-overlay",
+@pytest.fixture
+def analyze(tmp_path):
+    """Runs the command on these boxes over a black video. Returns its messages and the saved result."""
+    def run(dets, out, *options):
+        video, boxes = tmp_path / "practice.mp4", tmp_path / "boxes.jsonl"
+        writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (64, 48))
+        for _ in range(max(d.frame_idx for d in dets) + 30):
+            writer.write(np.zeros((48, 64, 3), np.uint8))
+        writer.release()
+        save_detections_jsonl(dets, boxes)
+        done = CliRunner().invoke(app, ["analyze", str(video), "--detections", str(boxes), "--no-overlay",
                                         "--out", str(tmp_path / out), *options])
+        assert done.exit_code == 0, done.output
+        saved = (tmp_path / out / "analysis.json").read_bytes()
+        return " ".join(done.stderr.split()), SessionResult.model_validate_json(saved)
+    return run
 
-    whole = run("whole")
-    assert whole.exit_code == 0, whole.output
-    # Copied as a user would, up to the next space.
-    options = re.search(r"--from-s \S+ --to-s \S+", whole.stderr.replace("\n", " ")).group().split()
-    part = run("part", *options)
-    assert part.exit_code == 0 and "are not in the count" not in part.stderr
-    counted = SessionResult.model_validate_json((tmp_path / "part" / "analysis.json").read_bytes())
-    alone = analyze_detections(first, AnalyzeConfig())
-    assert [r.catches for r in counted.runs] == [r.catches for r in alone.runs]
+
+def _suggested(messages):
+    """The options as a user would copy them, up to the next space."""
+    return [m.split() for m in re.findall(r"--from-s \S+ --to-s \S+", messages)]
+
+
+def test_the_suggested_options_show_the_missing_catches(analyze):
+    dets = _after(_after(_streak(NEAR), _streak(CLOSE, throws=40, seed=2)), _streak(NEAR, throws=17, seed=3))
+    messages, whole = analyze(dets, "whole")
+    parts = _suggested(messages)
+    assert [r.catches for r in whole.runs] == [40] and len(parts) == 2
+    for part, options, catches in zip(whole.uncounted, parts, [14, 17]):
+        messages, alone = analyze(dets, "part", *options)
+        assert _suggested(messages) == [] and [r.catches for r in alone.runs] == [catches]
+        assert part.catches == catches and [float(options[i]) for i in (1, 3)] == [part.start_t, part.end_t]
+
+
+def test_the_suggested_options_stay_within_the_given_times(analyze):
+    dets = _after(_streak(NEAR), _streak(CLOSE, throws=20, seed=2))
+    messages, _ = analyze(dets, "late", "--from-s", "2.25")
+    assert _suggested(messages)[0][1] == "2.25"
+    dets = _after(_streak(CLOSE, throws=20, seed=2), _streak(NEAR))
+    end = f"{max(d.t for d in dets) - .3:.1f}7"
+    messages, _ = analyze(dets, "early", "--to-s", end)
+    assert _suggested(messages)[0][3] == end

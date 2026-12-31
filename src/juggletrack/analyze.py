@@ -21,7 +21,7 @@ from juggletrack.arcs.extract import (
     without_repeats,
     without_shadows,
 )
-from juggletrack.arcs.uncounted import uncounted_stretches
+from juggletrack.arcs.uncounted import lacks_catches, uncounted_stretches
 from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, catch_witness_margin
 from juggletrack.events.catches import derive_events, hand_line_crossings
@@ -31,7 +31,7 @@ from juggletrack.events.handline import estimate_hand_line
 from juggletrack.events.missed import mark_missed_flights
 from juggletrack.events.runs import TOGETHER, segment_runs
 from juggletrack.events.validate import is_drift_cohort
-from juggletrack.types import Arc, Detection, Run, SessionResult
+from juggletrack.types import Arc, Detection, Run, SessionResult, UncountedPart
 
 
 class AnalyzeConfig(BaseModel):
@@ -519,17 +519,6 @@ def _remove_split_descents(
     return candidate
 
 
-def _more_catches_alone(
-    dets: list[Detection], start: float, end: float, result: SessionResult,
-    cfg: AnalyzeConfig, join_short_falls: bool,
-) -> bool:
-    """Whether this part of the recording shows more catches when it is counted alone."""
-    part = [d for d in dets if start <= d.t < end]
-    alone = analyze_detections(part, cfg, join_short_falls=join_short_falls)
-    shown = sum(run.catches for run in result.runs if run.start_t < end and run.end_t > start)
-    return sum(run.catches for run in alone.runs) > shown
-
-
 def analyze_detections(
     dets: list[Detection], config: AnalyzeConfig | None = None, *, whole_recording: bool = True,
     recover_merged_flights: bool = True, rejected_parallel: list[Arc] | None = None,
@@ -684,8 +673,10 @@ def analyze_detections(
     result.meta["n_detections"] = len(raw)
     result.meta["n_detections_clustered"] = len(dets)
     if whole_recording and recover_merged_flights:
-        result.uncounted = [
-            (start, end) for start, end in uncounted_stretches(before_gravity, result)
-            if _more_catches_alone(raw, start, end, result, cfg, join_short_falls)
-        ] or None
+        parts = []
+        for start, end in uncounted_stretches(before_gravity, result):
+            alone = analyze_detections([d for d in raw if start <= d.t < end], cfg,
+                                       join_short_falls=join_short_falls)
+            parts.append(UncountedPart(start_t=start, end_t=end, catches=sum(r.catches for r in alone.runs)))
+        result.uncounted = [part for part in parts if lacks_catches(part, result.runs)] or None
     return result

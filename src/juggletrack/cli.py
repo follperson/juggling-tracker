@@ -516,11 +516,12 @@ def analyze(
             "free below your hands.",
             err=True,
         )
-    for start, end in session.uncounted or []:
+    for number, part in enumerate(session.uncounted or [], 1):
         typer.echo(
-            f"Some throws between {start:.1f}s and {end:.1f}s are not in the count, because their paths "
-            "do not fit the rest of the recording. To count this part alone, add "
-            f"--from-s {start:.1f} --to-s {end:.1f} and a new output directory such as --out part.",
+            f"If you were juggling between {part.start_t:g}s and {part.end_t:g}s, catches can be missing from "
+            "the count, because the paths there do not fit the rest of the recording. To count this part "
+            f"alone, add --from-s {part.start_t:g} --to-s {part.end_t:g} and a new output directory such as "
+            f"--out part{number}.",
             err=True,
         )
     if left := first_leaving_throws(analysed):

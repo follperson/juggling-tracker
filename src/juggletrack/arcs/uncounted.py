@@ -13,7 +13,7 @@ import numpy as np
 from juggletrack.arcs.extract import _GRAVITY_BAND, _shared_gravity
 from juggletrack.events.catches import derive_events, landing_catches
 from juggletrack.events.handline import estimate_hand_line
-from juggletrack.types import Arc, SessionResult
+from juggletrack.types import Arc, Run, SessionResult, UncountedPart
 
 # Someone who moves the camera or walks to another place needs at least this long.
 _PAUSE_S = 2.5
@@ -50,6 +50,16 @@ def _with_gravity(arcs: list[Arc], gravity: float) -> list[Arc]:
 
 def _catches(arcs: list[Arc], hand_line: float) -> int:
     return len(derive_events(arcs, hand_line)[1])
+
+
+def _clearly_more(most: int, shown: int) -> bool:
+    return most - shown > max(1, _MAX_MISSING * most)
+
+
+def lacks_catches(part: UncountedPart, runs: list[Run]) -> bool:
+    """Whether ``runs`` show clearly fewer catches than this part does alone."""
+    return _clearly_more(part.catches, sum(
+        run.catches for run in runs if run.start_t < part.end_t and run.end_t > part.start_t))
 
 
 def _between_pauses(throws: list[Arc], result: SessionResult) -> list[tuple[float, float]]:
@@ -91,6 +101,6 @@ def uncounted_stretches(flights: list[Arc], result: SessionResult) -> list[tuple
         possible = _catches(_with_gravity(here, gravity), result.hand_line_y)
         counted = sum(first <= t < last for t in caught)
         most = _catches(own, estimate_hand_line(own))
-        if most - max(counted, possible) > max(1, _MAX_MISSING * most):
+        if _clearly_more(most, max(counted, possible)):
             uncounted.append((round(max(start - _MARGIN_S, 0.), 1), round(end + _MARGIN_S, 1)))
     return uncounted
