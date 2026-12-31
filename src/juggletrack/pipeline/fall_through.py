@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import deque
 from math import hypot
 from statistics import median
+from typing import NamedTuple
 
 import cv2
 import numpy as np
@@ -196,6 +197,110 @@ def _separate_spare(
     return _fixed_texture(samples, obscured=2 if left else 3)
 
 
+class _Silhouette(NamedTuple):
+    """Normalized center and pixel bounds, measured inward from the frame edge."""
+
+    u: float
+    v: float
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+
+def _clear_next_to_spare(
+    samples: list[_Frame], descent: list[tuple[float, float, float]],
+    side: slice, top: int, bottom: int, max_dist: float,
+) -> bool:
+    """Resolve a clipped exit when the next frame already shows a clear border."""
+    if len(descent) < 3:
+        return False
+    before = samples[0][1]
+    height, width = before.shape
+    radius = round(max_dist * max(width, height))
+    start_row = max(0, int(descent[-3][2] * height) - radius)
+    left = side.start == 0
+    band = slice(0, 3 * radius) if left else slice(-1, -3 * radius - 1, -1)
+    band_width = len(range(width)[band])
+
+    def silhouettes(image: np.ndarray, start: int) -> list[_Silhouette]:
+        dark = cv2.subtract(before[start:, band], image[start:, band])
+        _, _, boxes, centers = cv2.connectedComponentsWithStats((dark >= _CONTRAST).astype(np.uint8))
+        return [_Silhouette((u + .5) / width, (start + v + .5) / height,
+                            x, start + y, x + w, start + y + h)
+                for (x, y, w, h, area), (u, v) in zip(boxes[1:], centers[1:])
+                if area >= _MIN_AREA]
+
+    def compact(patch: _Silhouette) -> bool:
+        return max(patch.right - patch.left, patch.bottom - patch.top) <= radius
+
+    def interior(patch: _Silhouette, start: int) -> bool:
+        return patch.left > 0 and patch.right < band_width and patch.top > start and compact(patch)
+
+    first = next(i for i, (t, _) in enumerate(samples) if t == descent[-3][0])
+    contact = first + 2
+    after = samples[contact + 1:]
+    if len(after) < 3:
+        return False
+    spares: list[tuple[float, _Silhouette]] = []
+    edges: list[_Silhouette] = []
+    for (t, image), (point_t, x, y) in zip(samples[first:contact + 1], descent[-3:], strict=True):
+        patches = silhouettes(image, start_row)
+        tx, ty = (x if left else 1 - x) * width, y * height
+        if len(patches) != 2 or t != point_t:
+            return False
+        fall, spare = sorted(patches, key=lambda p: p.left)
+        if not (fall.left <= tx < fall.right and fall.top <= ty < fall.bottom):
+            return False
+        if spare.left <= fall.right or not compact(fall) or not interior(spare, start_row):
+            return False
+        spares.append((t, spare))
+        edges.append(fall)
+
+    earlier_t, exit_t, clear_t = samples[contact - 1][0], samples[contact][0], after[0][0]
+    # Extrapolate the inner boundary. The clipped centroid drifts away
+    # from the true center as the silhouette shrinks.
+    old_edge, clipped_edge = edges[-2:]
+    if (edges[0].left == 0 or old_edge.left == 0 or clipped_edge.left != 0
+            or clipped_edge.right * (exit_t - earlier_t)
+            >= (old_edge.right - clipped_edge.right) * (clear_t - exit_t)):
+        return False
+
+    strip = np.s_[top:bottom, side]
+    if np.count_nonzero(cv2.absdiff(before[strip], after[0][1][strip]) >= _CONTRAST / 4) >= _MIN_AREA:
+        return False
+
+    _, exit_x, exit_y = descent[-1]
+    exit_u = exit_x if left else 1 - exit_x
+    (_, earlier), (_, last) = spares[-2:]
+    if hypot(last.u - earlier.u, last.v - earlier.v) > max_dist:
+        return False
+    # The earliest joint sighting corroborates two props. From the next
+    # sighting onward link the spare through every frame past clearance.
+    for i, (t, image) in enumerate(after):
+        (prior_t, prior), (last_t, last) = spares[-2:]
+        patches = silhouettes(image, 0)
+        if not patches:
+            if i < 2:
+                return False
+            speed = (last.top - prior.top) / (last_t - prior_t)
+            # Disappearance is evidence only if the whole silhouette can
+            # leave below the picture. Any later arrival breaks the proof.
+            return (last.top + speed * (t - last_t) >= height
+                    and not any(silhouettes(im, 0) for _, im in after[i + 1:])
+                    and _fixed_texture(samples, obscured=2 if left else 3))
+        if len(patches) != 1:
+            return False
+        spare = patches[0]
+        if (not interior(spare, 0) or spare.v <= last.v
+                or hypot(spare.u - last.u, spare.v - last.v) > max_dist):
+            return False
+        if i == 0 and hypot(spare.u - exit_u, spare.v - exit_y) <= max_dist:
+            return False
+        spares.append((t, spare))
+    return False
+
+
 def _stays_out(samples: list[_Frame], start: int, border: slice, duration: float, max_gap: float) -> bool:
     """A save just outside the picture can return higher up before confirmation."""
     previous = samples[start][0]
@@ -337,7 +442,15 @@ def _clear_background(samples: list[_Frame], arc: Arc, crossing: float, tol: flo
                 return True
             if not _separate_spare(history, points, side, top, row + bottom, max_dist,
                                    clipped=not obstructed):
-                return False
+                if obstructed:
+                    return False
+                # Require later images to rule out an extra ball separating
+                # from the tracked spare after the edge clears.
+                early = [(when, im) for when, im in history if when <= crossing]
+                border = slice(0, r) if arc.bx < 0 else slice(-r, None)
+                return (len(early) >= 2 and _fixed_texture(early)
+                        and _stays_out(samples, i, border, 2 * wait, max_gap)
+                        and _clear_next_to_spare(samples, points, side, top, row + bottom, max_dist))
             first = points[-3][0]
             if obstructed and _fixed_texture([(t, im) for t, im in history if t <= first]):
                 return True
