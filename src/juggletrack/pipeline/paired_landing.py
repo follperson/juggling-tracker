@@ -1,8 +1,9 @@
-"""Live color evidence for paired landings and low saves."""
+"""Live color evidence for paired landings, low saves and slips."""
 from __future__ import annotations
 
 from collections import defaultdict, deque
 from itertools import pairwise
+from math import hypot
 
 import cv2
 import numpy as np
@@ -12,8 +13,9 @@ from juggletrack.arcs.extract import dedup_parallel_arcs
 from juggletrack.arcs.fit import SupportedArc, fit_arc, record_members
 from juggletrack.events.catches import hand_line_crossings
 from juggletrack.pipeline.fall_through import FallThrough
-from juggletrack.pipeline.realtime import RealtimeConfig
-from juggletrack.types import Arc, Detection, SessionResult
+from juggletrack.pipeline.held_slip import slip_time
+from juggletrack.pipeline.realtime import RealtimeConfig, _CatchObservation
+from juggletrack.types import Arc, Detection, DropEvent, SessionResult
 
 # OpenCV half-degree hue units, as in single-ball registration. Reserve a
 # sentinel for pixels that are too dark or achromatic to supply evidence.
@@ -123,6 +125,91 @@ class PairedLanding:
         while (self.history[0][0] < t - self.config.window_s
                or len(self.history) * hue.nbytes > 32 * 1024**2):
             self.history.popleft()
+
+    def slipped(
+        self, fall: SupportedArc, catches: list[_CatchObservation], raw: list[Detection], floor: float,
+    ) -> DropEvent | None:
+        """Count a separate floor loss only after a confirmed, held reception."""
+        cfg = self.config.analyze
+        top = fall.apex_t()
+        if (not fall.t_start < top < fall.t_end
+                or abs(fall.y_at(fall.t_end) - floor) > cfg.link_max_dist):
+            return None
+        nearby = [c for c in catches if abs(c.event.t - fall.t_start) <= cfg.link_max_dt
+                  and hypot(c.event.x - fall.x_at(top), c.hand_line - fall.y_at(top)) <= cfg.link_max_dist]
+        if len(nearby) != 1:
+            return None
+        contact = nearby[0]
+        arc = contact.arc
+        # The turn must still link to the last observed point of the
+        # incoming flight. A later apex can be a separate low toss.
+        if not isinstance(arc, SupportedArc) or abs(top - arc.t_end) > cfg.link_max_dt:
+            return None
+        # Require another reception at the raised hand. A juggler
+        # setting down the last ball need not have lost control.
+        if not any(
+            c.event.t > fall.t_end and abs(c.event.x - contact.event.x) <= cfg.link_max_dist
+            and abs(c.hand_line - contact.hand_line) <= cfg.link_max_dist for c in catches
+        ):
+            return None
+        path = self._through_hold(arc, raw)
+        if not path or not fall._members.issubset({(p.t, p.x, p.y) for p in path}):
+            return None
+        t = slip_time([p for p in path if p.t >= contact.event.t], fall, arc.ay, floor, cfg)
+        if t is None:
+            return None
+        return DropEvent(t=t, x=fall.x_at(t), arc_id=fall.id, signals=["floor_descent", "bounce"])
+
+    def _through_hold(self, arc: SupportedArc, raw: list[Detection]) -> list[Detection]:
+        """Follow the same color every frame. A gap or a competing ball breaks the link."""
+        # Establish the hue before contact, so a spare replacing the
+        # incoming ball on its last observation also breaks the match.
+        start = max((p for p in raw if arc.apex_t() < p.t < arc.t_end
+                     and (p.t, p.x, p.y) in arc._members), key=lambda p: p.t, default=None)
+        if start is None:
+            return []
+        frames: dict[int, list[Detection]] = defaultdict(list)
+        for p in raw:
+            if p.t >= start.t and p.confidence > 0:
+                frames[p.frame_idx].append(p)
+        if not frames:
+            return []
+        first = min(frames)
+        count = self.frame_idx - first + 1
+        if not 2 <= count <= len(self.history):
+            return []
+        samples = list(self.history)[-count:]
+        max_gap = min(self.config.analyze.link_max_dt,
+                      1.5 * float(np.median(np.diff([t for t, _ in samples]))))
+        x, y = start.x, start.y
+        path: list[Detection] = []
+        for i, (t, image) in enumerate(samples, first):
+            boxes = frames[i]
+            near = [p for p in boxes if hypot(p.x - x, p.y - y) <= self.config.analyze.link_max_dist]
+            if len(near) != 1:
+                return []
+            p = near[0]
+            if (abs(p.t - t) > .001 or not (0 <= p.x < 1 and 0 <= p.y < 1)
+                    or any(q is not p and _overlaps(p, q) for q in boxes)
+                    or path and not 0 < p.t - path[-1].t <= max_gap):
+                return []
+            h, w = image.shape
+            x, y = p.x, p.y
+            hue = int(image[int(y * h), int(x * w)])
+            if p.t <= arc.t_end and (p.t, p.x, p.y) not in arc._members:
+                return []
+            if not path:
+                color = hue
+            if hue == _UNKNOWN or _distance(hue, color) > _BAND:
+                return []
+            for q in boxes:
+                if q is p or not (0 <= q.x < 1 and 0 <= q.y < 1):
+                    continue
+                other = int(image[int(q.y * h), int(q.x * w)])
+                if other != _UNKNOWN and _distance(other, color) <= _BAND:
+                    return []
+            path.append(p)
+        return path
 
     def lifted(self, arc: SupportedArc, miss: float, raw: list[Detection], floor: float) -> bool:
         """Check one suspected miss from the descent through the confirmation frame."""

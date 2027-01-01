@@ -697,6 +697,8 @@ def run_live(
             analyzer.check_fall = paired.fall.continues
         if check_floor_y is not None:
             analyzer.check_lift = partial(paired.lifted, floor=check_floor_y)
+            if analyzer.cfg.catch_matching in ("flight", "paired"):
+                analyzer.check_slip = partial(paired.slipped, floor=check_floor_y)
     color = None
     if recovery_profiles:
         from juggletrack.pipeline.live_color import LiveColorRecovery

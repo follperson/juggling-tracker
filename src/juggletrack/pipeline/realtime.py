@@ -283,6 +283,9 @@ class RealtimeAnalyzer:
         self._paired_decisions: list[Arc] = []
         self._saved_lifts: dict[frozenset[tuple[float, float, float]], float] = {}
         self.check_lift: Callable[[SupportedArc, float, list[Detection]], bool] | None = None
+        self.check_slip: Callable[
+            [SupportedArc, list[_CatchObservation], list[Detection]], DropEvent | None
+        ] | None = None
         self.check_fall: Callable[[Arc, float], bool] | None = None
         self.check_parallel: Callable[[SessionResult, Arc], Arc | None] | None = None
         self.on_catch_confirmed: Callable[[CatchEvent, Arc, float], None] | None = None
@@ -555,6 +558,23 @@ class RealtimeAnalyzer:
             d for d in ema_session.drops
             if d.arc_id is None or d.arc_id not in truncated_ids
         ]
+
+        # A ball that comes to rest in the hand before slipping can
+        # leave a separate low fit outside the segmented run.
+        if self.check_slip and not drops:
+            possible = []
+            for arc in session.arcs:
+                if (isinstance(arc, SupportedArc) and arc.id not in run_arc_ids
+                        and arc.id not in truncated_ids):
+                    slip = self.check_slip(arc, self._issued_flights["catch"], self._buffer)
+                    if slip is not None and not any(
+                        arc.t_start - self.cfg.event_match_tol <= old.t <= arc.t_end
+                        and abs(slip.x - old.x) <= self.cfg.analyze.link_max_dist
+                        for old, _ in self._issued_drops
+                    ):
+                        possible.append(slip)
+            if len(possible) == 1:
+                drops.extend(possible)
 
         if self.capture_drop_candidates:
             self._analysis_sequence += 1

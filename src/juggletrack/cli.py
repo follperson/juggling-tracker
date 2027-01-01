@@ -1766,7 +1766,8 @@ def live(
     ),
     check_floor_y: float | None = typer.Option(
         None, min=0, max=1,
-        help="Experimental low save check for colored balls. Enter the height of a resting ball's "
+        help="Experimental check for low saves and slips after a catch with colored balls. "
+             "Enter the height of a resting ball's "
              "center on the floor as a fraction from the top.",
     ),
     check_framing: bool = typer.Option(
