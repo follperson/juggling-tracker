@@ -1669,6 +1669,26 @@ the video and detections belong together. The rolling hue maps take up to
 history and footage that ends before the streak closes can prevent recovery.
 The default remains `flight`.
 
+### When a missed catch falls through the bottom of the picture
+
+With a steady camera and a distinct ball color, `live --catch-matching paired`
+can withhold a catch if the ball glances off the hand and falls out of view.
+The color must stay visible along a single falling path to the bottom edge
+and stay out through confirmation. A moving hand, a second patch of the same
+color or a ball coming back into view can rule out the correction. A save
+below the camera or a hidden exchange of identical balls can still fool it.
+
+In a simulated 30 fps video this removed one false catch, from 56 to 55.
+With identical detections and a different ball falling while the juggler
+held the first, all 56 remained. The next ten catches after pickup kept
+their estimates and confirmation times.
+
+In 24 more simulations at 24–60 fps, all ten false credits remained. In a
+follow-up at 30 fps, false credits fell from 20 to 17 in 32 simulations.
+Matched controls kept all 30 credited holds and still missed 26. These
+tests used rendered video with supplied detections. The change adds no
+drop, leaves the default `flight` mode alone and needs testing on jugglers.
+
 ### When the ball falls out of the side of the picture
 
 A throw can look complete to the detector even as the juggler watches the

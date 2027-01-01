@@ -12,7 +12,7 @@ from juggletrack.analyze import _events_from_arcs
 from juggletrack.arcs.extract import dedup_parallel_arcs
 from juggletrack.arcs.fit import SupportedArc, fit_arc, record_members
 from juggletrack.events.catches import hand_line_crossings
-from juggletrack.pipeline.fall_through import FallThrough
+from juggletrack.pipeline.fall_through import FallThrough, bottom_exit
 from juggletrack.pipeline.held_slip import slip_time
 from juggletrack.pipeline.realtime import RealtimeConfig, _CatchObservation
 from juggletrack.types import Arc, Detection, DropEvent, SessionResult
@@ -125,6 +125,37 @@ class PairedLanding:
         while (self.history[0][0] < t - self.config.window_s
                or len(self.history) * hue.nbytes > 32 * 1024**2):
             self.history.popleft()
+
+    def fell_through(self, arc: Arc, crossing: float) -> bool:
+        """A side exit can use contrast alone. A bottom exit needs the incoming color."""
+        if self.fall.continues(arc, crossing):
+            return True
+        cfg = self.config.analyze
+        if (not isinstance(arc, SupportedArc) or not arc.t_start < arc.apex_t() < crossing
+                or not crossing <= arc.t_end < crossing + cfg.min_duration):
+            return False
+        # Sample an actual center on the incoming flight, before a second
+        # ball at the hand could supply the last points on the fit.
+        start = crossing - cfg.min_duration
+        anchors = sorted(p for p in arc._members if start <= p[0] < crossing)
+        if len(anchors) < 2 or len({t for t, _, _ in anchors}) != len(anchors):
+            return False
+        first, x, y = anchors[0]
+        samples = [(t, image) for t, image in self.history if t >= first - .001]
+        if not samples or abs(samples[0][0] - first) > .001 or not (0 <= x < 1 and 0 <= y < 1):
+            return False
+        image = samples[0][1]
+        h, w = image.shape
+        color = int(image[int(y * h), int(x * w)])
+        if color == _UNKNOWN:
+            return False
+        colors = np.zeros(256, dtype=np.uint8)
+        colors[np.arange(color - _BAND, color + _BAND + 1) % 180] = 1
+        for t, u, v in anchors[1:]:
+            frame = next((im for when, im in samples if abs(when - t) <= .001), None)
+            if frame is None or not (0 <= u < 1 and 0 <= v < 1) or not colors[frame[int(v * h), int(u * w)]]:
+                return False
+        return bottom_exit(samples, self.fall.frames, colors, arc, crossing, cfg)
 
     def slipped(
         self, fall: SupportedArc, catches: list[_CatchObservation], raw: list[Detection], floor: float,

@@ -713,7 +713,7 @@ def run_live(
         paired = PairedLanding(analyzer.cfg)
         if use_paired:
             analyzer.check_parallel = paired.recover
-            analyzer.check_fall = paired.fall.continues
+            analyzer.check_fall = paired.fell_through
         if check_floor_y is not None:
             analyzer.check_lift = partial(paired.lifted, floor=check_floor_y)
             if analyzer.cfg.catch_matching in ("flight", "paired"):
