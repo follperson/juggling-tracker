@@ -374,8 +374,8 @@ def test_live_motion_clears_the_old_direction_before_confirming_a_reversal(mirro
     old = "High left, low right" if mirror else "High right, low left"
     new = "High right, low left" if mirror else "High left, low right"
     assert labels[cut - 1] == old
-    assert not any(labels[cut + 6:cut + 49])
-    assert labels[cut + 49:cut + 65] == [new] * 16
+    assert not any(labels[cut + 6:cut + 39])
+    assert labels[cut + 39:cut + 65] == [new] * 26
 
 
 @pytest.mark.parametrize("mirror", [False, True])
@@ -395,8 +395,8 @@ def test_live_motion_clears_after_a_lone_reversed_launch(mirror):
     assert labels[cut - 1] == old
     # Only the reversed throw is visible. Wait for two low returns
     # before describing the new direction.
-    assert not any(labels[cut + 21:cut + 148])
-    assert labels[cut + 148:] == [new] * 32
+    assert not any(labels[cut + 21:cut + 128])
+    assert labels[cut + 128:] == [new] * 52
 
 
 @pytest.mark.parametrize("gap", [True, False])
@@ -537,6 +537,8 @@ def test_live_motion_waits_for_a_low_return_before_withdrawing(spare):
 @pytest.mark.parametrize(("reversal", "stop", "wobble"), [
     (False, None, 0),
     (True, None, 0),
+    (True, 188, .0015),
+    (True, 192, .0015),
     (True, 195, 0),
     (True, 195, None),
     (True, 198, .0015),
@@ -591,14 +593,50 @@ def test_live_motion_uses_pending_ascent_after_two_reversed_returns(mirror, reve
     old = "High left, low right" if mirror else "High right, low left"
     new = "High right, low left" if mirror else "High left, low right"
     assert labels[cut - 1] == old
-    assert not any(labels[cut + 1:197])
-    if reversal and (stop is None or stop >= 197):
-        assert pending[197] is not None
+    # The second return has already crossed when the early cue appears.
+    # In the gap before the next return the high throw still has to move.
+    first = 186
+    assert not any(labels[cut + 1:first])
+    end = first
+    if reversal:
+        assert pending[first] is not None
         end = 222 if stop is None else stop + 1
-        assert labels[197:end] == [new] * (end - 197)
-    else:
-        end = 197
+        assert labels[first:end] == [new] * (end - first)
     assert not any(labels[end:203 if wobble is None else None])
+
+
+@pytest.mark.parametrize("delay", [1, 2])
+def test_live_motion_follows_a_reversal_through_a_longer_dwell(delay):
+    points = [p for p in sequence() if p.frame_idx < 120]
+    # The third low return leaves the hand a little late. The high
+    # ball is still following the same flight across the gap.
+    high = sequence(mirror=True, returns=[])
+    for p in sequence(mirror=True):
+        i = p.frame_idx - 14 + 122
+        if 195 <= i <= 208 and p not in high:
+            i += delay
+        points.append(p.model_copy(update={"frame_idx": i, "t": i / 30}))
+    labels = _live_directions(points, 30, 210)
+    assert labels[186:] == ["High left, low right"] * 24
+
+
+def test_live_motion_does_not_resume_on_a_level_pan_at_the_apex():
+    points = [p for p in sequence() if p.frame_idx < 120]
+    points.extend(
+        p.model_copy(update={"frame_idx": i, "t": i / 30})
+        for p in sequence(mirror=True) if (i := p.frame_idx - 14 + 122) <= 191
+    )
+    # A held ball pans at the throw's horizontal speed. At frame 194
+    # the last step alone also agrees with the fitted vertical travel.
+    held = points[-1]
+    points.extend(
+        held.model_copy(update={
+            "frame_idx": i, "t": i / 30, "x": held.x - .36 * (i - 191) / 29,
+        }) for i in range(192, 202)
+    )
+    labels = _live_directions(points, 30, 202)
+    assert labels[191] == "High left, low right"
+    assert not any(labels[192:])
 
 
 @pytest.mark.parametrize("ramp", [(.0021, -.0021), (.0045, 0, -.0045), None])

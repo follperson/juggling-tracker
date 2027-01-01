@@ -2394,18 +2394,31 @@ not establish accuracy on new performers.
 
 ### Showing the new direction before the high throw lands
 
-After a short interruption, the tracker could wait until the next
-high throw landed to show that the juggler had reversed direction.
-With `live --pattern-motion`, it can now use a high throw still in
-flight after two distinct low returns. For this early cue, both the
-high ball and a lower ball must keep moving in opposite directions.
-This helps the preview stay blank when the juggler stops.
+When a juggler reverses the high and low throws, the low ball can
+be in the hand just as the high ball crosses the top. Previously
+`live --pattern-motion` waited for another low throw to move before
+showing the new direction. After two distinct low returns cross,
+the preview can now follow the high throw through that gap. It
+checks two consecutive steps against the flight and waits at most
+one beat for the next launch. The cue describes recent motion on
+screen. It does not name an exact pattern or change the catch count.
 
-In a simulated switch at 30 fps, the new direction first stayed
-visible for half a second starting 2.50 s after the restart, down
-from 2.70 s. With only one low return, the preview stayed blank.
-This describes motion on screen. It does not identify an exact
-pattern or change the catch count.
+In 32 simulated switches, the correct direction stayed visible for
+at least half a second starting 0.32–0.38 s earlier. Median time
+fell from 2.48 to 2.13 s for 16 switches starting at launch and
+from 1.67 to 1.34 s for 16 first seen in flight. The same 264 of
+7,560 frames still showed the old direction. All 392 catch
+confirmations kept their original timing.
+
+The cue can blink. In 32 more simulations with a faster, varying
+rhythm, the sustained label started 0.09–0.11 s earlier. In all
+32 it first appeared briefly, went blank for one or two frames,
+then stayed on. Fresh starts were unchanged. With up to one pixel
+of jitter in eight other simulations, the sustained label arrived
+only 0.02–0.05 s earlier. A level camera pan can match a throw for
+one frame at its apex. The familiar recording still had no cue on
+the 26 marked mixed-height frames. Faster recognition on new
+performers remains unverified.
 
 ### Clearing the old direction during a switch
 
