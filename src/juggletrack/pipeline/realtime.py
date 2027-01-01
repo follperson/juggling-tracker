@@ -1490,8 +1490,18 @@ class RealtimeAnalyzer:
         others = [o.arc for o in flights if isinstance(o.arc, SupportedArc)
                   and o.arc.t_start < o.arc.apex_t() < o.arc.t_end
                   and abs(o.event.x - x) > cfg.link_max_dist]
+        # A hand can dip between the last observation of the descent and
+        # the first point of the next throw. Only retry a release that
+        # fails the ordinary point-to-point check in _single_return.
+        beat = full.event.t - max(o.event.t for o in history)
+        dip = False
+        if throws and not (crossed or peak or overshoot):
+            first = next((d for d in self._buffer if end < d.t < end + beat and d.confidence > 0
+                          and hypot(d.x - x, d.y - y) <= cfg.link_max_dist), None)
+            dip = (first is not None and first.y > full.hand_line
+                   and hypot(first.x - x, first.y - y) > cfg.resid_tol)
         following = None
-        if overshoot:
+        if overshoot or dip:
             # The next throw toward this hand is already rising. Wait for
             # its own landing so its first samples cannot hide a second ball.
             behind = [o.arc for o in flights if isinstance(o.arc, SupportedArc) and o.arc._members
@@ -1501,7 +1511,7 @@ class RealtimeAnalyzer:
             if len(behind) != 1:
                 return False
             following = behind[0]
-        trace = peak or overshoot
+        trace = peak or overshoot or dip
         if crossed or trace:
             other = self._crossing_centers(
                 others, whole, tail, centers, history if trace else None, following,
@@ -1531,7 +1541,6 @@ class RealtimeAnalyzer:
 
         # Before the next beat, see a single launch from this hand.
         # Preserve both reports if another ball could have arrived there.
-        beat = full.event.t - max(o.event.t for o in history)
         if trace and throws:
             # The release check only considers centers within linking
             # distance. A fall can reappear below the hand beyond it.
@@ -1539,7 +1548,10 @@ class RealtimeAnalyzer:
                    and hypot(d.x - x, d.y - y) > cfg.link_max_dist
                    for d in self._buffer):
                 return False
-            return self._single_return(fragment, full, throws, path[-1], beat, crossed=True)
+            return self._single_return(
+                fragment, full, throws, path[-1], beat, crossed=True,
+                landing_x=full.event.x if dip else None,
+            )
         return self._single_return(fragment, full, flights, path[-1], beat, crossed)
 
     def _single_return(

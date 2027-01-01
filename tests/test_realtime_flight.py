@@ -366,17 +366,24 @@ def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, e
         assert arc.t_start < arc.apex_t() < arc.t_end < t
 
 
+@pytest.mark.parametrize("seed, last, cutoff, correction, single, restart, stop", [
+    # Long fit overshoots the hand before the descent ends.
+    (831070, 462, 495, 494, 15.515945, 15.515017, 15.515254),
+    # First release point sits below the landing. The rise crosses back
+    # through the same spot, before the rethrow itself has landed.
+    (831078, 463, 502, 500, 15.530241, 15.529285, 15.530305),
+])
 @pytest.mark.parametrize("case", [
     "single", "restart", "stop", "default", "prior_ball", "fall", "missing_landing", "missing_return",
 ])
-def test_paired_traces_one_descent_when_the_long_fit_overshoots(case):
+def test_paired_traces_one_descent_through_the_return(
+    case, seed, last, cutoff, correction, single, restart, stop,
+):
     from collections import defaultdict
 
     from juggletrack.sim import simulate_cascade
 
-    # The long fit passes the hand too soon. Its last four samples are
-    # on a second fit, interleaved with it since just after the peak.
-    sim = simulate_cascade(n_throws=60, noise=.008, seed=831070)
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=seed)
     target = sim.catch_times[31]
     frames = defaultdict(list)
     for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
@@ -411,10 +418,11 @@ def test_paired_traces_one_descent_when_the_long_fit_overshoots(case):
             reports.append((frame, event.t, arc.t_start, arc.t_end))
 
     tracker.on_catch_confirmed = record
-    pending, progress = [], []
-    for frame in range(496 if case == "stop" else 518):
+    pending, progress, confirmed = [], [], []
+    for frame in range(cutoff + 1 if case == "stop" else 518):
         state = tracker.feed(frames[frame], frame / 30)
         pending.append(sum(abs(t - target) < .14 for t in tracker.pending_catch_times))
+        confirmed.append(state.catches_total)
         progress.append(state.catches_total + len(tracker.pending_catch_times))
     tracker.finalize()
 
@@ -422,13 +430,19 @@ def test_paired_traces_one_descent_when_the_long_fit_overshoots(case):
         assert len(reports) == 2
         return
     # Retain the same apex-spanning trajectory and its confirmation clock.
-    issue = 495 if case == "stop" else 512
-    estimate = {"stop": 15.515254, "restart": 15.515017, "single": 15.515945}[case]
+    issue = cutoff if case == "stop" else 512
+    estimate = {"stop": stop, "restart": restart, "single": single}[case]
     assert len(reports) == 1
-    assert reports[0] == pytest.approx((issue, estimate, 434 / 30, 462 / 30))
-    assert pending[493] == 2
-    assert pending[494:issue] == [1] * (issue - 494)
-    assert progress[493:issue + 1] == sorted(progress[493:issue + 1])
+    assert reports[0] == pytest.approx((issue, estimate, 434 / 30, last / 30))
+    assert pending[correction - 1] == 2
+    assert pending[correction:issue] == [1] * (issue - correction)
+    # In the dip case the extra hint disappears before the next
+    # preview arrives. Only the provisional count may go down.
+    assert confirmed == sorted(confirmed)
+    if seed == 831070:
+        assert progress[493:issue + 1] == sorted(progress[493:issue + 1])
+    else:
+        assert progress[correction] == progress[correction - 1] - 1
 
 
 @pytest.mark.parametrize("seed, throw, issue, replace_hint, estimate", [

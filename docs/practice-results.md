@@ -1465,6 +1465,32 @@ lasted 24 frames instead of 42. Both estimates referred to the same
 The discarded estimate was only 6 ms early. The default still counts
 both. No counts changed on 22 familiar recordings in either mode.
 
+### A hand dips before the next throw
+
+In experimental paired mode a single catch could count twice when the
+juggler lowered the hand before throwing again. The first point on the
+way back up was too far from the last point on the way down. When the
+two fits share one continuous descent, the tracker now checks where the
+next throw actually crosses hand height. It also has to follow the
+opposing ball through the crossing and the following ball to its own
+landing. A visible fall or a second arrival can block the correction.
+
+On 24 simulated cascades at 30 fps (seeds 831073–831096, 60 throws
+each, position noise 0.008), one duplicate fell to zero. The 1,347
+matched reports kept their paths, times and confirmation frames.
+There were still 93 misses and one unsupported report.
+
+In seed 831078, [the 15.550 s landing](../tests/test_realtime_flight.py)
+now brings the final count to 58 instead of 59. The longer fit stayed
+closer to the scripted path, with a median error of 2.4 versus 5.0
+pixels at 640 × 480. Its time was 20 ms early. The discarded estimate
+was 11 ms early. The extra preview lasted 30 frames instead of 42.
+Only the pending count fell when that hint cleared. Stopping at frame
+495 still counted twice. The default and 22 familiar recordings in both
+modes were unchanged. A further 24 simulations (831097–831120)
+already had zero duplicates. The same 108 misses and two reports
+without a matching trajectory remained.
+
 ### When two different colors land close together
 
 If the last throw of a streak disappears into a neighboring flight, try
