@@ -168,50 +168,59 @@ def test_replay_can_round_the_source_clock_to_milliseconds(monkeypatch):
     assert len(_replay(monkeypatch, "held", fps=24, rounded=True)) == 4
 
 
-def test_only_the_incoming_ball_falling_out_the_bottom_cancels_a_catch(monkeypatch):
+@pytest.mark.parametrize("throws, noise, seed, index, short", [
+    (60, .008, 831113, 53, False),
+    (18, .004, 642300, 11, True),
+])
+def test_only_the_incoming_ball_falling_out_the_bottom_cancels_a_catch(
+    monkeypatch, throws, noise, seed, index, short,
+):
     from juggletrack.sim import simulate_cascade
 
-    sim = simulate_cascade(60, fps=30, noise=.008, seed=831113)
-    contact = sim.catch_times[53]
+    sim = simulate_cascade(throws, fps=30, noise=noise, seed=seed)
+    contact = sim.catch_times[index]
+    gap = int(contact * 30)
     # The detector misses one frame at the hand. With exactly these
     # boxes, either the incoming ball or a spare could be falling away.
     boxes = [d for d, ball in zip(sim.detections, sim.ball_ids, strict=True)
-             if ball != 3 or d.frame_idx < 763]
+             if ball != 3 or d.frame_idx < gap]
     incoming = {d.frame_idx: (d.x, d.y) for d, ball in zip(sim.detections, sim.ball_ids, strict=True)
-                if ball == 3 and 750 <= d.frame_idx < 763}
+                if ball == 3 and gap - 13 <= d.frame_idx < gap}
     falling = {}
-    for i in range(764, 774):
+    for i in range(gap + 1, gap + 11):
         dt = i / 30 - contact
         x, y = .41 + .38 * dt, .65 + .76 * dt + .97 * dt**2
         falling[i] = (x, y)
         boxes.append(Detection(frame_idx=i, t=i / 30, x=x, y=y, w=.015, h=.015, confidence=.9))
     boxes.sort(key=lambda d: d.frame_idx)
-    incoming[763] = tuple((a + b) / 2 for a, b in zip(incoming[762], falling[764], strict=True))
+    incoming[gap] = tuple((a + b) / 2 for a, b in zip(incoming[gap - 1], falling[gap + 1], strict=True))
 
     def replay(scene):
         blank = np.full((320, 480, 3), 220, np.uint8)
         if scene != "plain":
             blank[::12, ::12] = 120  # stationary detail to rule out camera motion
-        frames = [blank] * 881
+        frames = [blank] * (gap + 118)
         blue, pink = (220, 180, 40), (235, 70, 180)
         for i, (x, y) in (incoming | falling).items():
-            if scene == "gap" and i == 763:
+            if scene == "gap" and i == gap:
                 continue
             image = frames[i] = blank.copy()
             spare = scene == "spare" and i in falling
             center = round(x * 480), round(y * 320)
-            if scene == "carry" and i in falling:
-                cv2.ellipse(image, (center[0] - 6, center[1] + 7), (12, 6), 0, 0, 360, (98, 98, 98), -1)
+            if scene in ("carry", "faint") and i in falling:
+                shade = 198 if scene == "faint" else 98
+                cv2.ellipse(image, (center[0] - 6, center[1] + 7), (12, 6), 0, 0, 360, (shade,) * 3, -1)
             cv2.circle(image, center, 5, pink if spare else blue, -1)
             if spare:
                 cv2.circle(image, (184, 208), 5, blue, -1)
         if scene == "return":
-            frames[775] = frames[772]
+            frames[gap + 12] = frames[gap + 9]
         return _play(monkeypatch, frames, boxes, 30, "paired", False)
 
     held = replay("spare")
     contact_events = [e for e in held if abs(e["estimated_event_t"] - contact) < .14]
-    assert len(contact_events) == 1
-    for scene in ("gap", "return", "carry", "plain"):
+    event, = contact_events
+    assert (event["fit"]["t_end"] < event["estimated_event_t"]) == short
+    for scene in ("gap", "return", "carry", "faint", "plain"):
         assert replay(scene) == held, scene
     assert replay("slip") == [e for e in held if e not in contact_events]
