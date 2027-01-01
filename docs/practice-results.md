@@ -43,6 +43,36 @@ times disagree by more than a millisecond. This can limit coverage at
 high frame rates. It does not restore missed catches or change the
 default counter.
 
+## A ball slips after a secure catch
+
+When you use `live --check-floor-y` with flight or paired matching, a
+short hold followed by a fall can now count as both a catch and a later
+drop. Set the floor to the center of a resting ball, measured as a
+fraction of the image height from the top. The experimental check works
+best with distinct colors and the floor in view.
+
+The tracker follows the incoming color through the hold, a fall from
+rest, a smaller bounce and a stop at the floor. It needs a later catch
+back at hand height on the same side. It skips the correction when a
+second matching ball is visible, the path breaks or another drop is
+already present in the analysis window.
+
+In [two simulated runs](../tests/test_live_held_slip.py), the player
+caught the ball at 1.60 s and lost it at 1.81 s. The tracker previously
+missed both losses. It dated them to 1.817 and 1.819 s and kept all
+catch reports at their original times. The display updated at 4.37 and
+5.07 s, after the ball had settled. This delay makes the result useful
+for counting losses after the fact.
+
+With the code frozen, 20 more simulated slips across five frame rates
+went from zero to 11 reported within 150 ms. The check found one of
+four at 24 fps, four at 25, three at 30, two at 48 and one at 60.
+It changed no reports in 120 matched variations with a different
+color taking over, a low save, a hold, a spare ball, a gap or a
+rethrow. The simulations used supplied boxes. A concealed swap between
+identical balls or a deliberate release onto the floor can still look
+like a slip. There is no evidence yet of a gain on new performers.
+
 ## A drop while the other balls keep moving
 
 If you keep throwing after losing one ball, the next throw can hide
