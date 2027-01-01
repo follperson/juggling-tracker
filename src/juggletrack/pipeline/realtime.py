@@ -1566,9 +1566,10 @@ class RealtimeAnalyzer:
         if overshoot and (crossed or peak or not throws or whole.y_at(end) <= full.hand_line
                           or not self._same_apex(full, fragment, _SAME_APEX_TIME)):
             return False
-        if not self._regular_cascade_support(full, history):
-            if not overshoot:
-                return False
+        # The preceding beat may still be pending when the session
+        # stops. Count it as evidence only if we saw the throw land.
+        pending_beat = not self._regular_cascade_support(full, history)
+        if pending_beat:
             landing = self._pending_landing(full, self._issued_flights["throw"], pending, history)
             if landing is None:
                 return False
@@ -1601,6 +1602,10 @@ class RealtimeAnalyzer:
                           and hypot(d.x - x, d.y - y) <= cfg.link_max_dist), None)
             dip = (first is not None and first.y > full.hand_line
                    and hypot(first.x - x, first.y - y) > cfg.resid_tol)
+        # Only these two cases also trace the following flight all
+        # the way to its own landing.
+        if pending_beat and not (overshoot or dip):
+            return False
         following = None
         if overshoot or dip:
             # The next throw toward this hand is already rising. Wait for
