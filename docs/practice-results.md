@@ -60,10 +60,24 @@ controls kept their drop times, including slips and rebounds. Catch
 reports, previews and run boundaries stayed the same. The check
 still missed the low catch itself.
 
-These simulations reused one throw sequence with supplied boxes.
-On the 30 fps paired replay, rounding box centers to whole pixels
-brought the false drop back. All 22 familiar recordings gave the
-same results as before. Accuracy on new cameras remains unmeasured.
+Rounding box centers to whole pixels used to bring the false drop
+back at 8.87 seconds. Two steps can look equally fast even when
+the ball is slowing down. If the short speed check fails, the
+tracker now looks at seven positions on each side of the pause.
+On both sides the middle position must sit more than one pixel
+below the straight line between the endpoints at that time. The
+other positions must stay on or below the line.
+
+This removed the false drop on the rounded 30 fps paired replay.
+Across the same 24 lifts with whole-pixel centers, false drops fell
+from 21 to 15. With up to half a pixel of jitter instead, they fell
+from 21 to 14. All 120 controls per comparison kept their drop
+times. Catch reports, previews and run boundaries stayed the same.
+
+These simulations reuse one throw sequence with supplied boxes.
+All 22 familiar recordings gave the same results as before. The
+default counter is unchanged. Accuracy on new cameras remains
+unmeasured.
 
 ## A ball slips after a secure catch
 
