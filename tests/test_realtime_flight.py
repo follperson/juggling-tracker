@@ -366,18 +366,18 @@ def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, e
         assert arc.t_start < arc.apex_t() < arc.t_end < t
 
 
-@pytest.mark.parametrize("seed, last, cutoff, correction, single, restart, stop", [
+@pytest.mark.parametrize("seed, last, cutoff, single, restart, stop", [
     # Long fit overshoots the hand before the descent ends.
-    (831070, 462, 495, 494, 15.515945, 15.515017, 15.515254),
+    (831070, 462, 495, 15.515945, 15.515017, 15.515254),
     # First release point sits below the landing. The rise crosses back
     # through the same spot, before the rethrow itself has landed.
-    (831078, 463, 502, 500, 15.530241, 15.529285, 15.530305),
+    (831078, 463, 502, 15.530241, 15.529285, 15.530305),
 ])
 @pytest.mark.parametrize("case", [
     "single", "restart", "stop", "default", "prior_ball", "fall", "missing_landing", "missing_return",
 ])
 def test_paired_traces_one_descent_through_the_return(
-    case, seed, last, cutoff, correction, single, restart, stop,
+    case, seed, last, cutoff, single, restart, stop,
 ):
     from collections import defaultdict
 
@@ -434,15 +434,45 @@ def test_paired_traces_one_descent_through_the_return(
     estimate = {"stop": stop, "restart": restart, "single": single}[case]
     assert len(reports) == 1
     assert reports[0] == pytest.approx((issue, estimate, 434 / 30, last / 30))
-    assert pending[correction - 1] == 2
-    assert pending[correction:issue] == [1] * (issue - correction)
-    # In the dip case the extra hint disappears before the next
-    # preview arrives. Only the provisional count may go down.
+    # The next landing replaces the extra preview in the same update.
+    assert pending[493] == 2
+    assert pending[494:issue] == [1] * (issue - 494)
     assert confirmed == sorted(confirmed)
-    if seed == 831070:
-        assert progress[493:issue + 1] == sorted(progress[493:issue + 1])
+    assert progress[493:issue + 1] == sorted(progress[493:issue + 1])
+
+
+@pytest.mark.parametrize("observed", [True, False])
+def test_paired_stops_with_the_preceding_beat_still_pending(observed):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=831078)
+    frames = defaultdict(list)
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        # Without the last point of the previous descent, only the
+        # fitted path says that ball crossed hand height.
+        if not observed and ball == 1 and d.frame_idx == 453:
+            continue
+        frames[d.frame_idx].append(d)
+
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    reports = []
+
+    def record(event, arc, hand_line):
+        if abs(event.t - sim.catch_times[31]) < .14:
+            reports.append((event.t, arc.t_start, arc.t_end))
+
+    tracker.on_catch_confirmed = record
+    for frame in range(499):
+        tracker.feed(frames[frame], frame / 30)
+    assert not reports
+    tracker.finalize()
+    if observed:
+        assert len(reports) == 1
+        assert reports[0] == pytest.approx((15.530619, 434 / 30, 463 / 30))
     else:
-        assert progress[correction] == progress[correction - 1] - 1
+        assert len(reports) == 2
 
 
 @pytest.mark.parametrize("seed, throw, issue, replace_hint, estimate", [

@@ -1611,7 +1611,25 @@ modes were unchanged. A further 24 simulations (831097–831120)
 already had zero duplicates. The same 108 misses and two reports
 without a matching trajectory remained.
 
-The same two batches exposed a different problem on the first catch.
+Stopping the 831078 replay early exposed another double count.
+The previous catch was still pending, so the gap between confirmed
+catches looked twice as long as usual. Paired mode now uses that beat
+when it has seen the throw and observed the ball cross hand height.
+It still needs to follow the next ball to its own landing.
+
+On the same simulated take, stopping at any frame from 494 through
+499 now counts the 15.550 s catch once. At frame 498 the total fell
+from 34 to 33. All 33 matched catches kept their paths and times.
+The duplicate had masked a miss at 3.850 s, so the old total happened
+to equal the 34 scripted catches. The extra preview cleared six frames
+earlier (200 ms), just as the next preview appeared. Stops through
+frame 493 can still count twice.
+
+In 24 more simulated stops (seeds 901401–901424, end frames 494–499
+in rotation), both versions matched 744 of 816 catches, with two
+duplicates and one unsupported report. The default mode is unchanged.
+
+The original 48 full cascades exposed a different problem on the first catch.
 On seeds `831082` and `831119`, the saved path started with the second
 ball going up and finished with the first ball coming down. The counter
 still ticked once. In paired mode the tracker now checks the launches
