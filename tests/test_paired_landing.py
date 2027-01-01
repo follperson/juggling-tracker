@@ -171,6 +171,7 @@ def test_replay_can_round_the_source_clock_to_milliseconds(monkeypatch):
 @pytest.mark.parametrize("throws, noise, seed, index, short", [
     (60, .008, 831113, 53, False),
     (18, .004, 642300, 11, True),
+    (18, .008, 753233, 11, True),  # one measured center outside the residual limit
 ])
 def test_only_the_incoming_ball_falling_out_the_bottom_cancels_a_catch(
     monkeypatch, throws, noise, seed, index, short,
@@ -207,6 +208,11 @@ def test_only_the_incoming_ball_falling_out_the_bottom_cancels_a_catch(
             image = frames[i] = blank.copy()
             spare = scene == "spare" and i in falling
             center = round(x * 480), round(y * 320)
+            if scene == "speck" and i == gap - 2:
+                # A single pixel at the detection belongs to a different
+                # patch from the one that overlaps the incoming fit.
+                image[int(y * 320), int(x * 480)] = blue
+                center = (center[0] + 13, center[1])
             if scene in ("carry", "faint") and i in falling:
                 shade = 198 if scene == "faint" else 98
                 cv2.ellipse(image, (center[0] - 6, center[1] + 7), (12, 6), 0, 0, 360, (shade,) * 3, -1)
@@ -221,6 +227,6 @@ def test_only_the_incoming_ball_falling_out_the_bottom_cancels_a_catch(
     contact_events = [e for e in held if abs(e["estimated_event_t"] - contact) < .14]
     event, = contact_events
     assert (event["fit"]["t_end"] < event["estimated_event_t"]) == short
-    for scene in ("gap", "return", "carry", "faint", "plain"):
+    for scene in ("gap", "return", "carry", "faint", "plain", "speck"):
         assert replay(scene) == held, scene
     assert replay("slip") == [e for e in held if e not in contact_events]
