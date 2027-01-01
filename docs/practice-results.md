@@ -43,6 +43,28 @@ times disagree by more than a millisecond. This can limit coverage at
 high frame rates. It does not restore missed catches or change the
 default counter.
 
+### Pausing low before the next throw
+
+A juggler can stop a ball near the knee, then start to lift it just
+as the tracker decides whether it fell. With `live --check-floor-y`,
+either catch matcher can now recognize this save before the ball
+reaches hand height. The incoming ball must slow down, stay within a
+radius of its low point longer than a free flight could, then accelerate
+upward and rise by a diameter. The check needs continuous color and
+box support above the floor. A later throw alone cannot cancel a drop.
+
+At 30 fps both matchers removed one false drop at 8.87 seconds, even
+when the replay stopped on that frame. On 24 more simulated lifts
+at 24–60 fps, false drops fell from 24 to zero. All 120 matched
+controls kept their drop times, including slips and rebounds. Catch
+reports, previews and run boundaries stayed the same. The check
+still missed the low catch itself.
+
+These simulations reused one throw sequence with supplied boxes.
+On the 30 fps paired replay, rounding box centers to whole pixels
+brought the false drop back. All 22 familiar recordings gave the
+same results as before. Accuracy on new cameras remains unmeasured.
+
 ## A ball slips after a secure catch
 
 When you use `live --check-floor-y` with flight or paired matching, a

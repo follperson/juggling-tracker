@@ -34,10 +34,21 @@ def _take(tmp_path, scene):
             u = min(1., d / .68)
             y = (low - (low - brake) * (d / (turn - 6))**2 if d <= 0
                  else low - (low - .59) * u**2 * (3 - 2 * u))
+            if scene.startswith("pause") and d > 0:
+                # Keep the catch low until just before drop confirmation.
+                x = .54 + .05 * (turn - 6)
+                u = min(1., max(0., (t - 8.05) / .55))
+                y = low - .17 * u**2 * (3 - 2 * u)
+                if scene == "pause and slip":
+                    y = min(.91, low + .4 * max(0., t - 8.05)**2)
+                if scene == "pause and bounce":
+                    dt = max(0., t - 8.05)
+                    y = low - .52 * dt + .29 * dt**2
             if scene == "late slip" and d > 1:
                 y = min(.90, .59 + 1.2 * (d - 1)**2)
         frame = np.full((320, 240, 3), 175, np.uint8)
-        color = (20, 20, 245) if scene == "swap" and d > 0 else (245, 80, 25)
+        swap = (scene == "swap" and d > 0) or (scene == "pause and swap" and d > 1)
+        color = (20, 20, 245) if swap else (245, 80, 25)
         cv2.circle(frame, (round(240 * x), round(320 * y)), 6, color, -1)
         if scene == "second ball" and d > .1:
             cv2.circle(frame, (90, 255), 6, color, -1)
@@ -59,6 +70,7 @@ def _take(tmp_path, scene):
 
 @pytest.mark.parametrize("scene", [
     "save", "swap", "gap", "duplicate", "late slip", "second ball", "later gap", "clock",
+    "pause and lift", "pause and slip", "pause and bounce", "pause and swap",
 ])
 def test_only_an_uninterrupted_save_removes_the_drop(tmp_path, scene):
     args = _take(tmp_path, scene)
@@ -79,7 +91,7 @@ def test_only_an_uninterrupted_save_removes_the_drop(tmp_path, scene):
     assert original["catches_total"] == checked["catches_total"] >= 2
     assert original["catch_events"] == checked["catch_events"]
     assert original["drops_total"] == len(before["confirmations"]) == 1
-    if scene in ("save", "later gap"):
+    if scene in ("save", "later gap", "pause and lift"):
         assert checked["drops_total"] == 0 and not after["confirmations"]
         shallow, _ = replay("shallow", "--check-floor-y", ".82")
         assert shallow["drops_total"] == 1

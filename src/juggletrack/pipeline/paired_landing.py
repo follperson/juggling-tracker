@@ -53,6 +53,34 @@ def _turn(path: list[Detection], hand: float, end: float, min_points: int) -> bo
     return all(a > b for a, b in pairwise(speeds))
 
 
+def _lift_from_rest(
+    path: list[Detection], arc: Arc, hand: float, min_points: int, duration: float,
+) -> bool:
+    """Check a low hold followed by a lift still in progress at confirmation."""
+    bottom = max(path, key=lambda p: p.y)
+    low = [i for i, p in enumerate(path) if p.y >= bottom.y - bottom.h / 2]
+    first, last = low[0], low[-1]
+    down, up = path[:first + 1], path[last:]
+    # A free flight can spend at most 2 * sqrt(radius / ay) seconds
+    # within a radius of its apex. Require a longer, stationary hold.
+    if (min(len(down), len(low), len(up)) < max(4, min_points)
+            or bottom.y < hand + bottom.h or bottom.t < arc.t_end
+            or len(low) != last - first + 1
+            or arc.ay * (up[0].t - down[-1].t)**2 <= 2 * bottom.h
+            or any(abs(path[i].x - bottom.x) > bottom.w / 2 for i in low)
+            or up[-1].t - up[0].t < duration or up[-1].y + bottom.h >= up[0].y
+            or any(a.y >= b.y for a, b in pairwise(down))
+            or any(a.y <= b.y for a, b in pairwise(up))):
+        return False
+    # Require braking into the hold and acceleration out. A rebound
+    # instead slows on its way up.
+    for side in (down[-4:], up[:4]):
+        speeds = [(b.y - a.y) / (b.t - a.t) for a, b in pairwise(side)]
+        if not speeds[0] > speeds[1] > speeds[2]:
+            return False
+    return True
+
+
 def _supported(
     image: np.ndarray, p: Detection, colors: np.ndarray, floor: float, *, held: bool, last: bool,
 ) -> bool:
@@ -315,7 +343,7 @@ class PairedLanding:
                     return False
                 return _still_present(frames, samples[i + 1:], p, colors, hand, floor)
             prev = p
-        return False
+        return returned is None and _lift_from_rest(path, arc, hand, cfg.min_points, cfg.min_duration)
 
     def recover(self, result: SessionResult, rejected: Arc) -> Arc | None:
         """Retry only a fit with a single detached point on another ball's rise."""
