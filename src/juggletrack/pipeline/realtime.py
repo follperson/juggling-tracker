@@ -810,9 +810,24 @@ class RealtimeAnalyzer:
         if following is None:
             return []
         history = [o for o in prior if self._run_start <= o.event.t < following.event.t]
+        # Waiting to stop the camera can evict complete throws without
+        # adding observations. For the stability check only, retain confirmed
+        # catches from this run that left the window during that idle time.
+        start = session.meta["t_last"] - self.cfg.window_s
+        cutoff = self._now - self.cfg.window_s - _CLOCK_EPS_S
+        # Matching remembers the original fit even after a crossing
+        # correction. Exclude fits that splice two balls on one frame.
+        earlier = tuple(
+            o.arc for o in history
+            if start <= o.event.t < cutoff and o.arc.t_end < cutoff
+            and isinstance(o.arc, SupportedArc)
+            and len({t for t, _, _ in o.arc._members}) == o.arc.n_points
+        )
         token = record_members.set(True)
         try:
-            additions = relink_crossing_gap(session, self._buffer, first.t, self.cfg.analyze)
+            additions = relink_crossing_gap(
+                session, self._buffer, first.t, self.cfg.analyze, earlier=earlier,
+            )
         finally:
             record_members.reset(token)
         edge = self._now - self.cfg.window_s + self.cfg.edge_pad

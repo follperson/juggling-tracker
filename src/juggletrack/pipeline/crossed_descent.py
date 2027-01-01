@@ -184,11 +184,12 @@ def opening_descent(
 
 def relink_crossing_gap(
     session: SessionResult, raw: list[Detection], first: float, cfg: AnalyzeConfig,
+    *, earlier: tuple[Arc, ...],
 ) -> list[Arc]:
     """Look for complete unclaimed paths between two fragments of the final run."""
     before, after = session.runs
     hand = session.hand_line_y
-    cohort = stable_cohort(session.arcs, hand, cfg.resid_tol)
+    cohort = stable_cohort(session.arcs, hand, cfg.resid_tol, earlier=earlier)
     if cohort is None:
         return []
     # A missed ball can deflect away from the extrapolated descent while
