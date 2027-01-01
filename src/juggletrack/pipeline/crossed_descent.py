@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from itertools import pairwise
 from math import hypot
 
@@ -17,7 +18,7 @@ from juggletrack.types import Arc, CatchEvent, Detection
 
 def refit_crossed_descent(
     arc: Arc, hand: float, gravity: float, detections: list[Detection],
-    earliest: float, cfg: AnalyzeConfig,
+    earliest: float, cfg: AnalyzeConfig, *, confirmed: Sequence[Arc] = (),
 ) -> tuple[CatchEvent, Arc] | None:
     """Keep the observed landing and trace its ball back across the intersection."""
     if not isinstance(arc, SupportedArc) or arc.ay <= (1 + _GRAVITY_BAND) * gravity:
@@ -44,7 +45,7 @@ def refit_crossed_descent(
         path.append(hits[0])
     minimum = max(3, cfg.min_points)
     if (len(path) < minimum or path[0].t != arc.t_end
-            or not path[1].y < hand <= path[0].y):
+            or not path[1].y < hand <= path[0].y + cfg.resid_tol):
         return None
 
     radius = 2 * cfg.resid_tol
@@ -67,7 +68,7 @@ def refit_crossed_descent(
             path.append(near[0])
 
     # Let the recovered points determine their own gravity. Require a
-    # better fit, a witnessed rise, and a crossing in the original hand frames.
+    # better fit and a witnessed rise before correcting a hand crossing.
     if (path[-1].t >= arc.t_start or arc.t_end - path[-1].t < cfg.min_duration
             or any(a.t - b.t > cfg.link_max_dt for a, b in pairwise(path))):
         return None
@@ -82,9 +83,41 @@ def refit_crossed_descent(
             or any(hypot(p.x - trial.x_at(p.t), p.y - trial.y_at(p.t)) > radius for p in path)):
         return None
     _, catches = derive_events([trial], hand)
-    if catches and path[1].t <= catches[0].t <= path[0].t:
-        return catches[0], trial
-    return None
+    if not catches:
+        return None
+    event = catches[0]
+    prev, last = path[1], path[0]
+    if last.y >= hand:
+        return (event, trial) if prev.t <= event.t <= last.t else None
+
+    # The last center can be just above the hand between camera frames.
+    # Only bridge that interval if a separate confirmed flight accounts
+    # for the rise in the mixed fit and continues past this reception.
+    split = min(t for t, n in counts.items() if n > 1)
+    rise = {p for p in members if p[0] < split}
+    if (len(rise) < minimum or last.frame_idx != prev.frame_idx + 1 or last.y <= prev.y
+            or not last.t <= event.t <= last.t + (last.t - prev.t)):
+        return None
+    others = [a for a in confirmed if isinstance(a, SupportedArc)
+              and a.t_end > last.t and a.bx * trial.bx < 0 and rise <= a._members]
+    if len(others) != 1:
+        return None
+
+    # Both fits may include the same center at a crossing. The other
+    # ball must have its own observation on every frame of the descent.
+    separate = {t for t, _, _ in others[0]._members - trial._members}
+    if any(t not in separate for t in counts if t >= split):
+        return None
+
+    # Seeing a ball continue here could mean a miss or a second arrival.
+    following = [d for d in detections if d.frame_idx == last.frame_idx + 1 and d.confidence > 0]
+    if not any((d.t, d.x, d.y) in others[0]._members for d in following):
+        return None
+    for d in following:
+        if (not last.t < d.t <= last.t + cfg.link_max_dt or d.t < event.t
+                or hypot(d.x - trial.x_at(d.t), d.y - trial.y_at(d.t)) <= radius):
+            return None
+    return event, trial
 
 
 def opening_descent(

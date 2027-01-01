@@ -1533,9 +1533,39 @@ Across those 48 simulated cascades, 2,681 of 2,880 scripted catches
 matched a reported flight, up from 2,679. The two estimates went from
 25 and 29 ms early to 21 ms early each. The reports still arrived on
 frames 95 and 98, about 1.6 and 1.7 seconds after contact. All other
-reports and the displayed counts stayed the same. A later crossing on
-`831113` still had the wrong path. The default mode kept all three
-errors. No change appeared on the 22 familiar recordings in either mode.
+reports and the displayed counts stayed the same. The default mode
+kept both errors. No change appeared on the 22 familiar recordings
+in either mode.
+
+### When a catch falls between frames
+
+In simulated cascade `831113`, two balls passed each other near the
+end of the run. The last visible center of the incoming ball was just
+above the estimated hand height. The live counter recorded a catch,
+but its saved path followed the other ball on the way up.
+
+Experimental `live --catch-matching paired` now checks whether the
+incoming path reaches the hand by the next frame. It needs a separate
+confirmed flight for the rising ball, two consecutive observations of
+the descent near the hand and a clear view of the other ball in the
+next frame. If a ball continues below the hand, the tracker keeps the
+original decision.
+
+On [that crossing](../tests/test_realtime_flight.py), the recovered
+path followed the incoming ball alone. The median position error was
+1.6 pixels over 30 frames at 640 × 480. The estimated time went from
+25 to 16 ms early. Confirmation still came 6.52 s after the catch.
+All 56 reports now match a scripted flight, up from 55. Four of the
+60 catches remain missing. Across the same 48 runs above,
+matches rose from 2,681 to 2,682 of 2,880.
+
+Across 307 earlier simulations, five reports gained a matching
+trajectory. Three came from timing shifts of the same run. No existing
+match moved, and the displayed counts stayed the same. After freezing
+the change, 24 more simulations kept the same 1,321 matches out of
+1,440. All 22 familiar recordings were unchanged. These tests establish
+a correction to the saved path on specific simulated crossings. The
+default mode still has the original error.
 
 ### When two different colors land close together
 
