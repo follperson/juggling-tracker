@@ -1491,6 +1491,22 @@ modes were unchanged. A further 24 simulations (831097–831120)
 already had zero duplicates. The same 108 misses and two reports
 without a matching trajectory remained.
 
+The same two batches exposed a different problem on the first catch.
+On seeds `831082` and `831119`, the saved path started with the second
+ball going up and finished with the first ball coming down. The counter
+still ticked once. In paired mode the tracker now checks the launches
+it has already confirmed. If both balls stay visible through the
+crossing and the descent reaches the hand alone, it can use the first
+throw's path for that catch.
+
+Across those 48 simulated cascades, 2,681 of 2,880 scripted catches
+matched a reported flight, up from 2,679. The two estimates went from
+25 and 29 ms early to 21 ms early each. The reports still arrived on
+frames 95 and 98, about 1.6 and 1.7 seconds after contact. All other
+reports and the displayed counts stayed the same. A later crossing on
+`831113` still had the wrong path. The default mode kept all three
+errors. No change appeared on the 22 familiar recordings in either mode.
+
 ### When two different colors land close together
 
 If the last throw of a streak disappears into a neighboring flight, try

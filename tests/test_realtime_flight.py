@@ -1089,6 +1089,49 @@ def test_paired_traces_each_late_landing_back_to_its_own_ball():
         assert t == pytest.approx(sim.catch_times[index], abs=.03)
 
 
+@pytest.mark.parametrize("seed,issue", [(831082, 95), (831119, 98)])
+@pytest.mark.parametrize("case", ["complete", "missing", "default"])
+def test_first_landing_after_two_throws_cross(seed, issue, case):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=seed)
+    frames = defaultdict(list)
+    origins = {}
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if case == "missing" and ball == 1 and d.frame_idx == 46:
+            continue
+        frames[d.frame_idx].append(d)
+        origins[d.t, d.x, d.y] = ball
+    mode = "flight" if case == "default" else "paired"
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching=mode))
+    tracker.preview_catches = True
+    reports = []
+
+    def record(event, arc, hand):
+        if abs(event.t - sim.catch_times[0]) < .14:
+            reports.append((i, event, arc))
+
+    tracker.on_catch_confirmed = record
+    for i in range(180):
+        tracker.feed(frames[i], i / 30)
+    tracker.finalize()
+
+    [(frame, event, arc)] = reports
+    assert frame == issue
+    assert event.arc_id == arc.id
+    if case != "complete":
+        # Without the full descent, leave the original confirmation alone.
+        assert arc.t_start == 29 / 30
+        return
+    assert {origins[p] for p in arc._members} == {1}
+    assert arc.t_start == sim.throw_times[0]
+    assert arc.t_end == sim.catch_times[0]
+    assert event.t == pytest.approx(sim.catch_times[0], abs=.022)
+    assert event.x == pytest.approx(.59, abs=.006)
+
+
 def _crossing_at_hand():
     from juggletrack.arcs.fit import record_members
     from juggletrack.sim import simulate_cascade

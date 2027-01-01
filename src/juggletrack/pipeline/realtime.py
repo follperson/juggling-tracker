@@ -36,7 +36,7 @@ from juggletrack.events import EVENT_RULES, FLOOR_MARGIN
 from juggletrack.events.carry import held_after_loss
 from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.events.missed import mark_missed_flights
-from juggletrack.pipeline.crossed_descent import refit_crossed_descent
+from juggletrack.pipeline.crossed_descent import opening_descent, refit_crossed_descent
 from juggletrack.practice.motion import MotionCue, recent_motion
 from juggletrack.step_memory import StepMemory, step_memory
 from juggletrack.types import (
@@ -2154,9 +2154,13 @@ class RealtimeAnalyzer:
         # the suspect fit in the current window.
         prior = self._issued_flights["catch"]
         start = self._now - self.cfg.window_s - _CLOCK_EPS_S
-        reference = [o.arc for o in prior if o.arc.t_start >= start
+        # Before the first catch, earlier windows can already have
+        # confirmed the launches on both sides of a crossing.
+        opening = not prior and not self._confirmed["catch"] and len(accepted) == 1
+        source = self._issued_flights["throw"] if opening else prior
+        reference = [o.arc for o in source if o.arc.t_start >= start
                      and o.arc.t_start < o.arc.apex_t() < o.arc.t_end]
-        if len(reference) < 4:
+        if len(reference) < (3 if opening else 4):
             return
         gravity = median(a.ay for a in reference)
         if gravity <= 0 or any(abs(a.ay - gravity) > _GRAVITY_BAND * gravity for a in reference):
@@ -2169,10 +2173,16 @@ class RealtimeAnalyzer:
             if (not first <= obs.arc.t_start < last
                     or obs.arc.ay <= (1 + _GRAVITY_BAND) * gravity):
                 continue
-            recovered = refit_crossed_descent(
-                obs.arc, obs.hand_line, gravity, self._buffer, start + self.cfg.edge_pad,
-                self.cfg.analyze,
-            )
+            if opening:
+                reference.sort(key=lambda a: a.t_start)
+                recovered = opening_descent(
+                    obs.arc, obs.hand_line, reference, self._buffer, self.cfg.analyze,
+                )
+            else:
+                recovered = refit_crossed_descent(
+                    obs.arc, obs.hand_line, gravity, self._buffer, start + self.cfg.edge_pad,
+                    self.cfg.analyze,
+                )
             if recovered is None:
                 continue
             event, arc = recovered
@@ -2190,7 +2200,9 @@ class RealtimeAnalyzer:
                 continue
             # Earlier windows reuse arc IDs. Give each reference a fresh ID
             # before checking for a ball that kept falling below the hand.
-            flights = [a.model_copy(update={"id": j}) for j, a in enumerate([arc, *reference])]
+            # At the opening, arc itself is the first reference.
+            others = reference[1:] if opening else reference
+            flights = [a.model_copy(update={"id": j}) for j, a in enumerate([arc, *others])]
             checked = mark_missed_flights(
                 self._buffer, flights, obs.hand_line, self.cfg.analyze.resid_tol,
                 join_short_falls=True,
