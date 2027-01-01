@@ -125,10 +125,13 @@ space between the ball and the blue area outside the camera view. The panel
 follows the highest-scoring detection, which can be the wrong object. Check
 it against the full view. Press `z` again to hide the panel.
 
-If the detector loses sight of a single ball, **Last position (no detection)**
-shows the same spot in each new frame for up to 0.15 seconds. The ball can
-move out of that crop. A tie, a longer gap or a miss after multiple
-detections leaves the panel blank.
+When a single ball disappears from the detections, **Last position**
+shows fresh pixels at that spot for up to 0.15 seconds. If recent motion
+could carry the ball out of the crop, the panel switches to **1x**.
+You see a wider 256 × 256 area at the original resolution. The center
+stays put. A fast ball can still leave the panel, so check the overview
+too. A tie, a longer gap or a miss after multiple detections leaves
+the panel blank.
 
 After a catch, press `p` to replay up to two seconds of warm-up at half
 speed. Check for space above the ball and around your hands. If setup

@@ -1326,6 +1326,61 @@ def test_zoom_shows_new_pixels_at_the_last_position_during_a_miss(monkeypatch, r
     assert np.all(raw[0, 960] == (240 if replay else 41))
 
 
+@pytest.mark.parametrize("replay", [False, True])
+@pytest.mark.parametrize("step", [5, 21, -21])
+def test_setup_zoom_keeps_a_fast_pass_and_the_camera_edge_in_view(monkeypatch, step, replay):
+    # The ball travels 84 pixels across the top of the picture during
+    # four missed frames. It clears the top by one native pixel.
+    raw = np.empty((360, 640, 3), np.uint8)
+    shown = []
+    if replay:
+        keys = [-1] * 5 + [ord("p")] + [ord("k")] * 5 + [ord("z"), 32]
+    else:
+        keys = [ord("z")] + [-1] * 4 + [32]
+    ticks = iter([0.] + [i / 30 for i in range(len(keys))])
+
+    def read():
+        i = len(shown)
+        raw.fill(40 + i)
+        x = 320 + (i - 1) * step
+        y = 5 + (5 - i)**2
+        raw[y - 4:y + 5, x - 4:x + 5] = 240
+        return True, raw
+
+    def detect(frame, i, t):
+        if i > 1:
+            return []
+        return [Detection(frame_idx=i, t=t, x=(320 + (i - 1) * step) / 640, y=(5 + (5 - i)**2) / 360)]
+
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(live.cv2, "imshow", lambda _, view: shown.append(view))
+    monkeypatch.setattr(live.cv2, "waitKeyEx", lambda _: keys.pop(0))
+    live._camera_setup(SimpleNamespace(read=read), SimpleNamespace(detect=detect))
+    detail = shown[-1][38:294, 652:908]
+    scale = 2 if step == 5 else 1
+    row = 128 - 21 * scale
+    col = 128 + 4 * step * scale
+    assert np.all(detail[row - 1, col] == live._OUTSIDE_CAMERA)
+    assert np.all(detail[row:row + scale, col] == 45)
+    assert np.all(detail[row + scale:row + 10 * scale, col] == 240)
+    assert np.all(detail[128, 128] == 45)  # still centered on the last detection
+
+
+@pytest.mark.parametrize("break_at", ["timeout", "resize", "tie", "invalid"])
+def test_setup_zoom_ignores_motion_across_a_break(break_at):
+    frame = np.zeros((360, 640, 3), np.uint8)
+    check = FramingCheck()
+    first = Detection(frame_idx=0, t=0., x=.2, y=.2, confidence=0. if break_at == "invalid" else 1.)
+    check.preview(frame, 0., [first, first] if break_at == "tie" else [first])
+    if break_at == "resize":
+        frame = frame.transpose(1, 0, 2)
+    t = .2 if break_at == "timeout" else .04
+    check.preview(frame, t, [Detection(frame_idx=1, t=t, x=.8, y=.2)])
+    check.preview(frame, t + .1, [])
+    assert check.last_position is not None
+    assert check.estimated_travel_px(t + .1) == 0.
+
+
 @pytest.mark.parametrize("stop", ["timeout", "pan", "resize", "tie", "several", "reset", "replay"])
 def test_zoom_forgets_the_position_between_throws(monkeypatch, stop):
     room = np.random.default_rng(7).integers(0, 256, (200, 200, 3), dtype=np.uint8)
