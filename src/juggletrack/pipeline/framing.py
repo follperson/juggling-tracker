@@ -88,6 +88,12 @@ class _ObjectsAtRest:
         return moving, resting
 
 
+class _ZoomAnchor(NamedTuple):
+    ball: Detection
+    t: float
+    shape: tuple[int, ...]
+
+
 class FramingCheck:
     """Look for distinct outward paths that disappear near the same frame edge."""
 
@@ -101,6 +107,12 @@ class FramingCheck:
         self._apex = None
         self._turn = None
         self._at_rest = _ObjectsAtRest()
+        self._zoom: _ZoomAnchor | None = None
+
+    @property
+    def last_position(self) -> Detection | None:
+        """A place to look in the current image, never evidence for a hint."""
+        return self._zoom.ball if self._zoom is not None else None
 
     def preview(self, frame, t: float, detections: list[Detection]) -> str:
         """Forget pre-adjustment throws without treating a moving ball as a pan."""
@@ -113,15 +125,23 @@ class FramingCheck:
                 self._exits.clear()
                 self._last_seen = None
                 self._moved_at = t
+                self._zoom = None
                 self._reference = None
             if self._reference is None or (detections and not self._watching_throw()):
                 self._reference = gray
+        if detections:
+            self._zoom = _ZoomAnchor(detections[0], t, frame.shape) if len(detections) == 1 else None
+        elif self._zoom is not None:
+            if frame.shape != self._zoom.shape or not 0 < t - self._zoom.t <= .15:
+                self._zoom = None
         message = self.feed(t, detections, frame=frame)
         # Keep watching for a second camera move between throws while
         # the replay still contains the previous view.
         if self._moved_at is not None and t - self._moved_at > SETUP_REPLAY_S:
             self._moved_at = None
-        if not self._watching_throw() and self._moved_at is None:
+        # A camera move during a short gap invalidates the zoom position
+        # and changes where replay starts, even after the throw ends.
+        if not self._watching_throw() and self._moved_at is None and self._zoom is None:
             self._reference = None
         return message
 

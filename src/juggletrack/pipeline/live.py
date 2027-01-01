@@ -448,9 +448,13 @@ def _ball_detail(frame: np.ndarray, detections: list[Detection]) -> np.ndarray |
     if not detections:
         return None
     ball = max(detections, key=lambda d: d.confidence)
-    if not (0 <= ball.x <= 1 and 0 <= ball.y <= 1 and 0 < ball.confidence <= 1):
-        return None
     if sum(d.confidence == ball.confidence for d in detections) > 1:
+        return None
+    return _crop_at(frame, ball)
+
+
+def _crop_at(frame: np.ndarray, ball: Detection) -> np.ndarray | None:
+    if not (0 <= ball.x <= 1 and 0 <= ball.y <= 1 and 0 < ball.confidence <= 1):
         return None
     h, w = frame.shape[:2]
     x = min(round(ball.x * w), w - 1)
@@ -464,7 +468,13 @@ def _ball_detail(frame: np.ndarray, detections: list[Detection]) -> np.ndarray |
     return patch
 
 
-def _with_ball_detail(view: np.ndarray, patch: np.ndarray | None) -> np.ndarray:
+@dataclass
+class _SetupDetail:
+    patch: np.ndarray | None
+    missing: bool
+
+
+def _with_ball_detail(view: np.ndarray, detail: _SetupDetail) -> np.ndarray:
     """Show native camera pixels beside the unchanged whole-throw view."""
     height, width = view.shape[:2]
     shown = cv2.copyMakeBorder(view, 0, max(0, 332 - height), 0, 280, cv2.BORDER_CONSTANT)
@@ -472,7 +482,9 @@ def _with_ball_detail(view: np.ndarray, patch: np.ndarray | None) -> np.ndarray:
     panel[:] = (32, 29, 26)
     font = cv2.FONT_HERSHEY_SIMPLEX
     white = (240, 240, 240)
-    cv2.putText(panel, "Top detection   2x", (12, 25), font, .62, white, 1, cv2.LINE_AA)
+    patch = detail.patch
+    label = "Last position (no detection)" if detail.missing else "Top detection   2x"
+    cv2.putText(panel, label, (12, 25), font, .62, white, 1, cv2.LINE_AA)
     if patch is None:
         cv2.putText(panel, "No clear detection", (24, 171), font, .55, white, 1, cv2.LINE_AA)
     else:
@@ -514,7 +526,7 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
 
     check = FramingCheck()
     # Two seconds at up to 60 Hz. Only the optional warm-up owns this history.
-    history: deque[tuple[float, np.ndarray, np.ndarray | None]] = deque(maxlen=121)
+    history: deque[tuple[float, np.ndarray, _SetupDetail]] = deque(maxlen=121)
     zoom = False
     replay = False
     cursor = 0
@@ -546,7 +558,7 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
                 # read skips a frame during automatic playback.
                 while cursor + 1 < len(history) and history[cursor + 1][0] <= target:
                     cursor += 1
-            _, overview, patch = history[cursor]
+            _, overview, detail = history[cursor]
             held = f"Paused   {cursor + 1}/{len(history)}" if paused else None
             preview = _setup_view(overview, held=held)
         else:
@@ -554,12 +566,19 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
                 history.popleft()
             overview = _warmup_frame(frame)
             detections = detector.detect(frame, idx, t)
-            patch = _ball_detail(frame, detections)
-            history.append((t, overview, patch))
             message = check.preview(frame, t, detections)
+            # Save pixels from this exposure even if only the previous
+            # position is known. Replay keeps the label with the crop.
+            last = check.last_position if not detections else None
+            if last is None:
+                detail = _SetupDetail(_ball_detail(frame, detections), missing=False)
+            else:
+                patch = _crop_at(frame, last)
+                detail = _SetupDetail(patch, missing=patch is not None)
+            history.append((t, overview, detail))
             preview = _setup_view(overview, message)
         if zoom:
-            preview = _with_ball_detail(preview, patch)
+            preview = _with_ball_detail(preview, detail)
         idx += 1
         try:
             cv2.imshow("juggletrack live", preview)

@@ -241,6 +241,26 @@ portrait and landscape. One step back showed the exact frame in all
 eight cases. Zoom showed the matching source crop. This can recover a
 frame skipped during playback only if the camera captured it.
 
+### When the detector misses the closest frame
+
+Zoom used to go blank just as the ball reached the edge. After a single
+detection disappears, **Last position (no detection)** shows fresh
+pixels at the last known position for up to 0.15 seconds. You can also
+press `p` to replay the throw, then use `j` or `k` to hold a frame and
+`z` to inspect it. Check the overview too. A fast ball can leave the crop.
+
+We hid the detection at the closest approach in 64 scripted camera
+sequences. We used all four edges of 1080p and 4K images in portrait
+and landscape. The detail pane preserved the exact edge pixels in
+**0 of 64 before and 64 of 64 after**, both live and when zoom was
+first enabled during replay. It showed one or two clear pixels in 32
+cases and no gap in 32 touching or clipped cases. In eight separate
+fast passes the ball left the crop in all eight.
+
+Framing prompts stayed the same across 414 simulated warm-ups. The
+camera can miss a brief clip between frames. We haven't measured
+setup time or retries with jugglers on physical cameras.
+
 ### When a faint ball stays in view
 
 During `live --check-framing`, losing the detection near the top twice
