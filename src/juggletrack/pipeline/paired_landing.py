@@ -131,8 +131,11 @@ class PairedLanding:
         if self.fall.continues(arc, crossing):
             return True
         cfg = self.config.analyze
-        if (not isinstance(arc, SupportedArc) or not arc.t_start < arc.apex_t() < crossing
-                or not crossing <= arc.t_end < crossing + cfg.min_duration):
+        # The last box can precede the crossing. Require a measured
+        # descent and let bottom_exit check every intervening frame.
+        if (not isinstance(arc, SupportedArc)
+                or not arc.t_start < arc.apex_t() < min(arc.t_end, crossing)
+                or abs(arc.t_end - crossing) >= cfg.min_duration):
             return False
         # Sample an actual center on the incoming flight, before a second
         # ball at the hand could supply the last points on the fit.

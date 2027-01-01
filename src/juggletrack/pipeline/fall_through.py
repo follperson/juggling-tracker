@@ -633,7 +633,11 @@ def _moving_surround(frames: list[_Frame], i: int, x: int, y: int, w: int, h: in
                      cv2.absdiff(image, frames[-1][1][region]))
     # Exclude the patch and its one-pixel rim.
     change[max(0, y - top - 1):y - top + h + 1, max(0, x - left - 1):x - left + w + 1] = 0
-    return np.count_nonzero(change >= _CONTRAST) >= _MIN_AREA
+    if np.count_nonzero(change >= _CONTRAST) >= _MIN_AREA:
+        return True
+    # A low-contrast hand can move with the ball. Use the same noise
+    # floor as the camera check, ignoring thin compression artifacts.
+    return np.count_nonzero(cv2.erode(change, None) >= _CONTRAST / 4) >= _MIN_AREA
 
 
 class FallThrough:

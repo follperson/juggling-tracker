@@ -1737,6 +1737,21 @@ Matched controls kept all 30 credited holds and still missed 26. These
 tests used rendered video with supplied detections. The change adds no
 drop, leaves the default `flight` mode alone and needs testing on jugglers.
 
+The detector can lose the ball just above the hand. Paired mode now
+checks the video through that gap when the fit already shows a descent
+and ends less than 0.15 seconds before the crossing at default settings.
+The color must remain visible in every frame through the exit. A faint
+hand moving with the ball can also keep a low catch from being erased.
+
+On the same 24 and 32 simulated misses above, false credits fell from
+10 to 3 and from 17 to 5. On 24 additional simulated misses at 24–60 fps
+they fell from 12 to 7. Across the 80 matched saves, all 42 previously
+credited catches remained and 38 were still missed. The 24 corrected paths
+showed no switches over 406 visible positions. Decisions came 1.52–1.57
+seconds after contact. One pickup replay kept all ten subsequent catches
+at their original times. These simulations reuse the same throw geometry
+and supplied boxes. They give no estimate of accuracy on new jugglers.
+
 ### When the ball falls out of the side of the picture
 
 A throw can look complete to the detector even as the juggler watches the
