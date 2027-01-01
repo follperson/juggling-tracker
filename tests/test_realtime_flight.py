@@ -1381,3 +1381,52 @@ def test_paired_traces_a_known_throw_past_one_interleaved_descent(case, stop_ear
         assert [frame for frame, _, _ in reports] == [expected, expected]
         if case in ("second-approach", "default"):
             assert hints[470:512] == [2] * 42
+
+
+@pytest.mark.parametrize("case", ["stop", "deflection", "video-veto"])
+def test_finish_recovers_only_a_complete_uninterrupted_cascade_gap(case):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(60, noise=.008, seed=831113)
+    frames = defaultdict(list)
+    origins = {}
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        frames[d.frame_idx].append(d)
+        origins[d.t, d.x, d.y] = ball
+    if case == "deflection":
+        # A spare supplies the expected rethrow while the incoming ball
+        # deflects off the hand and falls away from its original parabola.
+        last, = [p for p in frames[790] if origins[p.t, p.x, p.y] == 2]
+        for k in range(1, 9):
+            frames[790 + k].append(Detection(
+                frame_idx=790 + k, t=(790 + k) / 30, x=last.x + .020 * k,
+                y=last.y + .036 * k + (k / 30)**2, w=.015, h=.015, confidence=.95,
+            ))
+
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    reports = []
+    tracker.on_catch_confirmed = lambda event, arc, hand: reports.append((event.t, arc))
+    if case == "video-veto":
+        tracker.check_fall = lambda arc, t: abs(t - sim.catch_times[54]) < .14
+    for i in range(846):
+        tracker.feed(frames[i], i / 30)
+    start = len(reports)
+    assert not any(25.3 < t < 26.5 for t, _ in reports)
+    final = tracker.finalize()
+    assert tracker.finalize() == final
+    expected = 58 if case == "stop" else 55
+    assert final.catches_total == len(reports) == tracker.run_records[0].catches == expected
+    assert final.runs_completed == 1
+    if case != "stop":
+        assert not any(25.3 < t < 26.5 for t, _ in reports)
+        return
+
+    # The ordinary four last landings still stand. Each restored path
+    # belongs to its own ball and shares no observations with another.
+    tail = reports[start:]
+    assert [t for t, _ in tail] == pytest.approx(sim.catch_times[53:], abs=.025)
+    for (_, arc), ball in zip(tail[:3], [3, 1, 2], strict=True):
+        assert {origins[p] for p in arc._members} == {ball}
+        assert all(arc._members.isdisjoint(other._members) for _, other in tail if other is not arc)

@@ -1587,6 +1587,28 @@ the change, 24 more simulations kept the same 1,321 matches out of
 a correction to the saved path on specific simulated crossings. The
 default mode still has the original error.
 
+### Stopping just after a crossing
+
+In experimental paired mode, the final count can now include catches
+that disappeared when the tracker mixed up balls at a crossing. When
+you end the recording, it checks whether two parts of the same cascade
+fit together. Each missing catch needs its own observed flight and a
+separate throw back up from the receiving hand. The tracker leaves the
+gap alone if it sees motion below the hands or cannot account for every
+beat. A low detection from an unrelated object can also block recovery.
+
+In the [simulation above](../tests/test_realtime_flight.py), stopping
+on the first frame after the last catch gave 58 matches out of 60,
+up from 55. All 55 original reports kept their trajectories and times.
+The three new estimates were 2 to 20 ms early. Those catches appear in
+the final count only. The 6.52 s delay during longer recordings remains.
+
+On 24 more simulated stops tested after freezing the change, one went
+from 51 to 54 matches. The other 23 were unchanged. Across the 24,
+matches rose from 1,334 to 1,337 of 1,440. Two unsupported reports
+remained. These results apply to simulated three-ball cascades.
+The default matcher and the 22 familiar recordings were unchanged.
+
 ### When two different colors land close together
 
 If the last throw of a streak disappears into a neighboring flight, try
