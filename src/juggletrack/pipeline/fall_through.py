@@ -1,7 +1,8 @@
-"""Check for a ball that keeps falling out of the side of the picture."""
+"""Check for a ball that keeps falling out of the picture."""
 from __future__ import annotations
 
 from collections import deque
+from itertools import pairwise
 from math import hypot
 from statistics import median
 from typing import NamedTuple
@@ -10,6 +11,8 @@ import cv2
 import numpy as np
 
 from juggletrack.analyze import AnalyzeConfig
+from juggletrack.arcs.extract import _GRAVITY_BAND
+from juggletrack.arcs.fit import fit_arc
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.pipeline.realtime import RealtimeConfig
 from juggletrack.types import Arc
@@ -554,6 +557,83 @@ def _slower_exit(points: list[tuple[float, float, float]], arc: Arc, crossing: f
             straight += (y - line) ** 2
             falling += (y - expected) ** 2
     return bool(falling < straight)
+
+
+def bottom_exit(
+    samples: list[_Frame], contrast: deque[_Frame], colors: np.ndarray,
+    arc: Arc, crossing: float, cfg: AnalyzeConfig,
+) -> bool:
+    """Trace one isolated color from the incoming arc to a visible bottom exit."""
+    if len(samples) < max(3, cfg.min_points) or not any(
+        t > crossing and cv2.countNonZero(cv2.LUT(im[-1:], colors)) for t, im in samples
+    ):
+        return False
+    step = median(b[0] - a[0] for a, b in pairwise(samples))
+    max_gap = min(1.5 * step, cfg.min_duration / 2)
+    if any(not 0 < b[0] - a[0] <= max_gap for a, b in pairwise(samples)):
+        return False
+    frames = list(contrast)[-len(samples):]
+    if len(frames) != len(samples) or any(a[0] != b[0] for a, b in zip(frames, samples, strict=True)):
+        return False
+    height, width = samples[0][1].shape
+    path = []
+    prev = None
+    for i, (t, image) in enumerate(samples):
+        mask = cv2.LUT(image, colors)
+        _, _, boxes, centers = cv2.connectedComponentsWithStats(mask)
+        patches = [j for j in range(1, len(boxes)) if boxes[j, 4] >= _MIN_AREA]
+        if len(patches) != 1:
+            return False
+        j = patches[0]
+        left, top, w, h, _ = boxes[j]
+        x, y = (centers[j] + .5) / (width, height)
+        if (left == 0 or left + w == width or max(w / width, h / height) > cfg.link_max_dist
+                or t < crossing and hypot(x - arc.x_at(t), y - arc.y_at(t)) > cfg.resid_tol):
+            return False
+        if prev is not None:
+            u, v = prev
+            if y <= v or hypot(x - u, y - v) > cfg.link_max_dist:
+                return False
+        prev = (x, y)
+        if t >= crossing:
+            # A palm moving with the ball can carry it out of view.
+            # Look for moving detail just outside the colored patch.
+            if _moving_surround(frames, i, left, top, w, h):
+                return False
+            path.append((t, x, y, 1.))
+        if top + h == height:
+            break
+    else:
+        return False
+
+    # A graze can change lateral speed. The new path must still fall from
+    # the hand under the incoming gravity and clear the edge on the next frame.
+    if (len(path) < max(3, cfg.min_points) or t - crossing < cfg.min_duration
+            or y - arc.y_at(crossing) <= 2 * FLOOR_MARGIN
+            or samples[-1][0] - t < cfg.min_duration):
+        return False
+    tail = fit_arc(np.array(path))
+    if (tail.vy_at(crossing) <= 0 or abs(tail.ay - arc.ay) > _GRAVITY_BAND * arc.ay
+            or hypot(tail.x_at(crossing) - arc.x_at(crossing),
+                     tail.y_at(crossing) - arc.y_at(crossing)) > cfg.resid_tol
+            or tail.y_at(samples[i + 1][0]) < 1 + h / (2 * height)
+            or any(hypot(tail.x_at(s) - u, tail.y_at(s) - v) > cfg.resid_tol for s, u, v, _ in path)):
+        return False
+    # A low save may clip the frame and come back up. Require clear
+    # pictures through confirmation, including the original hand.
+    return (_fixed_texture(frames[:i + 2])
+            and all(cv2.countNonZero(cv2.LUT(image, colors)) < _MIN_AREA for _, image in samples[i + 1:]))
+
+
+def _moving_surround(frames: list[_Frame], i: int, x: int, y: int, w: int, h: int) -> bool:
+    left, top = max(0, x - w), max(0, y - h)
+    region = np.s_[top:y + 2 * h, left:x + 2 * w]
+    image = frames[i][1][region]
+    change = cv2.min(cv2.absdiff(image, frames[0][1][region]),
+                     cv2.absdiff(image, frames[-1][1][region]))
+    # Exclude the patch and its one-pixel rim.
+    change[max(0, y - top - 1):y - top + h + 1, max(0, x - left - 1):x - left + w + 1] = 0
+    return np.count_nonzero(change >= _CONTRAST) >= _MIN_AREA
 
 
 class FallThrough:

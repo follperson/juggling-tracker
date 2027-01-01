@@ -48,6 +48,10 @@ def _replay(monkeypatch, scene, *, mode="paired", fps=25, seconds=5, rounded=Fal
                 cv2.circle(image, (round(x * 480), round(y * 288)), 3, color, -1)
         frames.append(image)
 
+    return _play(monkeypatch, frames, boxes, fps, mode, rounded)
+
+
+def _play(monkeypatch, frames, boxes, fps, mode, rounded):
     class Capture:
         idx = -1
 
@@ -61,7 +65,7 @@ def _replay(monkeypatch, scene, *, mode="paired", fps=25, seconds=5, rounded=Fal
 
         def read(self):
             self.idx += 1
-            return (True, frames[self.idx]) if self.idx < len(frames) else (False, None)
+            return (True, frames[self.idx].copy()) if self.idx < len(frames) else (False, None)
 
         def release(self):
             pass
@@ -162,3 +166,52 @@ def test_sideways_deflection_that_keeps_falling_is_not_a_save(monkeypatch, fps):
 
 def test_replay_can_round_the_source_clock_to_milliseconds(monkeypatch):
     assert len(_replay(monkeypatch, "held", fps=24, rounded=True)) == 4
+
+
+def test_only_the_incoming_ball_falling_out_the_bottom_cancels_a_catch(monkeypatch):
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(60, fps=30, noise=.008, seed=831113)
+    contact = sim.catch_times[53]
+    # The detector misses one frame at the hand. With exactly these
+    # boxes, either the incoming ball or a spare could be falling away.
+    boxes = [d for d, ball in zip(sim.detections, sim.ball_ids, strict=True)
+             if ball != 3 or d.frame_idx < 763]
+    incoming = {d.frame_idx: (d.x, d.y) for d, ball in zip(sim.detections, sim.ball_ids, strict=True)
+                if ball == 3 and 750 <= d.frame_idx < 763}
+    falling = {}
+    for i in range(764, 774):
+        dt = i / 30 - contact
+        x, y = .41 + .38 * dt, .65 + .76 * dt + .97 * dt**2
+        falling[i] = (x, y)
+        boxes.append(Detection(frame_idx=i, t=i / 30, x=x, y=y, w=.015, h=.015, confidence=.9))
+    boxes.sort(key=lambda d: d.frame_idx)
+    incoming[763] = tuple((a + b) / 2 for a, b in zip(incoming[762], falling[764], strict=True))
+
+    def replay(scene):
+        blank = np.full((320, 480, 3), 220, np.uint8)
+        if scene != "plain":
+            blank[::12, ::12] = 120  # stationary detail to rule out camera motion
+        frames = [blank] * 881
+        blue, pink = (220, 180, 40), (235, 70, 180)
+        for i, (x, y) in (incoming | falling).items():
+            if scene == "gap" and i == 763:
+                continue
+            image = frames[i] = blank.copy()
+            spare = scene == "spare" and i in falling
+            center = round(x * 480), round(y * 320)
+            if scene == "carry" and i in falling:
+                cv2.ellipse(image, (center[0] - 6, center[1] + 7), (12, 6), 0, 0, 360, (98, 98, 98), -1)
+            cv2.circle(image, center, 5, pink if spare else blue, -1)
+            if spare:
+                cv2.circle(image, (184, 208), 5, blue, -1)
+        if scene == "return":
+            frames[775] = frames[772]
+        return _play(monkeypatch, frames, boxes, 30, "paired", False)
+
+    held = replay("spare")
+    contact_events = [e for e in held if abs(e["estimated_event_t"] - contact) < .14]
+    assert len(contact_events) == 1
+    for scene in ("gap", "return", "carry", "plain"):
+        assert replay(scene) == held, scene
+    assert replay("slip") == [e for e in held if e not in contact_events]
