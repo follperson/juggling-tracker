@@ -31,6 +31,7 @@ from juggletrack.arcs.extract import (
     filter_static_detections,
 )
 from juggletrack.arcs.fit import fit_arc, points_array, x_residuals, y_residuals
+from juggletrack.arcs.recover import _apex_fits
 from juggletrack.events.catches import landing_catches
 from juggletrack.sim import CascadeParams, simulate_cascade
 from juggletrack.types import Arc, Detection
@@ -1929,6 +1930,8 @@ def test_a_point_on_the_growth_limit_matches_reference(axis, limit):
             expected = _ref_grow_flight(rows.tolist(), apex, 0, 0.02, 0.01)
             got = _seed_pieces(rows, list(range(13)), 0.01).gravities
             assert got == ([] if expected is None else [expected[2]]), (k, step)
+            recovered = expected and fit_arc(rows[expected[0] : expected[1] + 1])
+            assert list(_apex_fits(rows, 0.01)) == [(apex, recovered)], (k, step)
             joined.add(expected is not None and expected[1] > hi)
     assert joined == {True, False}
 
@@ -1951,6 +1954,8 @@ def test_growth_across_a_gap_longer_than_the_run_matches_reference():
     expected = _ref_grow_flight(rows, 4, 0, 0.04, 0.02)
     assert expected is not None
     assert _grow_flight(rows, 4, 0, 0.04, 0.02, _exact_margin(np.array(rows))) == expected
+    rows = np.array(rows)
+    assert list(_apex_fits(rows, 0.02)) == [(4, fit_arc(rows[expected[0] : expected[1] + 1]))]
 
 
 @pytest.mark.parametrize("weightless", [slice(8, 16), slice(0, 8), slice(None)])

@@ -24,7 +24,7 @@ from juggletrack.analyze import AnalyzeConfig
 from juggletrack.arcs.extract import _link_fragments, assign_detections, filter_static_detections
 from juggletrack.arcs.fit import points_array
 from juggletrack.arcs.local_cascade import recover_local_flights
-from juggletrack.arcs.recover import _apexes, _grow, propose_apex_flights
+from juggletrack.arcs.recover import _apex_fits, propose_apex_flights
 from juggletrack.detect.registered import BallProfile, registered_proposals
 from juggletrack.eval.benchmark import _implementation_sha256
 from juggletrack.pipeline.live_color import _overlapping_airborne_props
@@ -64,11 +64,10 @@ def audit(points, distance, cfg):
     fragments = []
     for indices in _link_fragments(arr, cfg.link_max_dt, distance):
         rows = arr[indices]
-        apexes = _apexes(rows[:, 2], 2 * cfg.resid_tol)
         fragments.append({
             "observed_txy": rows[:, :3].tolist(),
             "turns": [{"row_index": i, "grown_fit": fitted.model_dump() if fitted else None}
-                      for i in apexes for fitted in [_grow(rows, i, cfg.resid_tol)]],
+                      for i, fitted in _apex_fits(rows, cfg.resid_tol)],
         })
     options = dict(resid_tol=cfg.resid_tol, link_max_dt=cfg.link_max_dt,
                    link_max_dist=distance, static_cell=cfg.static_cell,

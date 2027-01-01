@@ -3,8 +3,9 @@ import math
 import numpy as np
 
 from juggletrack.arcs.fit import fit_arc
-from juggletrack.arcs.recover import _apexes, _grow, accept_stable_flights, stable_cohort
+from juggletrack.arcs.recover import _apex_fits, accept_stable_flights, stable_cohort
 from juggletrack.types import Arc
+from tests.test_extract import _ref_grow_flight
 
 
 def arc(start, *, gravity=.4, height=.4, identity=0):
@@ -60,14 +61,20 @@ def test_witnessed_apex_growth_agrees_with_direct_fit_without_hand_motion():
     original = arc(0)
     rows = np.asarray([(t, original.x_at(t), original.y_at(t), 1.)
                        for t in np.linspace(0, 2, 61)])
-    apexes = _apexes(rows[:, 2], .04)
-    assert apexes == [30]
-    grown = _grow(rows, 30, .02)
+    ((apex, grown),) = _apex_fits(rows, .02)
+    assert apex == 30
     direct = fit_arc(rows)
     assert grown is not None
     assert np.allclose([grown.ay, grown.by, grown.cy, grown.bx, grown.cx],
                        [direct.ay, direct.by, direct.cy, direct.bx, direct.cx])
-    assert _apexes(np.linspace(.4, .8, 30), .04) == []
+    rows[:, 2] = np.linspace(.4, .8, 61)
+    assert list(_apex_fits(rows, .02)) == []
+
+
+def test_points_without_confidence_grow_no_flight():
+    flight = arc(0)
+    rows = np.asarray([(t, flight.x_at(t), flight.y_at(t), 0.) for t in np.linspace(0, 2, 61)])
+    assert list(_apex_fits(rows, .02)) == [(30, None)]
 
 
 def test_weak_cohort_skips_expensive_proposal_pass(monkeypatch):
@@ -84,8 +91,9 @@ def test_weak_cohort_skips_expensive_proposal_pass(monkeypatch):
     assert enabled == baseline
 
 
-def test_growth_fast_path_matches_exact_reference_across_noise_and_clock_scales():
+def test_growth_matches_exact_reference_across_noise_and_clock_scales():
     rng = np.random.default_rng(20261126)
+    grown = 0
     for scale in (.1, 1., 10.):
         for offset in (0., 1e6):
             for noise in (0., .001, .006):
@@ -95,7 +103,8 @@ def test_growth_fast_path_matches_exact_reference_across_noise_and_clock_scales(
                                         .7 - .8 * times + .4 * times**2
                                         + rng.normal(0, noise, len(times)),
                                         rng.uniform(.1, 1, len(times))))
-                for apex in _apexes(rows[:, 2], .04):
-                    fast = _grow(rows, apex, .02)
-                    exact = _grow(rows, apex, .02, exact=True)
-                    assert fast == exact
+                for apex, fit in _apex_fits(rows, .02):
+                    run = _ref_grow_flight(rows.tolist(), apex, 0, .04, .02)
+                    assert fit == (fit_arc(rows[run[0]:run[1] + 1]) if run else None)
+                    grown += run is not None
+    assert grown == 18
