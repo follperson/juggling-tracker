@@ -80,7 +80,8 @@ class YOLODetector:
         self.device = device
         # Measured on the CPU, a batch is slower than its frames one by one.
         # Exported weights can be fixed to one image for each call.
-        self.batch_size = GPU_BATCH if on_gpu and model_path.endswith(".pt") else 1
+        self.variable_imgsz = model_path.endswith(".pt")
+        self.batch_size = GPU_BATCH if on_gpu and self.variable_imgsz else 1
 
     def can_skip_batch(self, first_idx: int) -> bool:
         # Keep startup on the original first GPU batch. Otherwise startup

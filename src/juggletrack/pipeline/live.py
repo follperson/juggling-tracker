@@ -26,6 +26,7 @@ import numpy as np
 
 from juggletrack.arcs.extract import assign_detections
 from juggletrack.detect import BallDetector
+from juggletrack.detect.yolo import YOLODetector
 from juggletrack.pipeline.draw import (
     draw_arc_tails,
     draw_detections,
@@ -501,7 +502,7 @@ def _with_ball_detail(view: np.ndarray, detail: _SetupDetail) -> np.ndarray:
 
 
 def _setup_view(
-    frame: np.ndarray, hint: str | None = None, *, held: str | None = None
+    frame: np.ndarray, hint: str | None = None, *, held: str | None = None, imgsz: int | None = None,
 ) -> np.ndarray:
     """Show the entire throw at the same size in warm-up and replay."""
     controls = "P replay   R reset   SPACE start   Q quit"
@@ -512,7 +513,11 @@ def _setup_view(
             "P live   R reset   SPACE start   Q quit",
         )
     else:
-        lines = ("Setup   Toss one ball   Z zoom", hint, controls)
+        title = "Setup   Toss one ball   Z zoom"
+        if imgsz is not None:
+            shortcut = "3 for 320" if imgsz == 640 else "6 for 640"
+            title = f"Toss 1 ball  Z zoom  {imgsz}px  {shortcut}"
+        lines = (title, hint, controls)
 
     # Size both footers from the longest row so P never resizes the window.
     font = cv2.FONT_HERSHEY_SIMPLEX
@@ -527,9 +532,15 @@ def _setup_view(
     return view
 
 
-def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) -> None:
+def _camera_setup(
+    cap, detector: BallDetector, stop: SessionStop | None = None, *, allow_resize: bool = True,
+) -> None:
     from juggletrack.pipeline.framing import SETUP_REPLAY_S, FramingCheck
 
+    # Change the same detector that will count practice. Fixed exports and
+    # sessions with a separate calibration size keep their requested settings.
+    adjustable = (detector if allow_resize and isinstance(detector, YOLODetector)
+                  and detector.variable_imgsz and detector.imgsz in (320, 640) else None)
     check = FramingCheck()
     # Two seconds at up to 60 Hz. Only the optional warm-up owns this history.
     history: deque[tuple[float, np.ndarray, _SetupDetail]] = deque(maxlen=121)
@@ -587,7 +598,7 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
                 patch = _crop_at(frame, last, radius=radius)
                 detail = _SetupDetail(patch, missing=patch is not None)
             history.append((t, overview, detail))
-            preview = _setup_view(overview, message)
+            preview = _setup_view(overview, message, imgsz=adjustable.imgsz if adjustable else None)
         if zoom:
             preview = _with_ball_detail(preview, detail)
         idx += 1
@@ -602,6 +613,12 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
             raise SetupCancelled("Setup cancelled")
         if key in (ord("z"), ord("Z")):
             zoom = not zoom
+        resize = False
+        if adjustable and not replay and key in (ord("3"), ord("6")):
+            size = 320 if key == ord("3") else 640
+            if size != adjustable.imgsz:
+                adjustable.imgsz = size
+                resize = True
         toggle = key in (ord("p"), ord("P"))
         if toggle and not replay:
             replay = True
@@ -613,10 +630,10 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
             paused = True
             delta = -1 if key in (ord("j"), ord("J")) else 1
             cursor = min(len(history) - 1, max(0, cursor + delta))
-        elif key in (ord("r"), ord("R")) or (
+        elif resize or key in (ord("r"), ord("R")) or (
             replay and (toggle or (not paused and cursor == len(history) - 1))
         ):
-            # A camera adjustment during replay invalidates earlier guidance.
+            # A new detector size or camera position invalidates earlier guidance.
             check = FramingCheck()
             history.clear()
             playback_origin = None
@@ -861,7 +878,7 @@ def run_live(
     try:
         if check_framing:
             try:
-                _camera_setup(cap, detector, stop)
+                _camera_setup(cap, detector, stop, allow_resize=calibration_detector is None)
             except KeyboardInterrupt as exc:
                 raise SetupCancelled("Setup cancelled") from exc
         while True:

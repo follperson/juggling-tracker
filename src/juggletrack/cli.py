@@ -1772,7 +1772,7 @@ def live(
     ),
     check_framing: bool = typer.Option(
         False, "--check-framing", help="Experimental webcam warm-up. Z toggles detail, P replays up to two seconds. "
-             "Space starts practice.",
+             "When shown, 3 and 6 choose 320 or 640 for detection. Space starts practice.",
     ),
     max_frames: int | None = typer.Option(None, min=1),
     out: Path | None = typer.Option(None, help="Directory to write live_session.json into. An earlier one is kept under a number"),
@@ -2043,6 +2043,10 @@ def live(
         else:
             message = f"could not open source {src}"
         raise typer.BadParameter(message, param_hint="source") from exc
+    # A setup choice applies to every practice frame, including enrollment.
+    practice_imgsz = detector.imgsz if check_framing else imgsz
+    if detector_info is not None:
+        detector_info["imgsz"] = practice_imgsz
     practice_runs = practice.primary_run_catches
     practice_total = practice.catch_total(final)
     # Lengths that the person entered can add more than the other corrections removed.
@@ -2058,16 +2062,20 @@ def live(
             raise typer.BadParameter("weights changed during the catch recording", param_hint="--model")
         if timeline is not None:
             timeline.report.update(provenance)
+            if practice_imgsz != imgsz:
+                timeline.report["detector_imgsz"] = practice_imgsz
             with _atomic_report(drop_timeline) as temporary:
                 temporary.write_text(json.dumps(timeline.report, indent=2) + "\n")
         if calibration_info is not None:
             enrollment["calibration_detector"] = calibration_info
         if out is not None:
             with _atomic_report(out / "live_session.json") as temporary:
-                if (practice.primary_runs or practice.edited
+                if (practice.primary_runs or practice.edited or practice_imgsz != imgsz
                         or check_floor_y is not None or practice.slowest_rate is not None
                         or catch_events or catch_matching != CatchMatching.time or profiles or learn_colors_for is not None):
                     report = final.model_dump()
+                    if practice_imgsz != imgsz:
+                        report["detector_imgsz"] = practice_imgsz
                     if check_floor_y is not None:
                         report["check_floor_y"] = check_floor_y
                     if practice.slowest_rate is not None:
@@ -2138,6 +2146,8 @@ def live(
         typer.echo(f"this session could not be saved: {unsaved}", err=True)
     elif out is not None:
         typer.echo(f"results in {out / 'live_session.json'}")
+    if practice_imgsz != imgsz:
+        typer.echo(f"Practice used --imgsz {practice_imgsz}. Use this setting to repeat it.")
     if recording is not None:
         recording.close()
         if recording.saved:
