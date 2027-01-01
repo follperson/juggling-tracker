@@ -82,6 +82,8 @@ class MotionPreview:
     previous_points: tuple[Detection, ...] = ()
     reversal_arc: Arc | None = None
     withdrawn: tuple[bool, float] | None = None
+    lone_launch: Arc | None = None
+    second_launch: Detection | None = None
 
     def label(
         self, cue: MotionCue | None, t: float, points: list[Detection], cfg: AnalyzeConfig,
@@ -91,6 +93,11 @@ class MotionPreview:
         older, prior = self.older_points, self.previous_points
         self.older_points, self.previous_points = prior, tuple(points)
         held, self.possible_hold = self.possible_hold, ()
+        # A refit can stop describing the launch as solitary on the
+        # exact frame the second throw appears. Carry it for one frame.
+        lone, second = self.lone_launch, self.second_launch
+        self.lone_launch = cue.lone_high if cue is not None and len(points) == 1 else None
+        self.second_launch = None
         if cue is not None and cue.reversal and cue.pending is not None:
             # Keep the original fit so a wobbling spare cannot slow the
             # reference speed. A preview cannot end a pause for a later
@@ -106,8 +113,19 @@ class MotionPreview:
         self.previous_top = min((p.y for p in points), default=1.0) if cue else 1.0
         if cue is None or not cue.visible(t, points, tol):
             return None
-        if cue.lone_high is not None and _second_ball_at_launch(cue.lone_high, prior, points, tol):
-            return None
+        launch = cue.lone_high or lone
+        if launch is not None and (launch.bx > 0) != cue.high_right and cue.pending is None:
+            self.second_launch = _second_ball_at_launch(launch, prior, points, tol, second)
+            if self.second_launch is not None:
+                self.lone_launch = launch
+                # Keep the existing one-frame hold at the launch hand.
+                # A noisy low return can mimic one rising step. Only
+                # extend the hold after two steps with both balls in view.
+                # On the first step, older still contains the lone high.
+                if second is None and cue.lone_high is not None:
+                    return None
+                if second is not None and len(older) == 2:
+                    return None
         if cue.pending is None and cue.hand_y is not None:
             # A refit can briefly lose an opposing throw. A new return
             # can restore this direction, even in the same run.
@@ -168,24 +186,36 @@ def _distance(a: Detection, b: Detection) -> float:
 
 def _second_ball_at_launch(
     arc: Arc, prior: tuple[Detection, ...], points: list[Detection], tol: float,
-) -> bool:
-    """One new point at the launch hand does not establish a return."""
-    if len(prior) != 1 or len(points) != 2 or arc.t_end <= arc.apex_t():
-        return False
-    # The reversed throw must still be descending toward the other
-    # hand. A different ball near its path can be the old exchange
-    # reappearing after an occlusion.
-    before = prior[0]
+    second: Detection | None,
+) -> Detection | None:
+    """Follow a second high throw only while the first keeps descending."""
+    if len(points) != 2 or len(prior) != (1 if second is None else 2) or arc.t_end <= arc.apex_t():
+        return None
+    before = prior[1] if prior[0] is second else prior[0]
     if hypot(before.x - arc.x_at(before.t), before.y - arc.y_at(before.t)) > tol:
-        return False
-    x, y = arc.x_at(arc.t_start), arc.y_at(arc.t_start)
+        return None
     for high, other in (points, points[::-1]):
-        if (high.frame_idx == before.frame_idx + 1 and high.t > before.t
+        if not (high.frame_idx == before.frame_idx + 1 and high.t > before.t
                 and high.y > before.y and _matches_travel(before, high, arc)
-                and hypot(high.x - arc.x_at(high.t), high.y - arc.y_at(high.t)) <= tol
-                and hypot(other.x - x, other.y - y) <= tol):
-            return True
-    return False
+                and hypot(high.x - arc.x_at(high.t), high.y - arc.y_at(high.t)) <= tol):
+            continue
+        if second is None:
+            x, y = arc.x_at(arc.t_start), arc.y_at(arc.t_start)
+            if hypot(other.x - x, other.y - y) <= tol:
+                return other
+        elif _rising_like_launch(second, other, arc):
+            return other
+    return None
+
+
+def _rising_like_launch(a: Detection, b: Detection, arc: Arc) -> bool:
+    # A low return can start at the same hand. Require travel in the
+    # same direction and a rise closer to the first launch than a hold.
+    if b.frame_idx != a.frame_idx + 1 or b.t <= a.t or not _matches_travel(a, b, arc):
+        return False
+    rise = a.y - b.y
+    expected = arc.y_at(arc.t_start) - arc.y_at(arc.t_start + (b.t - a.t))
+    return rise > abs(b.x - a.x) and abs(rise - expected) < min(rise, expected)
 
 
 def _still_exchanging(
