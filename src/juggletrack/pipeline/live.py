@@ -439,6 +439,7 @@ def _warmup_frame(frame: np.ndarray) -> np.ndarray:
 
 
 _OUTSIDE_CAMERA = (183, 92, 24)
+_DETAIL_RADIUS = 64
 
 
 def _ball_detail(frame: np.ndarray, detections: list[Detection]) -> np.ndarray | None:
@@ -453,7 +454,9 @@ def _ball_detail(frame: np.ndarray, detections: list[Detection]) -> np.ndarray |
     return _crop_at(frame, ball)
 
 
-def _crop_at(frame: np.ndarray, ball: Detection) -> np.ndarray | None:
+def _crop_at(
+    frame: np.ndarray, ball: Detection, *, radius: int = _DETAIL_RADIUS,
+) -> np.ndarray | None:
     if not (0 <= ball.x <= 1 and 0 <= ball.y <= 1 and 0 < ball.confidence <= 1):
         return None
     h, w = frame.shape[:2]
@@ -461,10 +464,11 @@ def _crop_at(frame: np.ndarray, ball: Detection) -> np.ndarray | None:
     y = min(round(ball.y * h), h - 1)
     # Keep the detection centered. Moving the crop inwards at an edge
     # would make it hard to tell which part of a throw left the picture.
-    left, top = max(0, x - 64), max(0, y - 64)
-    right, bottom = min(w, x + 64), min(h, y + 64)
-    patch = np.full((128, 128, 3), _OUTSIDE_CAMERA, dtype=frame.dtype)
-    patch[64 + top - y:64 + bottom - y, 64 + left - x:64 + right - x] = frame[top:bottom, left:right]
+    left, top = max(0, x - radius), max(0, y - radius)
+    right, bottom = min(w, x + radius), min(h, y + radius)
+    patch = np.full((2 * radius, 2 * radius, 3), _OUTSIDE_CAMERA, dtype=frame.dtype)
+    x0, y0 = radius + left - x, radius + top - y
+    patch[y0:y0 + bottom - top, x0:x0 + right - left] = frame[top:bottom, left:right]
     return patch
 
 
@@ -483,7 +487,9 @@ def _with_ball_detail(view: np.ndarray, detail: _SetupDetail) -> np.ndarray:
     font = cv2.FONT_HERSHEY_SIMPLEX
     white = (240, 240, 240)
     patch = detail.patch
-    label = "Last position (no detection)" if detail.missing else "Top detection   2x"
+    label = "Top detection   2x"
+    if detail.missing and patch is not None:
+        label = "Last position 1x (no detection)" if patch.shape[1] == 256 else "Last position (no detection)"
     cv2.putText(panel, label, (12, 25), font, .62, white, 1, cv2.LINE_AA)
     if patch is None:
         cv2.putText(panel, "No clear detection", (24, 171), font, .55, white, 1, cv2.LINE_AA)
@@ -573,7 +579,12 @@ def _camera_setup(cap, detector: BallDetector, stop: SessionStop | None = None) 
             if last is None:
                 detail = _SetupDetail(_ball_detail(frame, detections), missing=False)
             else:
-                patch = _crop_at(frame, last)
+                # Widen the view if recent motion could take the ball
+                # beyond the crop. Never move the center on a guess.
+                radius = _DETAIL_RADIUS
+                if check.estimated_travel_px(t) >= radius:
+                    radius *= 2
+                patch = _crop_at(frame, last, radius=radius)
                 detail = _SetupDetail(patch, missing=patch is not None)
             history.append((t, overview, detail))
             preview = _setup_view(overview, message)

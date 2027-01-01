@@ -88,10 +88,14 @@ class _ObjectsAtRest:
         return moving, resting
 
 
+_ZOOM_GAP_S = .15
+
+
 class _ZoomAnchor(NamedTuple):
     ball: Detection
     t: float
     shape: tuple[int, ...]
+    speed_px_s: float
 
 
 class FramingCheck:
@@ -114,6 +118,24 @@ class FramingCheck:
         """A place to look in the current image, never evidence for a hint."""
         return self._zoom.ball if self._zoom is not None else None
 
+    def estimated_travel_px(self, t: float) -> float:
+        """How far the ball could travel along either image axis during a gap."""
+        if self._zoom is None:
+            return 0.
+        return self._zoom.speed_px_s * (t - self._zoom.t)
+
+    def _anchor(self, ball: Detection, t: float, shape: tuple[int, ...]) -> _ZoomAnchor | None:
+        if not (0 <= ball.x <= 1 and 0 <= ball.y <= 1 and 0 < ball.confidence <= 1):
+            return None
+        prev = self._zoom
+        speed = 0.
+        if prev is not None and shape == prev.shape and 0 < t - prev.t <= _ZOOM_GAP_S:
+            height, width = shape[:2]
+            dx = abs(ball.x - prev.ball.x) * width
+            dy = abs(ball.y - prev.ball.y) * height
+            speed = max(dx, dy) / (t - prev.t)
+        return _ZoomAnchor(ball, t, shape, speed)
+
     def preview(self, frame, t: float, detections: list[Detection]) -> str:
         """Forget pre-adjustment throws without treating a moving ball as a pan."""
         if self._reference is not None or detections:
@@ -130,9 +152,9 @@ class FramingCheck:
             if self._reference is None or (detections and not self._watching_throw()):
                 self._reference = gray
         if detections:
-            self._zoom = _ZoomAnchor(detections[0], t, frame.shape) if len(detections) == 1 else None
+            self._zoom = self._anchor(detections[0], t, frame.shape) if len(detections) == 1 else None
         elif self._zoom is not None:
-            if frame.shape != self._zoom.shape or not 0 < t - self._zoom.t <= .15:
+            if frame.shape != self._zoom.shape or not 0 < t - self._zoom.t <= _ZOOM_GAP_S:
                 self._zoom = None
         message = self.feed(t, detections, frame=frame)
         # Keep watching for a second camera move between throws while

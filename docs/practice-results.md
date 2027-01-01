@@ -255,7 +255,28 @@ and landscape. The detail pane preserved the exact edge pixels in
 **0 of 64 before and 64 of 64 after**, both live and when zoom was
 first enabled during replay. It showed one or two clear pixels in 32
 cases and no gap in 32 touching or clipped cases. In eight separate
-fast passes the ball left the crop in all eight.
+fast passes the ball traveled 84 pixels during four missed detections
+and left the original crop every time.
+
+### When a fast throw leaves the zoom panel
+
+The warm-up now widens the panel to 1x if the last two positions suggest
+the ball could leave the 2x view. The center stays on the last detection.
+On the same eight fast passes, the ball and its one pixel of clearance
+appeared in **all eight** views, both live and in replay.
+
+In 348 more simulated warm-ups, the camera captured at least part of
+the ball in 2,267 frames with no detection. The panel showed all the
+available ball pixels in 774 frames before and 1,124 after. Within two
+pixels of a camera edge, the panel showed the edge and all the captured
+ball pixels in 3 of 34 frames before and 16 after. In 82 frames the ball
+already fit and appeared smaller, mostly when it slowed or reversed.
+
+In a portrait crop of one familiar drill, 13 distinct frames changed.
+Two reviewers could locate a complete ball in nine. The full ball fit
+in the panel in zero of those nine frames before and three after.
+Six remained too far from the last detection. All eight marked peaks
+still appeared in replay in both the original view and the portrait crop.
 
 Framing prompts stayed the same across 414 simulated warm-ups. The
 camera can miss a brief clip between frames. We haven't measured
