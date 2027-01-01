@@ -414,20 +414,22 @@ def test_live_motion_checks_the_whole_launch_before_clearing(gap):
     assert labels[cut + 21:] == ["High right, low left"] * 14
 
 
-@pytest.mark.parametrize("mirror", [False, True])
-@pytest.mark.parametrize("fps", [29, 60])
-def test_live_motion_does_not_flash_the_old_cue_at_the_second_launch(fps, mirror):
-    cut = round(4.59 * fps)
+def _switch_at(fps, mirror, cut):
     points = [p for p in sequence(fps=fps, mirror=mirror) if p.frame_idx < cut]
     fresh = sequence(fps=fps, mirror=not mirror)
     shift = cut - fresh[0].frame_idx
     for p in fresh:
         i = p.frame_idx + shift
         points.append(p.model_copy(update={"frame_idx": i, "t": i / fps}))
+    return points, ceil(33 * fps / 30) + shift
 
-    # The second ball appears at the same hand between analyses,
-    # while the first is still crossing toward the other hand.
-    second = ceil(33 * fps / 30) + shift
+
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("fps", [29, 60])
+def test_live_motion_does_not_flash_the_old_cue_at_the_second_launch(fps, mirror):
+    cut = round(4.59 * fps)
+    # The second ball appears at the same hand between analyses.
+    points, second = _switch_at(fps, mirror, cut)
     labels = _live_directions(points, fps, cut + 3 * fps)
     old = "High left, low right" if mirror else "High right, low left"
     new = "High right, low left" if mirror else "High left, low right"
@@ -436,6 +438,43 @@ def test_live_motion_does_not_flash_the_old_cue_at_the_second_launch(fps, mirror
     assert old not in labels[second:]
     assert labels[second] is None
     assert labels[-ceil(fps / 3):] == [new] * ceil(fps / 3)
+
+
+@pytest.mark.parametrize("fps", [48, 50, 59])
+@pytest.mark.parametrize("mirror", [False, True])
+def test_live_motion_clears_the_old_cue_after_two_rising_steps(fps, mirror):
+    # A refit at the second throw can lose the solitary launch fit.
+    cut = round(4.42 * fps)
+    points, second = _switch_at(fps, mirror, cut)
+    labels = _live_directions(points, fps, cut + 3 * fps)
+    old = "High left, low right" if mirror else "High right, low left"
+    assert labels[cut - 1] == old
+    assert old not in labels[second + 2:]
+
+
+@pytest.mark.parametrize("motion", ["hold", "low", "drift", "missing", "noisy low"])
+def test_live_motion_restores_the_cue_when_the_second_launch_breaks(motion):
+    fps, cut = 50, 221
+    points, second = _switch_at(fps, False, cut)
+    # One more step of the first throw and a new point at the hand
+    # can also be a correction followed by an ordinary low return.
+    # Test a noisy first step, and a break after two good steps.
+    last = second + (1 if motion == "noisy low" else 3)
+    hand = max((p for p in points if p.frame_idx == last - 1), key=lambda p: p.y)
+    after = [p for p in points if p.frame_idx == last]
+    points = [p for p in points if p.frame_idx < last]
+    if motion == "missing":
+        points.append(max(after, key=lambda p: p.y))  # first throw disappeared
+    else:
+        points.append(min(after, key=lambda p: p.y))
+        dx, dy = {
+            "hold": (0, 0), "low": (.016, .011), "drift": (.003, .005), "noisy low": (.011, .017),
+        }[motion]
+        points.append(hand.model_copy(update={
+            "frame_idx": last, "t": last / fps, "x": hand.x - dx, "y": hand.y - dy,
+        }))
+    labels = _live_directions(points, fps, last + 1)
+    assert labels[last] == "High right, low left"
 
 
 @pytest.mark.parametrize("fps", [30, 60])

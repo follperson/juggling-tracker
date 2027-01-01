@@ -2228,6 +2228,30 @@ in 236 simulated interruptions matched the previous display, including
 when the original throws came back into view. These simulations reuse
 one throw schedule. They do not establish accuracy on new performers.
 
+### When the second ball rises
+
+After a reversal, the old direction could return while the first
+ball was falling and a second high throw was rising from the same
+hand. The optional `live --pattern-motion` preview now checks both
+paths at every frame. After two rising steps it hides the old cue
+while both throws still fit. Waiting for the second step lets a low
+return with one misplaced detection keep its cue.
+
+The original 32 simulated switches were unchanged. In the 24
+switches with different timing above, the old direction cleared
+0.10–0.16 seconds earlier in four cases. Wrong frames fell from
+366 to 339 out of 4,720. All 2,376 correct frames stayed visible.
+
+After fixing the code, we tried 48 more switches in both directions
+at six other frame rates. The old cue cleared 0.06–0.19 seconds
+earlier in 18 cases. The other 30 stayed the same. Of 9,920 frames,
+wrong directions fell from 828 to 722, blanks rose from 4,084 to
+4,190 and all 5,008 correct frames stayed in place. The median time
+to clear was still 0.56 seconds. The median wait for half a second
+of correct direction was still 2.48 seconds. A brief flash can remain
+while the second throw is ambiguous. These are variations of the same
+simulation. We still need switches recorded by other jugglers.
+
 ## Comparing marked pattern changes with the tracker
 
 On a familiar mixed-pattern recording, the reviewer had marked 19 frames as
