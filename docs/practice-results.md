@@ -1887,6 +1887,26 @@ times. Immediate rethrows and low returns kept their credits. The default
 matcher and drop scores stayed the same. These tests used rendered video
 and supplied boxes. The 22 familiar recordings showed no change.
 
+Sometimes a ball reaches the bottom edge in one frame and a small part
+remains visible in the next. Paired mode can follow that last patch when
+it shrinks along the predicted path. If it sees hand motion near the edge as
+the ball disappears, the tracker keeps the catch. Watching only the
+remaining color lost a simulated low save when a hand covered the ball.
+
+In a [50 fps simulation](../tests/test_paired_landing.py), the false
+catch disappeared and the count went from 16 to 15. A hold with a
+falling spare and identical detections kept all 16. The next ten catches
+after a pickup kept their estimates and confirmation times.
+
+Across the 116 simulated losses above, false credits fell from 13 to 12.
+On 48 more they fell from eight to seven. On another 36 tested after
+freezing the hand check, they fell from 11 to 10. All three corrections
+were at 50 fps and came 1.53 seconds after contact. The tracker kept
+the 99 holds it already credited across the 200 matched controls and
+still missed 101. Drop reports and the 22 familiar recordings stayed
+unchanged. These are variations of one scripted throw with supplied
+detections. We have no evidence of a gain on new jugglers.
+
 ### When the ball falls out of the side of the picture
 
 A throw can look complete to the detector even as the juggler watches the
