@@ -1282,3 +1282,84 @@ def test_detail_needs_a_unique_leader_and_never_borrows_the_camera_buffer():
     assert np.all(patch[64, 64] == 217)
     assert np.all(patch[65:, :] == live._OUTSIDE_CAMERA)
     assert np.all(patch[:, 65:] == live._OUTSIDE_CAMERA)
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_zoom_shows_new_pixels_at_the_last_position_during_a_miss(monkeypatch, replay):
+    # The camera writes each picture into the same array. The top row
+    # clears the ball only in the picture with no detection.
+    raw = np.empty((1080, 1920, 3), np.uint8)
+    shown, titles = [], []
+    put_text = live.cv2.putText
+
+    def label(frame, text, xy, *args):
+        if xy == (12, 25):
+            titles.append(text)
+        return put_text(frame, text, xy, *args)
+
+    monkeypatch.setattr(live.cv2, "putText", label)
+    keys = iter([-1, -1, ord("p"), ord("k"), ord("z"), 32] if replay else [ord("z"), 32])
+    ticks = iter([0.] + [i / 30 for i in range(6)])
+
+    def read():
+        i = len(shown)
+        raw.fill(40 + i)
+        top = 1 if i == 1 else 0
+        raw[top:10, 956:965] = 240
+        return True, raw
+
+    def detect(frame, i, t):
+        if i == 1:
+            return []
+        return [Detection(frame_idx=i, t=t, x=.5, y=5/1080)]
+
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(live.cv2, "imshow", lambda _, view: shown.append(view))
+    monkeypatch.setattr(live.cv2, "waitKeyEx", lambda _: next(keys))
+    live._camera_setup(SimpleNamespace(read=read), SimpleNamespace(detect=detect))
+    panel = shown[-1][:, 640:]
+    assert titles[-1] == "Last position (no detection)"
+    detail = panel[38:294, 12:268]
+    assert np.all(detail[116:118, 128] == live._OUTSIDE_CAMERA)
+    assert np.all(detail[118:120, 128] == 41)
+    assert np.all(detail[120:122, 128] == 240)
+    assert np.all(raw[0, 960] == (240 if replay else 41))
+
+
+@pytest.mark.parametrize("stop", ["timeout", "pan", "resize", "tie", "several", "reset", "replay"])
+def test_zoom_forgets_the_position_between_throws(monkeypatch, stop):
+    room = np.random.default_rng(7).integers(0, 256, (200, 200, 3), dtype=np.uint8)
+    actions = {"reset": [ord("r")], "replay": [ord("p"), ord("p")], "pan": [-1, ord("p")]}
+    keys = iter([ord("z"), *actions.get(stop, [-1]), 32])
+    clock = iter([0., 0., .1, .151 if stop == "timeout" else .12, .13])
+    shown = []
+
+    def read():
+        if len(shown) == 2:
+            if stop == "pan":
+                return True, np.roll(room, 14, axis=0)
+            if stop == "resize":
+                return True, room[:190]
+        return True, room
+
+    def detect(frame, i, t):
+        d = Detection(frame_idx=i, t=t, x=.5, y=.5)
+        if i == 0:
+            return [d]
+        if i == 1 and stop == "tie":
+            return [d, d]
+        if i == 1 and stop == "several":
+            return [d, d.model_copy(update={"x": .75, "confidence": .25})]
+        return []
+
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    monkeypatch.setattr(live.cv2, "imshow", lambda _, view: shown.append(view))
+    monkeypatch.setattr(live.cv2, "waitKeyEx", lambda _: next(keys))
+    live._camera_setup(SimpleNamespace(read=read), SimpleNamespace(detect=detect))
+    if stop == "pan":
+        # Replay must also start at the new camera angle.
+        np.testing.assert_array_equal(shown[-1][:200, :200], np.roll(room, 14, axis=0))
+    # Compare a strip clear of the empty-state text.
+    first, last = [view[38:80, 212:468] for view in (shown[1], shown[-1])]
+    assert bool(first.var(axis=0).any()) == (stop != "tie")
+    assert not last.var(axis=0).any()

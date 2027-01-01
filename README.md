@@ -123,8 +123,12 @@ If the ball looks small, press `z` during warm-up or replay. The side panel
 shows a 128 × 128 crop from the original frame at twice its size. Look for
 space between the ball and the blue area outside the camera view. The panel
 follows the highest-scoring detection, which can be the wrong object. Check
-it against the full view. With no detection or a tie, the panel stays blank.
-Press `z` again to hide it.
+it against the full view. Press `z` again to hide the panel.
+
+If the detector loses sight of a single ball, **Last position (no detection)**
+shows the same spot in each new frame for up to 0.15 seconds. The ball can
+move out of that crop. A tie, a longer gap or a miss after multiple
+detections leaves the panel blank.
 
 After a catch, press `p` to replay up to two seconds of warm-up at half
 speed. Check for space above the ball and around your hands. If setup
