@@ -1907,6 +1907,23 @@ still missed 101. Drop reports and the 22 familiar recordings stayed
 unchanged. These are variations of one scripted throw with supplied
 detections. We have no evidence of a gain on new jugglers.
 
+A second ball rising past a slip can look like a moving hand. In
+`live --catch-matching paired`, the tracker can now follow that second
+color separately. It must stay clear of the falling ball and keep rising
+until the falling ball reaches the bottom edge. A brief upward movement
+wasn't enough. It cost a simulated catch when a colored fingertip pulled
+back while the hand carried the ball out of view.
+
+In the [50 fps example](../tests/test_paired_landing.py), the count went
+from 16 to 15. The next ten catches after a pickup kept their times.
+On 16 rendered close passes with supplied boxes, false credits fell from
+five to two. On 16 more after freezing the change, they fell from four
+to three. The tracker kept all nine matched holds it had counted across
+both sets and still missed the other 23. A three-frame obstruction still
+hid a slip. The earlier 200 pairs, the 22 familiar recordings and the
+default matcher showed no change. We haven't verified a gain on new
+jugglers.
+
 ### When the ball falls out of the side of the picture
 
 A throw can look complete to the detector even as the juggler watches the

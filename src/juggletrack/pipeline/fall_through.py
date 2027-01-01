@@ -591,6 +591,7 @@ def bottom_exit(
     height, width = samples[0][1].shape
     path = []
     used_patch = False
+    disturbances = []
     prev = None
     for i, (t, image) in enumerate(samples):
         mask = cv2.LUT(image, colors)
@@ -608,7 +609,7 @@ def bottom_exit(
             # overlaps it. Require ordinary centers on both sides before contact.
             if (used_patch or prev is None or samples[i + 1][0] >= crossing
                     or not _covers_fit(labels, j, arc, t, cfg.resid_tol)
-                    or _moving_surround(frames, i, left, top, w, h)):
+                    or _moving_detail(_surround_change(frames, i, left, top, w, h))):
                 return False
             used_patch = True
         if prev is not None:
@@ -619,13 +620,21 @@ def bottom_exit(
         if t >= crossing:
             # A palm moving with the ball can carry it out of view.
             # Look for moving detail just outside the colored patch.
-            if _moving_surround(frames, i, left, top, w, h):
-                return False
+            box = left, top, w, h
+            change = _surround_change(frames, i, *box)
+            if _moving_detail(change):
+                disturbances.append((i, box, change))
             path.append((t, x, y, 1.))
         if top + h == height:
             break
     else:
         return False
+
+    # A colored fingertip can also pull back briefly. A separate ball
+    # must keep rising up to the falling ball's first edge contact.
+    for start, box, change in disturbances:
+        if not _rising_spare(samples[start:i + 1], colors, box, change):
+            return False
 
     # A graze can change lateral speed. The new path must still fall from
     # the hand under the incoming gravity.
@@ -688,7 +697,7 @@ def _edge_clears(
     return True
 
 
-def _moving_surround(frames: list[_Frame], i: int, x: int, y: int, w: int, h: int) -> bool:
+def _surround_change(frames: list[_Frame], i: int, x: int, y: int, w: int, h: int) -> np.ndarray:
     left, top = max(0, x - w), max(0, y - h)
     region = np.s_[top:y + 2 * h, left:x + 2 * w]
     image = frames[i][1][region]
@@ -696,7 +705,67 @@ def _moving_surround(frames: list[_Frame], i: int, x: int, y: int, w: int, h: in
                      cv2.absdiff(image, frames[-1][1][region]))
     # Exclude the patch and its one-pixel rim.
     change[max(0, y - top - 1):y - top + h + 1, max(0, x - left - 1):x - left + w + 1] = 0
-    return _moving_detail(change)
+    return change
+
+
+def _rising_spare(
+    samples: list[_Frame], colors: np.ndarray, box: tuple[int, int, int, int], change: np.ndarray,
+) -> bool:
+    """Can a separate rising ball account for the motion near the fall?"""
+    # Require both colors in view for two steps of the rise.
+    if len(samples) < 3:
+        return False
+    x, y, w, h = box
+    left, top = max(0, x - w), max(0, y - h)
+    rows, cols = change.shape
+    hue = samples[0][1][top:top + rows, left:left + cols]
+    moving = hue[(change >= _CONTRAST) & (hue < 180) & (colors[hue] == 0)]
+    if len(moving) < _MIN_AREA:
+        return False
+    # Use the same hue tolerance as the incoming ball. Overlapping
+    # ranges cannot establish which one fell.
+    peak = int(np.bincount(moving).argmax())
+    band = np.count_nonzero(colors) // 2
+    other = np.zeros_like(colors)
+    other[np.arange(peak - band, peak + band + 1) % 180] = 1
+    if np.any(other & colors):
+        return False
+
+    # Start around the entire surround, then follow the rising patch.
+    radius = 3 * max(w, h)
+    cx, cy = x + w // 2, y + h // 2
+    previous = None
+    for _, frame in samples:
+        x0, y0 = max(0, cx - radius), max(0, cy - radius)
+        patch = frame[y0:cy + radius, x0:cx + radius]
+        _, labels, boxes, positions = cv2.connectedComponentsWithStats(cv2.LUT(patch, other))
+        ids = [j for j in range(1, len(boxes)) if boxes[j, 4] >= _MIN_AREA]
+        if len(ids) != 1:
+            return False
+        j = ids[0]
+        u, v, sw, sh, _ = boxes[j]
+        if (u == 0 or v == 0 or u + sw == patch.shape[1] or v + sh == patch.shape[0]
+                or sw > w + 2 or sh > h + 2):
+            return False
+        spare = cv2.dilate((labels == j).astype(np.uint8), None)
+        if np.any(spare & cv2.LUT(patch, colors)):
+            return False
+        sx, sy = positions[j] + (x0, y0)
+        if previous is None:
+            # Recheck the same neighborhood, excluding only the spare
+            # and its one-pixel rim. A moving hand still vetoes.
+            mask = spare[top - y0:top - y0 + rows, left - x0:left - x0 + cols]
+            if _moving_detail(np.where(mask, 0, change)):
+                return False
+            start_y = sy
+        else:
+            px, py = previous
+            if sy >= py or hypot(sx - px, sy - py) > max(w, h):
+                return False
+        previous = sx, sy
+        radius = 2 * max(w, h)
+        cx, cy = round(sx), round(sy)
+    return start_y - sy >= h
 
 
 def _moving_detail(change: np.ndarray) -> bool:
