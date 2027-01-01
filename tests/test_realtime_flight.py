@@ -366,6 +366,71 @@ def test_paired_keeps_one_landing_in_a_noisy_cascade(seed, index, issue_frame, e
         assert arc.t_start < arc.apex_t() < arc.t_end < t
 
 
+@pytest.mark.parametrize("case", [
+    "single", "restart", "stop", "default", "prior_ball", "fall", "missing_landing", "missing_return",
+])
+def test_paired_traces_one_descent_when_the_long_fit_overshoots(case):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    # The long fit passes the hand too soon. Its last four samples are
+    # on a second fit, interleaved with it since just after the peak.
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=831070)
+    target = sim.catch_times[31]
+    frames = defaultdict(list)
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if case == "restart" and d.frame_idx < 317:
+            continue
+        if case == "missing_landing" and ball == 1 and d.frame_idx == 493:
+            continue
+        if case == "missing_return" and ball == 2 and d.frame_idx == 474:
+            continue
+        frames[d.frame_idx].append(d)
+    if case == "prior_ball":
+        # Another approach can start before either fit.
+        start, end = 429 / 30, target + .035
+        for i in range(429, 434):
+            t = i / 30
+            frames[i].append(Detection(
+                frame_idx=i, t=t, x=.64 + (.404 - .64) * (t - start) / (end - start),
+                y=.65 + (t - start) * (t - end),
+            ))
+    if case == "fall":
+        # A ball reappears below the hand beyond the linking radius.
+        for i in range(467, 470):
+            frames[i].append(Detection(frame_idx=i, t=i / 30, x=.493, y=.663 + .034 * (i - 467)))
+
+    mode = "flight" if case == "default" else "paired"
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching=mode))
+    tracker.preview_catches = True
+    reports = []
+
+    def record(event, arc, hand_line):
+        if abs(event.t - target) < .14:
+            reports.append((frame, event.t, arc.t_start, arc.t_end))
+
+    tracker.on_catch_confirmed = record
+    pending, progress = [], []
+    for frame in range(496 if case == "stop" else 518):
+        state = tracker.feed(frames[frame], frame / 30)
+        pending.append(sum(abs(t - target) < .14 for t in tracker.pending_catch_times))
+        progress.append(state.catches_total + len(tracker.pending_catch_times))
+    tracker.finalize()
+
+    if case not in ("single", "restart", "stop"):
+        assert len(reports) == 2
+        return
+    # Retain the same apex-spanning trajectory and its confirmation clock.
+    issue = 495 if case == "stop" else 512
+    estimate = {"stop": 15.515254, "restart": 15.515017, "single": 15.515945}[case]
+    assert len(reports) == 1
+    assert reports[0] == pytest.approx((issue, estimate, 434 / 30, 462 / 30))
+    assert pending[493] == 2
+    assert pending[494:issue] == [1] * (issue - 494)
+    assert progress[493:issue + 1] == sorted(progress[493:issue + 1])
+
+
 @pytest.mark.parametrize("seed, throw, issue, replace_hint, estimate", [
     # Both centers on the longer fit, then one center on each fit.
     (831038, 37, 593, 575, 18.218603),
