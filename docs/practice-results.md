@@ -1688,6 +1688,37 @@ reports. The default matcher and both modes on 22 familiar
 recordings were unchanged. These tests used supplied detections.
 Accuracy on new jugglers remains unmeasured.
 
+### When two catches go missing while juggling continues
+
+The same simulated run, `901411`, briefly showed a pending catch at
+11.04 s. By frame 338 the estimate was gone. The next catch never
+appeared. Experimental `live --catch-matching paired` now checks the
+gap when the next ordinary catch confirms. This works with the
+preview on or off.
+
+The tracker must have seen the first ball reach the hand. It then
+relinks unused centers between two confirmed catches in the same run.
+Each missing flight needs its own path through the apex, a descent
+ending at the hand and a separate rethrow. A further center below the
+hand can veto the whole recovery, even when it falls outside the fit.
+A previously confirmed throw keeps its ordinary matching path.
+
+On frame 404 the counter added the two missing catches together with
+the next one. The estimates were 11 and 5 ms early, confirmed 2.42 and
+1.97 s after the scripted arrivals. The full run went from 55 to 57
+matches out of 60. Stopping at frame 498 gave 34 of 34, up from 32.
+All earlier matches kept their fits, times and confirmation frames.
+
+Across 48 other simulated cascades (`916501`–`916548`), matches rose
+from 2,644 to 2,646 of 2,880. Two duplicates and 21 unsupported reports
+remained. In 24 further simulations after the change was fixed
+(`929001`–`929024`), both versions matched 1,333 of 1,440 with two
+duplicates and three unsupported reports. In two variations of
+`916524` with one visible deflection and a spare, the ordinary matcher
+still credited the slipped ball. The default mode and the 22 familiar
+recordings were unchanged. These gains used simulated detections.
+Performance on new jugglers remains unmeasured.
+
 ### When a catch falls between frames
 
 In simulated cascade `831113`, two balls passed each other near the
