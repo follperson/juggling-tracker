@@ -2201,7 +2201,7 @@ class RealtimeAnalyzer:
             else:
                 recovered = refit_crossed_descent(
                     obs.arc, obs.hand_line, gravity, self._buffer, start + self.cfg.edge_pad,
-                    self.cfg.analyze,
+                    self.cfg.analyze, confirmed=reference,
                 )
             if recovered is None:
                 continue

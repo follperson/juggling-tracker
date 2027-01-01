@@ -1132,6 +1132,90 @@ def test_first_landing_after_two_throws_cross(seed, issue, case):
     assert event.x == pytest.approx(.59, abs=.006)
 
 
+def test_late_crossing_with_the_last_sample_just_above_the_hand():
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(60, noise=.008, seed=831113)
+    frames = defaultdict(list)
+    origins = {}
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        frames[d.frame_idx].append(d)
+        origins[d.t, d.x, d.y] = ball
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    reports = []
+
+    def record(event, arc, hand):
+        if abs(event.t - sim.catch_times[55]) < .14:
+            reports.append((i, event, arc))
+
+    tracker.on_catch_confirmed = record
+    for i in range(1000):
+        tracker.feed(frames[i], i / 30)
+    assert tracker.finalize().catches_total == 56
+
+    # The same confirmation used to follow ball 3 up and ball 2 down.
+    [(frame, event, arc)] = reports
+    assert frame == 986
+    assert event.arc_id == arc.id
+    assert {origins[p] for p in arc._members} == {2}
+    assert arc.t_start < arc.apex_t() < 780 / 30 < arc.t_end
+    assert event.t == pytest.approx(sim.catch_times[55], abs=.02)
+    assert event.x == pytest.approx(sim.params.hand_x(0), abs=.005)
+
+
+@pytest.mark.parametrize("case", [
+    "clear", "no-rise", "shared-center", "gap", "missing-next", "other-hidden", "continues", "too-high",
+])
+def test_between_frame_landing_needs_two_paths_and_a_clear_next_frame(case):
+    from juggletrack.arcs.fit import record_members
+    from juggletrack.pipeline.crossed_descent import refit_crossed_descent
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(60, noise=.008, seed=831113)
+    samples = list(zip(sim.detections, sim.ball_ids, strict=True))
+    mixed = [
+        p for p, ball in samples
+        if (ball == 3 and 771 <= p.frame_idx <= 781)
+        or (ball == 2 and 780 <= p.frame_idx <= 790)
+    ]
+    # The other throw also picked up one incoming point near the crossing.
+    other = [
+        p for p, ball in samples
+        if (ball == 3 and 771 <= p.frame_idx <= 804
+            and not (case == "shared-center" and p.frame_idx == 782))
+        or (ball == 2 and p.frame_idx == 782)
+    ]
+    token = record_members.set(True)
+    try:
+        arc = fit_arc(points_array(mixed))
+        confirmed = [] if case == "no-rise" else [fit_arc(points_array(other))]
+    finally:
+        record_members.reset(token)
+
+    points = [p for p in sim.detections if 761 <= p.frame_idx <= 791]
+    if case == "gap":
+        points = [p for p in points if p.frame_idx != 789]
+    if case == "missing-next":
+        points = [p for p in points if p.frame_idx != 791]
+    if case == "other-hidden":
+        points = [p for p in points if p.frame_idx != 791 or p.x > .54]
+    if case == "continues":
+        points.append(Detection(frame_idx=791, t=791 / 30, x=.41, y=.67))
+    hand = .69 if case == "too-high" else .641
+    result = refit_crossed_descent(
+        arc, hand, 1., points, 761 / 30, AnalyzeConfig(), confirmed=confirmed,
+    )
+    if case == "clear":
+        assert result is not None
+        event, flight = result
+        assert flight.t_end <= event.t <= flight.t_end + 1 / 30
+        assert flight.t_start < arc.t_start
+    else:
+        assert result is None
+
+
 def _crossing_at_hand():
     from juggletrack.arcs.fit import record_members
     from juggletrack.sim import simulate_cascade
