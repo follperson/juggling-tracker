@@ -16,7 +16,7 @@ from juggletrack.arcs.recover import recover_relinked_flights, stable_cohort
 from juggletrack.detect.cluster import cluster_detections
 from juggletrack.events.catches import derive_events
 from juggletrack.events.missed import mark_missed_flights
-from juggletrack.types import Arc, CatchEvent, Detection, SessionResult
+from juggletrack.types import Arc, CatchEvent, Detection, Run, SessionResult
 
 
 def refit_crossed_descent(
@@ -183,18 +183,17 @@ def opening_descent(
 
 
 def relink_crossing_gap(
-    session: SessionResult, raw: list[Detection], first: float, cfg: AnalyzeConfig,
-    *, earlier: tuple[Arc, ...],
+    session: SessionResult, raw: list[Detection], start: float, end: float, cfg: AnalyzeConfig,
+    *, run: Run, earlier: tuple[Arc, ...] = (),
 ) -> list[Arc]:
-    """Look for complete unclaimed paths between two fragments of the final run."""
-    before, after = session.runs
+    """Look for complete unclaimed paths in a bracketed gap in a cascade."""
     hand = session.hand_line_y
     cohort = stable_cohort(session.arcs, hand, cfg.resid_tol, earlier=earlier)
     if cohort is None:
         return []
     # A missed ball can deflect away from the extrapolated descent while
     # a spare leaves the same hand. Reject even off-path motion below it.
-    if any(p.t >= before.end_t and p.y > hand + 2 * cfg.resid_tol for p in raw):
+    if any(p.t >= start and p.y > hand + 2 * cfg.resid_tol for p in raw):
         return []
 
     # Greedy linking can exchange two balls at a crossing. Match the whole
@@ -214,7 +213,7 @@ def relink_crossing_gap(
         frames[p.t].append(p)
     gap = []
     for arc in proposals:
-        if not isinstance(arc, SupportedArc) or not before.end_t < arc.t_end < first:
+        if not isinstance(arc, SupportedArc) or not start < arc.t_end < end:
             continue
         support = []
         for t, frame in frames.items():
@@ -229,17 +228,14 @@ def relink_crossing_gap(
 
     # Each addition needs unused observations through the apex and a
     # separate rethrow from the receiving hand. Retain all existing fits.
-    joined = before.model_copy(update={
-        "end_t": after.end_t, "arc_ids": before.arc_ids + after.arc_ids,
-    })
     arcs = recover_relinked_flights(
-        session.arcs, gap, points, hand, joined, cfg, cohort, require_rethrow=True,
+        session.arcs, gap, points, hand, run, cfg, cohort, require_rethrow=True,
     )
     added = arcs[len(session.arcs):]
     if not added or mark_missed_flights(raw, arcs, hand, cfg.resid_tol, join_short_falls=True) != arcs:
         return []
     combined = _events_from_arcs(arcs, session.meta["t_last"], cfg, hand_line_override=hand)
-    expected = set(joined.arc_ids) | {a.id for a in added}
+    expected = set(run.arc_ids) | {a.id for a in added}
     if (len(combined.runs) != 1 or combined.drops
             or set(combined.runs[0].arc_ids) != expected):
         return []

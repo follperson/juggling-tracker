@@ -285,6 +285,7 @@ class RealtimeAnalyzer:
         self._preview_previous: tuple[float, ...] = ()
         self.capture_drop_candidates = False
         self._paired_decisions: list[Arc] = []
+        self._paired_approaches: list[SupportedArc] = []
         self._saved_lifts: dict[frozenset[tuple[float, float, float]], float] = {}
         self.check_lift: Callable[[SupportedArc, float, list[Detection]], bool] | None = None
         self.check_slip: Callable[
@@ -375,6 +376,7 @@ class RealtimeAnalyzer:
         ))
         for waiting in (*self._unsaved_flights.values(), self._unsaved_drops):
             waiting.clear()
+        self._paired_approaches.clear()
         self._run_start = None
         self._pending_close_t = None
 
@@ -628,8 +630,15 @@ class RealtimeAnalyzer:
             accepted = self._confirm_flights(
                 "catch", caught, self._now - freeze, current_throws=thrown,
             )
-            if freeze < 0 and self.cfg.catch_matching == "paired" and not drops:
-                extra = self._finish_crossing_gap(ema_session, self._now - freeze)
+            if drops:
+                self._paired_approaches.clear()
+            elif self.cfg.catch_matching == "paired":
+                horizon = self._now - freeze
+                if freeze < 0:
+                    extra = self._finish_crossing_gap(ema_session, horizon)
+                else:
+                    extra = self._relink_run_gap(ema_session, caught, accepted, horizon)
+                    self._remember_approaches(caught, horizon)
                 if extra:
                     accepted.extend(range(len(caught), len(caught) + len(extra)))
                     caught.extend(extra)
@@ -787,6 +796,96 @@ class RealtimeAnalyzer:
             last_analysis_ms=(time.perf_counter() - t0) * 1000.0,
         )
 
+    def _ends_at_hand(self, arc: Arc, hand: float) -> bool:
+        if not isinstance(arc, SupportedArc):
+            return False
+        # A single sample past contact can be the last glimpse of a slip.
+        # Require the first arrival at hand height to end the descent.
+        apex = arc.apex_t()
+        arrivals = [t for t, _, y in arc._members if t > apex and y >= hand]
+        if arrivals != [arc.t_end]:
+            return False
+        # A deflection may leave the fit entirely. Check the raw frame
+        # history before letting a spare ball's launch witness the catch.
+        return not any(arc.t_end < p.t <= arc.t_end + self.cfg.analyze.link_max_dt
+                       and p.y >= hand for p in self._buffer)
+
+    def _remember_approaches(self, caught: list[_CatchObservation], horizon: float) -> None:
+        """Keep observed approaches for matching only, independent of the HUD."""
+        self._paired_approaches = [
+            a for a in self._paired_approaches if a.t_start >= self._now - self.cfg.window_s
+        ]
+        for obs in caught:
+            arc = obs.arc
+            if (horizon < obs.event.t <= self._now and isinstance(arc, SupportedArc)
+                    and self._ends_at_hand(arc, obs.hand_line)
+                    and len({t for t, _, _ in arc._members}) == arc.n_points
+                    and not any(old.t_end == arc.t_end and self._same_members(arc, old)
+                                for old in self._paired_approaches)):
+                self._paired_approaches.append(arc)
+
+    def _relink_run_gap(
+        self, session: SessionResult, caught: list[_CatchObservation], accepted: list[int],
+        horizon: float,
+    ) -> list[_CatchObservation]:
+        """Relink a gap bracketed by confirmed catches in one rolling run."""
+        if len(session.runs) != 1 or len(accepted) != 1 or self._run_start is None:
+            return []
+        run = session.runs[0]
+        following = caught[accepted[0]]
+        # Only the newest ordinary confirmation can close a gap. An old
+        # catch found late must not reopen the history of a later streak.
+        history = sorted(
+            (o for o in self._issued_flights["catch"][:-1] if o.event.t >= self._run_start),
+            key=lambda o: o.event.t,
+        )
+        if len(history) < 6 or run.period_s is None or run.period_s <= 0:
+            return []
+        previous = history[-1]
+        start, end = previous.event.t, following.event.t
+        beats = round((end - start) / run.period_s)
+        if beats < 2 or any(start <= t <= end for t in self._confirmed["drop"]):
+            return []
+
+        # A gap in the rhythm alone is not a reason to count anything.
+        # An earlier window must have seen an approach that has since vanished.
+        lost = [a for a in self._paired_approaches if start < a.t_end < end]
+        if not lost or following.arc.id not in run.arc_ids or not any(
+            o.arc.id in run.arc_ids and self._same_members(previous.arc, o.arc) for o in caught
+        ):
+            return []
+        if any(
+            start < o.event.t < end and not self._same_event(previous, o)
+            and not self._same_event(following, o) for o in caught
+        ):
+            return []
+        hand = session.hand_line_y
+        token = record_members.set(True)
+        try:
+            additions = relink_crossing_gap(session, self._buffer, start, end, self.cfg.analyze, run=run)
+        finally:
+            record_members.reset(token)
+        if len(additions) != beats - 1 or not all(self._ends_at_hand(a, hand) for a in additions):
+            return []
+        # An issued throw can still get its ordinary landing in a later
+        # window. Do not replace that fit or move its confirmation earlier.
+        if any(self._same_members(a, o.arc) for a in additions for o in self._issued_flights["throw"]):
+            return []
+        first = min(additions, key=lambda a: a.t_end)
+        if not any(self._same_members(first, old) and first.t_end == old.t_end for old in lost):
+            return []
+        extra = self._confirm_gap_receptions(
+            additions, hand, start, end, following, history, horizon, confirm_launches=False,
+        )
+        if extra:
+            # Put this batch in callback order without touching earlier reports.
+            batch = len(extra) + 1
+            times = self._confirmed["catch"]
+            times[-batch:] = sorted(times[-batch:])
+            flights = self._issued_flights["catch"]
+            flights[-batch:] = sorted(flights[-batch:], key=lambda o: o.event.t)
+        return extra
+
     def _finish_crossing_gap(
         self, session: SessionResult, horizon: float,
     ) -> list[_CatchObservation]:
@@ -823,13 +922,25 @@ class RealtimeAnalyzer:
             and isinstance(o.arc, SupportedArc)
             and len({t for t, _, _ in o.arc._members}) == o.arc.n_points
         )
+        joined = before.model_copy(update={
+            "end_t": after.end_t, "arc_ids": before.arc_ids + after.arc_ids,
+        })
         token = record_members.set(True)
         try:
             additions = relink_crossing_gap(
-                session, self._buffer, first.t, self.cfg.analyze, earlier=earlier,
+                session, self._buffer, before.end_t, first.t, self.cfg.analyze, run=joined, earlier=earlier,
             )
         finally:
             record_members.reset(token)
+        return self._confirm_gap_receptions(
+            additions, hand, before.end_t, first.t, following, history, horizon,
+        )
+
+    def _confirm_gap_receptions(
+        self, additions: list[Arc], hand: float, start: float, end: float,
+        following: _CatchObservation, history: list[_CatchObservation], horizon: float,
+        *, confirm_launches: bool = True,
+    ) -> list[_CatchObservation]:
         edge = self._now - self.cfg.window_s + self.cfg.edge_pad
         if not additions or any(a.t_start < edge or any(
                 self._same_members(d, a) for d in self._paired_decisions) for a in additions):
@@ -839,7 +950,7 @@ class RealtimeAnalyzer:
                                              self._now) for e in events]
                           for events in derive_events(additions, hand))
         if (len(caught) != len(additions) or len(thrown) != len(additions)
-                or not all(before.end_t < o.event.t < first.t for o in caught)
+                or not all(start < o.event.t < end for o in caught)
                 or self._carry_ids(thrown, caught)):
             return []
         for obs in [*caught, following]:
@@ -854,7 +965,8 @@ class RealtimeAnalyzer:
         )
         if not accepted:
             return []
-        self._confirm_flights("throw", thrown, horizon)
+        if confirm_launches:
+            self._confirm_flights("throw", thrown, horizon)
         return caught
 
     def _first_throw(self, runs: list[Run], seen_from: dict[int, float],

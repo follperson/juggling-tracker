@@ -1511,3 +1511,75 @@ def test_finish_recovers_only_a_complete_uninterrupted_cascade_gap(case, last_fr
     for (_, arc), ball in zip(tail[:3], [3, 1, 2], strict=True):
         assert {origins[p] for p in arc._members} == {ball}
         assert all(arc._members.isdisjoint(other._members) for _, other in tail if other is not arc)
+
+
+@pytest.mark.parametrize("case", ["clean", "preview", "withdrawn", "slip", "deflected", "video-veto"])
+def test_relink_vanished_approach_only_with_both_landings(case):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(60, noise=.008, seed=901411)
+    frames = defaultdict(list)
+    origins = {}
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if case == "withdrawn" and d.frame_idx == 345 and ball == 2:
+            continue
+        frames[d.frame_idx].append(d)
+        origins[d.t, d.x, d.y] = ball
+    if case in ("slip", "deflected"):
+        # A spare supplies the next launch after the last glimpse of a slip.
+        # The deflected point is far enough away to fit neither flight.
+        last, = [p for p in frames[345] if origins[p.t, p.x, p.y] == 2]
+        dx = .02 if case == "slip" else .06
+        frames[346].append(last.model_copy(update={
+            "frame_idx": 346, "t": 346 / 30, "x": last.x + dx, "y": last.y + .022,
+        }))
+
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    tracker.preview_catches = case == "preview"
+    if case == "video-veto":
+        tracker.check_fall = lambda arc, t: abs(t - sim.catch_times[22]) < .14
+    reports = []
+    tracker.on_catch_confirmed = lambda e, a, hand: reports.append((i, e.t, a))
+    for i in range(499):
+        tracker.feed(frames[i], i / 30)
+    final = tracker.finalize()
+    assert final == tracker.finalize()
+    added = [(frame, t, arc) for frame, t, arc in reports if 10.9 < t < 11.65]
+    assert final.catches_total == len(reports) == tracker.run_records[0].catches
+    if case not in ("clean", "preview"):
+        assert added == []
+        return
+
+    assert final.catches_total == 34
+    assert [t for frame, t, _ in reports if frame == 404] == pytest.approx(
+        [11.038966, 11.494624, 11.939356], abs=1e-6,
+    )
+    for (frame, t, arc), index in zip(added, (21, 22), strict=True):
+        assert frame == 404
+        assert abs(t - sim.catch_times[index]) < .014
+        assert {origins[p] for p in arc._members} == {index % 3 + 1}
+        assert all(arc._members.isdisjoint(other._members) for _, _, other in reports if arc is not other)
+
+
+def test_a_vanished_landing_with_an_issued_throw_keeps_its_ordinary_confirmation():
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(60, noise=.008, seed=916543)
+    frames = defaultdict(list)
+    for d in sim.detections:
+        frames[d.frame_idx].append(d)
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    reports = []
+    tracker.on_catch_confirmed = lambda e, a, hand: reports.append((i, e.t))
+    for i in range(400):
+        tracker.feed(frames[i], i / 30)
+
+    # The next ball lands first in the ledger. The original fit returns
+    # later, so filling this gap at frame 350 would change its timing.
+    arrival, = [(frame, t) for frame, t in reports if abs(t - sim.catch_times[18]) < .14]
+    assert arrival[0] == 368
+    assert arrival[1] == pytest.approx(9.69321, abs=1e-5)
