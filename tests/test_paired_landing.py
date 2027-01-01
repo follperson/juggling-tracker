@@ -228,6 +228,22 @@ def test_only_the_incoming_ball_falling_out_the_bottom_cancels_a_catch(
             cv2.circle(image, center, radius, pink if spare else blue, -1)
             if spare:
                 cv2.circle(image, (184, 208), 5, blue, -1)
+            # A second ball beside the slip rises away from it. The same
+            # colored patch moving down could be part of a glove.
+            if scene in ("rise", "follow", "touch", "retract", "rise_with_hand") and i >= gap + 4:
+                step = i - gap - 4
+                if scene == "retract" and step >= 3:
+                    continue
+                sx = 191 - 2 * step
+                sy = 234 - 4 * step
+                if scene == "follow":
+                    sy = 234 + 4 * step
+                if scene == "touch":
+                    sx += 10
+                if scene == "rise_with_hand":
+                    cv2.ellipse(image, (center[0] + 9, center[1] + 7), (6, 5), 0, 0, 360,
+                                (198,) * 3, -1)
+                cv2.circle(image, (sx, sy), 5, pink, -1)
         if scene == "glove":
             # The hand conceals the color on the first apparently clear frame.
             frame = frames[last + 1] = blank.copy()
@@ -247,4 +263,9 @@ def test_only_the_incoming_ball_falling_out_the_bottom_cancels_a_catch(
         assert replay("other") == held
         assert replay("stopped") == held
         assert replay("glove") == held
+        assert replay("retract") == held
+        assert replay("follow") == held
+        assert replay("touch") == held
+        assert replay("rise_with_hand") == held
+        assert replay("rise") == [e for e in held if e not in contact_events]
     assert replay("slip") == [e for e in held if e not in contact_events]
