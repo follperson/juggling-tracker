@@ -1383,8 +1383,9 @@ def test_paired_traces_a_known_throw_past_one_interleaved_descent(case, stop_ear
             assert hints[470:512] == [2] * 42
 
 
+@pytest.mark.parametrize("last_frame", [845, 880])
 @pytest.mark.parametrize("case", ["stop", "deflection", "video-veto"])
-def test_finish_recovers_only_a_complete_uninterrupted_cascade_gap(case):
+def test_finish_recovers_only_a_complete_uninterrupted_cascade_gap(case, last_frame):
     from collections import defaultdict
 
     from juggletrack.sim import simulate_cascade
@@ -1410,7 +1411,9 @@ def test_finish_recovers_only_a_complete_uninterrupted_cascade_gap(case):
     tracker.on_catch_confirmed = lambda event, arc, hand: reports.append((event.t, arc))
     if case == "video-veto":
         tracker.check_fall = lambda arc, t: abs(t - sim.catch_times[54]) < .14
-    for i in range(846):
+    # The last detection is on frame 844. Waiting another 1.2 seconds
+    # leaves only eleven complete flights in the analysis window.
+    for i in range(last_frame + 1):
         tracker.feed(frames[i], i / 30)
     start = len(reports)
     assert not any(25.3 < t < 26.5 for t, _ in reports)
@@ -1423,10 +1426,11 @@ def test_finish_recovers_only_a_complete_uninterrupted_cascade_gap(case):
         assert not any(25.3 < t < 26.5 for t, _ in reports)
         return
 
-    # The ordinary four last landings still stand. Each restored path
-    # belongs to its own ball and shares no observations with another.
-    tail = reports[start:]
+    # Three of the four later landings are confirmed during the idle tail.
+    # Each added path belongs to its own ball and shares no observations.
+    tail = sorted((t, arc) for t, arc in reports if t > 25.3)
     assert [t for t, _ in tail] == pytest.approx(sim.catch_times[53:], abs=.025)
+    assert reports[start:] == (tail if last_frame == 845 else [*tail[:3], tail[-1]])
     for (_, arc), ball in zip(tail[:3], [3, 1, 2], strict=True):
         assert {origins[p] for p in arc._members} == {ball}
         assert all(arc._members.isdisjoint(other._members) for _, other in tail if other is not arc)

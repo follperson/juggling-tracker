@@ -113,13 +113,20 @@ def propose_apex_flights(
     return proposals
 
 
-def stable_cohort(arcs: list[Arc], hand_line: float, resid_tol: float
-                  ) -> tuple[float, float, float, float] | None:
+def stable_cohort(
+    arcs: list[Arc], hand_line: float, resid_tol: float, *, earlier: tuple[Arc, ...] = (),
+) -> tuple[float, float, float, float] | None:
     _, catches = derive_events(arcs, hand_line)
     catch_ids = {c.arc_id for c in catches}
     cohort = [a for a in arcs if a.id in catch_ids and a.t_start < a.apex_t() < a.t_end]
     if len(cohort) < 12:
-        return None
+        # Only fill a short sample. Never dilute a failed stability check.
+        # Prior fits have window-local IDs, so check each one separately.
+        cohort.extend(
+            a for a in earlier if a.t_start < a.apex_t() < a.t_end and derive_events([a], hand_line)[1]
+        )
+        if len(cohort) < 12:
+            return None
     gravity = float(np.median([a.ay for a in cohort]))
     apex_y = float(np.median([a.apex_y() for a in cohort]))
     height = hand_line - apex_y

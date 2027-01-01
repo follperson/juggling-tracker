@@ -1609,6 +1609,19 @@ matches rose from 1,334 to 1,337 of 1,440. Two unsupported reports
 remained. These results apply to simulated three-ball cascades.
 The default matcher and the 22 familiar recordings were unchanged.
 
+If you wait before stopping the camera, earlier throws can slide out
+of the analysis window. Paired mode can now use confirmed flights
+from the same streak to check for consistent flight shapes and heights.
+In the first simulation, waiting 1.2 seconds after the last detection
+used to reduce the count to 55. The final count now stays at 58,
+with the original 55 reports unchanged.
+
+The exact stop time still matters. Across 76 consecutive stop frames
+on that same take, 45 gave 58 matches, up from 33. The remaining 31
+gave 55. All 24 additional simulated takes tested after this change
+gave the same results as before, including three duplicate reports.
+This check runs only when you stop while the streak is still open.
+
 ### When two different colors land close together
 
 If the last throw of a streak disappears into a neighboring flight, try
