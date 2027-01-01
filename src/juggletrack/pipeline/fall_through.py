@@ -12,7 +12,7 @@ import numpy as np
 
 from juggletrack.analyze import AnalyzeConfig
 from juggletrack.arcs.extract import _GRAVITY_BAND
-from juggletrack.arcs.fit import fit_arc
+from juggletrack.arcs.fit import SupportedArc, fit_arc
 from juggletrack.events import FLOOR_MARGIN
 from juggletrack.pipeline.realtime import RealtimeConfig
 from juggletrack.types import Arc
@@ -559,9 +559,22 @@ def _slower_exit(points: list[tuple[float, float, float]], arc: Arc, crossing: f
     return bool(falling < straight)
 
 
+def _covers_fit(
+    labels: np.ndarray, patch: int, arc: SupportedArc, t: float, tol: float,
+) -> bool:
+    """Require a single patch containing the detection and a pixel close to the fit."""
+    h, w = labels.shape
+    if not any(abs(s - t) <= .001 and 0 <= x < 1 and 0 <= y < 1
+               and labels[int(y * h), int(x * w)] == patch for s, x, y in arc._members):
+        return False
+    rows, cols = np.nonzero(labels == patch)
+    return bool(np.any(np.hypot((cols + .5) / w - arc.x_at(t),
+                                (rows + .5) / h - arc.y_at(t)) <= tol))
+
+
 def bottom_exit(
     samples: list[_Frame], contrast: deque[_Frame], colors: np.ndarray,
-    arc: Arc, crossing: float, cfg: AnalyzeConfig,
+    arc: SupportedArc, crossing: float, cfg: AnalyzeConfig,
 ) -> bool:
     """Trace one isolated color from the incoming arc to a visible bottom exit."""
     if len(samples) < max(3, cfg.min_points) or not any(
@@ -577,19 +590,27 @@ def bottom_exit(
         return False
     height, width = samples[0][1].shape
     path = []
+    used_patch = False
     prev = None
     for i, (t, image) in enumerate(samples):
         mask = cv2.LUT(image, colors)
-        _, _, boxes, centers = cv2.connectedComponentsWithStats(mask)
+        _, labels, boxes, centers = cv2.connectedComponentsWithStats(mask)
         patches = [j for j in range(1, len(boxes)) if boxes[j, 4] >= _MIN_AREA]
         if len(patches) != 1:
             return False
         j = patches[0]
         left, top, w, h, _ = boxes[j]
         x, y = (centers[j] + .5) / (width, height)
-        if (left == 0 or left + w == width or max(w / width, h / height) > cfg.link_max_dist
-                or t < crossing and hypot(x - arc.x_at(t), y - arc.y_at(t)) > cfg.resid_tol):
+        if left == 0 or left + w == width or max(w / width, h / height) > cfg.link_max_dist:
             return False
+        if t < crossing and hypot(x - arc.x_at(t), y - arc.y_at(t)) > cfg.resid_tol:
+            # One noisy center can fall outside the fit even when the ball
+            # overlaps it. Require ordinary centers on both sides before contact.
+            if (used_patch or prev is None or samples[i + 1][0] >= crossing
+                    or not _covers_fit(labels, j, arc, t, cfg.resid_tol)
+                    or _moving_surround(frames, i, left, top, w, h)):
+                return False
+            used_patch = True
         if prev is not None:
             u, v = prev
             if y <= v or hypot(x - u, y - v) > cfg.link_max_dist:

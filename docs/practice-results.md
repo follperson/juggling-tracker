@@ -1774,6 +1774,27 @@ seconds after contact. One pickup replay kept all ten subsequent catches
 at their original times. These simulations reuse the same throw geometry
 and supplied boxes. They give no estimate of accuracy on new jugglers.
 
+One noisy detection just before the hand can break the color trace
+even when the ball is visible all the way to the bottom. Paired mode
+now checks whether the same patch of color contains the measured center
+and reaches the fitted path within the usual tolerance. It can do this
+once, between two frames whose centers already agree with the fit.
+Seeing the same color at the bottom alone is insufficient. A spare ball
+can leave a similar patch while the juggler keeps the incoming ball.
+
+On the same 80 simulated misses, false credits fell from 15 to 10.
+All five corrections came from the 30 fps set of 32. On 36 additional
+simulations at 24, 30 and 60 fps, false credits fell from five to three.
+Both corrections came at 60 fps. Across both sets, all 63 previously
+credited holds remained and 53 still went uncounted. The seven corrected
+paths had no identity switches across 132 visible positions. Decisions
+came 1.52–1.53 seconds after contact.
+
+In five replays with a pickup, the next ten catches kept their original
+times. Immediate rethrows and low returns kept their credits. The default
+matcher and drop scores stayed the same. These tests used rendered video
+and supplied boxes. The 22 familiar recordings showed no change.
+
 ### When the ball falls out of the side of the picture
 
 A throw can look complete to the detector even as the juggler watches the
