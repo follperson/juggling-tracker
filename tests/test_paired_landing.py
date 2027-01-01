@@ -168,19 +168,20 @@ def test_replay_can_round_the_source_clock_to_milliseconds(monkeypatch):
     assert len(_replay(monkeypatch, "held", fps=24, rounded=True)) == 4
 
 
-@pytest.mark.parametrize("throws, noise, seed, index, short", [
-    (60, .008, 831113, 53, False),
-    (18, .004, 642300, 11, True),
-    (18, .008, 753233, 11, True),  # one measured center outside the residual limit
+@pytest.mark.parametrize("throws, noise, seed, index, fps, short", [
+    (60, .008, 831113, 53, 30, False),
+    (18, .004, 642300, 11, 30, True),
+    (18, .008, 753233, 11, 30, True),  # one measured center outside the residual limit
+    (18, .004, 965500, 11, 50, False),  # two frames touching the bottom edge
 ])
 def test_only_the_incoming_ball_falling_out_the_bottom_cancels_a_catch(
-    monkeypatch, throws, noise, seed, index, short,
+    monkeypatch, throws, noise, seed, index, fps, short,
 ):
     from juggletrack.sim import simulate_cascade
 
-    sim = simulate_cascade(throws, fps=30, noise=noise, seed=seed)
+    sim = simulate_cascade(throws, fps=fps, noise=noise, seed=seed)
     contact = sim.catch_times[index]
-    gap = int(contact * 30)
+    gap = int(contact * fps)
     # The detector misses one frame at the hand. With exactly these
     # boxes, either the incoming ball or a spare could be falling away.
     boxes = [d for d, ball in zip(sim.detections, sim.ball_ids, strict=True)
@@ -188,11 +189,14 @@ def test_only_the_incoming_ball_falling_out_the_bottom_cancels_a_catch(
     incoming = {d.frame_idx: (d.x, d.y) for d, ball in zip(sim.detections, sim.ball_ids, strict=True)
                 if ball == 3 and gap - 13 <= d.frame_idx < gap}
     falling = {}
-    for i in range(gap + 1, gap + 11):
-        dt = i / 30 - contact
+    radius = 6 if fps == 50 else 5
+    last = gap + round(fps / 3)
+    for i in range(gap + 1, last + 1):
+        dt = i / fps - contact
         x, y = .41 + .38 * dt, .65 + .76 * dt + .97 * dt**2
         falling[i] = (x, y)
-        boxes.append(Detection(frame_idx=i, t=i / 30, x=x, y=y, w=.015, h=.015, confidence=.9))
+        if y <= 1:
+            boxes.append(Detection(frame_idx=i, t=i / fps, x=x, y=y, w=.015, h=.015, confidence=.9))
     boxes.sort(key=lambda d: d.frame_idx)
     incoming[gap] = tuple((a + b) / 2 for a, b in zip(incoming[gap - 1], falling[gap + 1], strict=True))
 
@@ -216,12 +220,22 @@ def test_only_the_incoming_ball_falling_out_the_bottom_cancels_a_catch(
             if scene in ("carry", "faint") and i in falling:
                 shade = 198 if scene == "faint" else 98
                 cv2.ellipse(image, (center[0] - 6, center[1] + 7), (12, 6), 0, 0, 360, (shade,) * 3, -1)
-            cv2.circle(image, center, 5, pink if spare else blue, -1)
+            if i == last and scene == "other":
+                center = (center[0] + 20, center[1])
+            if i == last and scene == "stopped":
+                frames[i] = frames[i - 1]
+                continue
+            cv2.circle(image, center, radius, pink if spare else blue, -1)
             if spare:
                 cv2.circle(image, (184, 208), 5, blue, -1)
+        if scene == "glove":
+            # The hand conceals the color on the first apparently clear frame.
+            frame = frames[last + 1] = blank.copy()
+            x = round(falling[last][0] * 480)
+            cv2.ellipse(frame, (x, 322), (11, 9), 0, 0, 360, (198,) * 3, -1)
         if scene == "return":
-            frames[gap + 12] = frames[gap + 9]
-        return _play(monkeypatch, frames, boxes, 30, "paired", False)
+            frames[last + 2] = frames[last - 1]
+        return _play(monkeypatch, frames, boxes, fps, "paired", False)
 
     held = replay("spare")
     contact_events = [e for e in held if abs(e["estimated_event_t"] - contact) < .14]
@@ -229,4 +243,8 @@ def test_only_the_incoming_ball_falling_out_the_bottom_cancels_a_catch(
     assert (event["fit"]["t_end"] < event["estimated_event_t"]) == short
     for scene in ("gap", "return", "carry", "faint", "plain", "speck"):
         assert replay(scene) == held, scene
+    if fps == 50:
+        assert replay("other") == held
+        assert replay("stopped") == held
+        assert replay("glove") == held
     assert replay("slip") == [e for e in held if e not in contact_events]

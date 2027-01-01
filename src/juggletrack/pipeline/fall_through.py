@@ -628,7 +628,7 @@ def bottom_exit(
         return False
 
     # A graze can change lateral speed. The new path must still fall from
-    # the hand under the incoming gravity and clear the edge on the next frame.
+    # the hand under the incoming gravity.
     if (len(path) < max(3, cfg.min_points) or t - crossing < cfg.min_duration
             or y - arc.y_at(crossing) <= 2 * FLOOR_MARGIN
             or samples[-1][0] - t < cfg.min_duration):
@@ -637,13 +637,55 @@ def bottom_exit(
     if (tail.vy_at(crossing) <= 0 or abs(tail.ay - arc.ay) > _GRAVITY_BAND * arc.ay
             or hypot(tail.x_at(crossing) - arc.x_at(crossing),
                      tail.y_at(crossing) - arc.y_at(crossing)) > cfg.resid_tol
-            or tail.y_at(samples[i + 1][0]) < 1 + h / (2 * height)
             or any(hypot(tail.x_at(s) - u, tail.y_at(s) - v) > cfg.resid_tol for s, u, v, _ in path)):
         return False
+    # The center can leave one frame before the trailing edge. Only
+    # follow a shrinking patch on the predicted path. At most half the
+    # disk should remain once its center is below the picture.
+    radius = h / (2 * height)
+    if tail.y_at(samples[i + 1][0]) < 1 + radius:
+        i += 1
+        last, image = samples[i]
+        if (tail.y_at(last) < 1 or samples[-1][0] - last < cfg.min_duration
+                or tail.y_at(samples[i + 1][0]) < 1 + radius):
+            return False
+        mask = cv2.LUT(image, colors)
+        _, _, remaining, _ = cv2.connectedComponentsWithStats(mask)
+        pieces = [box for box in remaining[1:] if box[4] >= _MIN_AREA]
+        if len(pieces) != 1:
+            return False
+        x0, y0, dx, dy, area = pieces[0]
+        if (y0 + dy != height or x0 == 0 or x0 + dx == width
+                or dx > w or 2 * dy > h or area >= boxes[j, 4]
+                or not x0 <= tail.x_at(last) * width < x0 + dx
+                or abs(y0 / height - (tail.y_at(last) - radius)) > cfg.resid_tol
+                or not _edge_clears(frames, i, x0, y0, dx, cfg)):
+            return False
     # A low save may clip the frame and come back up. Require clear
     # pictures through confirmation, including the original hand.
     return (_fixed_texture(frames[:i + 2])
             and all(cv2.countNonZero(cv2.LUT(image, colors)) < _MIN_AREA for _, image in samples[i + 1:]))
+
+
+def _edge_clears(
+    frames: list[_Frame], i: int, x: int, y: int, w: int, cfg: AnalyzeConfig,
+) -> bool:
+    """A hand can hide the remaining color while lifting a low save."""
+    height, width = frames[i][1].shape
+    # Keep watching a full neighborhood even as the visible patch shrinks.
+    reach = round(cfg.link_max_dist * max(width, height))
+    top, left = max(0, y - reach), max(0, x - reach)
+    edge = np.s_[top:, left:x + w + reach]
+    before = frames[0][1][edge]
+    for j in range(i, len(frames)):
+        if frames[j][0] - frames[i][0] > cfg.min_duration:
+            break
+        change = cv2.absdiff(before, frames[j][1][edge])
+        if j == i:
+            change[max(0, y - top - 1):, max(0, x - left - 1):x - left + w + 1] = 0
+        if _moving_detail(change):
+            return False
+    return True
 
 
 def _moving_surround(frames: list[_Frame], i: int, x: int, y: int, w: int, h: int) -> bool:
@@ -654,6 +696,10 @@ def _moving_surround(frames: list[_Frame], i: int, x: int, y: int, w: int, h: in
                      cv2.absdiff(image, frames[-1][1][region]))
     # Exclude the patch and its one-pixel rim.
     change[max(0, y - top - 1):y - top + h + 1, max(0, x - left - 1):x - left + w + 1] = 0
+    return _moving_detail(change)
+
+
+def _moving_detail(change: np.ndarray) -> bool:
     if np.count_nonzero(change >= _CONTRAST) >= _MIN_AREA:
         return True
     # A low-contrast hand can move with the ball. Use the same noise
