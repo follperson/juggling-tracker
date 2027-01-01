@@ -11,7 +11,7 @@ from juggletrack.pipeline.offline import save_detections_jsonl
 from juggletrack.types import Detection
 
 
-def _take(tmp_path, scene):
+def _take(tmp_path, scene, *, rounded=False):
     video = tmp_path / "practice.mp4"
     writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 30, (240, 320))
     assert writer.isOpened()
@@ -39,6 +39,9 @@ def _take(tmp_path, scene):
                 x = .54 + .05 * (turn - 6)
                 u = min(1., max(0., (t - 8.05) / .55))
                 y = low - .17 * u**2 * (3 - 2 * u)
+                if scene == "pause and coast":
+                    # Constant speed alone doesn't establish a lift.
+                    y = low - .17 * u
                 if scene == "pause and slip":
                     y = min(.91, low + .4 * max(0., t - 8.05)**2)
                 if scene == "pause and bounce":
@@ -58,6 +61,8 @@ def _take(tmp_path, scene):
                 or (scene == "later gap" and t > 8.6)):
             continue
         stamp = t + 1 / 30 if scene == "clock" else t
+        if rounded:
+            x, y = round(x * 240) / 240, round(y * 320) / 320
         ball = Detection(frame_idx=i, t=stamp, x=x, y=y, w=.05, h=.0375)
         rows.append(ball)
         if scene == "duplicate" and abs(d) < .03:
@@ -73,7 +78,18 @@ def _take(tmp_path, scene):
     "pause and lift", "pause and slip", "pause and bounce", "pause and swap",
 ])
 def test_only_an_uninterrupted_save_removes_the_drop(tmp_path, scene):
-    args = _take(tmp_path, scene)
+    _check_save(tmp_path, scene, rounded=False)
+
+
+@pytest.mark.parametrize("scene", [
+    "pause and lift", "pause and slip", "pause and bounce", "pause and swap", "pause and coast",
+])
+def test_paused_ball_with_whole_pixel_centers(tmp_path, scene):
+    _check_save(tmp_path, scene, rounded=True)
+
+
+def _check_save(tmp_path, scene, *, rounded):
+    args = _take(tmp_path, scene, rounded=rounded)
 
     def replay(name, *flags):
         out = tmp_path / name

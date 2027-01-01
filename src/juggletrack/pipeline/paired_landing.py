@@ -54,7 +54,7 @@ def _turn(path: list[Detection], hand: float, end: float, min_points: int) -> bo
 
 
 def _lift_from_rest(
-    path: list[Detection], arc: Arc, hand: float, min_points: int, duration: float,
+    path: list[Detection], arc: Arc, hand: float, min_points: int, duration: float, pixel: float,
 ) -> bool:
     """Check a low hold followed by a lift still in progress at confirmation."""
     bottom = max(path, key=lambda p: p.y)
@@ -77,6 +77,22 @@ def _lift_from_rest(
     for side in (down[-4:], up[:4]):
         speeds = [(b.y - a.y) / (b.t - a.t) for a, b in pairwise(side)]
         if not speeds[0] > speeds[1] > speeds[2]:
+            break
+    else:
+        return True
+
+    # Rounding can make adjacent steps equal. Check the bend over
+    # six steps instead of three on each side of the hold. With downward y,
+    # both braking and lifting put the middle below the straight line.
+    # Rounding both endpoints and the middle can account for one pixel.
+    if min(len(down), len(up)) < 7:
+        return False
+    for side in (down[-7:], up[:7]):
+        a, mid, b = side[0], side[3], side[-1]
+        slope = (b.y - a.y) / (b.t - a.t)
+        if mid.y <= a.y + slope * (mid.t - a.t) + pixel:
+            return False
+        if any(p.y < a.y + slope * (p.t - a.t) for p in side[1:-1]):
             return False
     return True
 
@@ -343,7 +359,9 @@ class PairedLanding:
                     return False
                 return _still_present(frames, samples[i + 1:], p, colors, hand, floor)
             prev = p
-        return returned is None and _lift_from_rest(path, arc, hand, cfg.min_points, cfg.min_duration)
+        return returned is None and _lift_from_rest(
+            path, arc, hand, cfg.min_points, cfg.min_duration, pixel=1 / samples[0][1].shape[0],
+        )
 
     def recover(self, result: SessionResult, rejected: Arc) -> Arc | None:
         """Retry only a fit with a single detached point on another ball's rise."""
