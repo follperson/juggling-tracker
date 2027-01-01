@@ -1,4 +1,6 @@
+import json
 import sys
+from itertools import chain, repeat
 from types import SimpleNamespace
 
 import numpy as np
@@ -1418,3 +1420,110 @@ def test_zoom_forgets_the_position_between_throws(monkeypatch, stop):
     first, last = [view[38:80, 212:468] for view in (shown[1], shown[-1])]
     assert bool(first.var(axis=0).any()) == (stop != "tie")
     assert not last.var(axis=0).any()
+
+
+@pytest.mark.parametrize(
+    ("key", "launch", "model", "extra", "trace", "expected"),
+    [
+        ("3", 640, "fake.pt", [], True, 320),
+        ("6", 320, "fake.pt", [], False, 640),
+        ("3", 640, "fake.onnx", [], True, 640),
+        ("3", 512, "fake.pt", [], True, 512),
+        ("3", 640, "fake.pt", ["--color-calibration-imgsz", "320"], True, 640),
+        (None, 640, "fake.pt", [], False, 640),
+    ],
+)
+def test_live_setup_size_rules(monkeypatch, tmp_path, key, launch, model, extra, trace, expected):
+    warmup = key is not None
+    predicts = []
+
+    class FakeYOLO:
+        names = {0: "ball"}
+
+        def predict(self, images, **kwargs):
+            predicts.extend((int(image[0, 0, 0]), kwargs["imgsz"]) for image in images)
+            return [SimpleNamespace(boxes=None) for _ in images]
+
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=lambda _: FakeYOLO()))
+
+    frames = iter(np.full((240, 320, 3), i, np.uint8) for i in range(5))
+    camera = SimpleNamespace(isOpened=lambda: True, get=lambda _: 30,
+                             read=lambda: (True, next(frames)), release=lambda: None)
+    cameras = iter([camera])
+    monkeypatch.setattr(live.cv2, "VideoCapture", lambda _: next(cameras))
+    setup_keys = [ord(key), ord("p"), ord(" ")] if warmup else []
+    keys = chain(setup_keys, repeat(-1))
+    monkeypatch.setattr(live.cv2, "waitKeyEx", lambda _: next(keys))
+    monkeypatch.setattr(live.cv2, "imshow", lambda *args: None)
+    monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
+    ticks = iter(i / 30 for i in range(6))
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=ticks.__next__))
+
+    out = tmp_path / "new-session"
+    args = [
+        "live", "0", "--model", model, "--device", "cpu", "--imgsz", str(launch),
+        "--out", str(out), "--max-frames", "2", "--drop-timeline", str(tmp_path / "drops.json"),
+        *extra,
+    ]
+    if trace:
+        args.extend(["--learn-colors-for", "0.1", "--catch-events"])
+    if warmup:
+        args.append("--check-framing")
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    # The replay frame (2) never reaches the model. Practice starts on
+    # the next fresh image, at exactly the size chosen during setup.
+    primary = ([(0, launch), (1, expected), (3, expected), (4, expected)]
+               if warmup else [(0, expected), (1, expected)])
+    if extra:
+        assert predicts[:2] == primary[:2]
+        assert predicts[2:] == [(3, 640), (3, 320), (4, 640), (4, 320)]
+    else:
+        assert predicts == primary
+    report = json.loads((out / "live_session.json").read_text())
+    if trace:
+        assert report["catch_events"]["detector"]["imgsz"] == expected
+        assert report["color_enrollment"]["detector"]["imgsz"] == expected
+    if extra:
+        assert report["color_enrollment"]["calibration_detector"]["imgsz"] == 320
+    timeline = json.loads((tmp_path / "drops.json").read_text())
+    for saved in (report, timeline):
+        if expected != launch:
+            assert saved["detector_imgsz"] == expected
+            assert f"--imgsz {expected}" in result.output
+        else:
+            assert "detector_imgsz" not in saved
+
+
+def test_size_change_starts_fresh_guidance_and_replay(monkeypatch):
+    # Two clipped throws give a hint at 640. The first picture at 320
+    # must be the oldest one available in replay, with the hint cleared.
+    detector = object.__new__(live.YOLODetector)
+    detector.variable_imgsz = True
+    detector.imgsz = 640
+    points = [Detection(frame_idx=i, t=i/10, x=.5, y=.35-.1*(i%5))
+              for i in range(10) if i % 5 != 4]
+    detector.detect = FakeDetector(points).detect
+    keys = iter([-1] * 9 + list(map(ord, "33p6 ")))
+    ticks = iter([0] + [i/10 for i in range(14)])
+    views, titles = [], []
+    put = live.cv2.putText
+
+    def draw(frame, text, *args):
+        titles.append(text)
+        return put(frame, text, *args)
+
+    def read():
+        return True, np.full((320, 240, 3), len(views), np.uint8)
+
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(live.cv2, "putText", draw)
+    monkeypatch.setattr(live.cv2, "imshow", lambda _, frame: views.append(frame))
+    monkeypatch.setattr(live.cv2, "waitKeyEx", lambda _: next(keys))
+    live._camera_setup(SimpleNamespace(read=read), detector)
+    assert "640px" in titles[9 * 3] and "3 for 320" in titles[9 * 3]
+    assert titles[9 * 3 + 1].startswith("Step back")
+    assert "320px" in titles[10 * 3] and "6 for 640" in titles[10 * 3]
+    assert titles[10 * 3 + 1].startswith("Inconclusive")
+    assert views[12][0, 0, 0] == 10
+    assert detector.imgsz == 320

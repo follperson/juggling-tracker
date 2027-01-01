@@ -133,6 +133,18 @@ stays put. A fast ball can still leave the panel, so check the overview
 too. A tie, a longer gap or a miss after multiple detections leaves
 the panel blank.
 
+If the zoom keeps showing the background or a hand instead of a nearby
+ball, press **3** during live setup to try a 320-pixel detector input.
+Toss again and press **6** to return to 640. The number on screen shows
+the current size. Switching clears old hints and replay frames. Space
+keeps your choice for practice. The camera picture and recording keep
+their original resolution.
+
+These keys appear with PyTorch `.pt` weights at 320 or 640 unless you
+set a separate color calibration size. They work before practice, outside
+replay. Smaller inputs can lose distant balls or cause false drops.
+[One drill showed both benefits and risks](docs/practice-results.md#trying-a-second-detector-size-during-setup).
+
 After a catch, press `p` to replay up to two seconds of warm-up at half
 speed. Check for space above the ball and around your hands. If setup
 detects a camera adjustment, replay tries to start in the new view.

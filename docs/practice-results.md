@@ -258,6 +258,33 @@ cases and no gap in 32 touching or clipped cases. In eight separate
 fast passes the ball traveled 84 pixels during four missed detections
 and left the original crop every time.
 
+### Trying a second detector size during setup
+
+A close ball can fill much more of the detector input after a change
+of camera or crop. During `live 0 --check-framing`, try **3** for 320
+pixels and **6** for 640 when those shortcuts appear. Check the zoom
+over several throws. Space starts practice at the selected size.
+
+A scripted webcam using the same practice video needed one camera
+restart to try 320 and a second to return to 640. Both changes now
+take effect on the next live picture without reopening the camera.
+At each size, the detector boxes, catches, confirmation times and
+drops matched launching with that `--imgsz` directly. We checked
+both views of the drill and six simulated scenes on CPU.
+
+The choice matters. In a familiar eight-throw drill, 640 gave five
+catch reports and a false drop. At 320 it gave eight reports and no
+drop, but the first confirmation arrived 135 frames later on the
+same 30 fps replay. In a portrait crop of that drill, 640 gave no
+reports. At 320 it gave five catches and a false drop. On 11 clear frames
+from a separate review of that crop, zoom showed the whole ball on
+zero at 640 and eight at 320. Small simulated balls often disappeared
+at 320. Neither size reliably counted a separate backlit recording.
+
+These differences already existed between the two settings. The
+default stays at 640. We have yet to measure setup time or retries
+on physical cameras.
+
 ### When a fast throw leaves the zoom panel
 
 The warm-up now widens the panel to 1x if the last two positions suggest
