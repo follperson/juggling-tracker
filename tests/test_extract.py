@@ -1878,12 +1878,14 @@ def test_grown_flights_match_reference(resid_tol):
     for cloud in sorted(_CLOUDS):
         arr = _sorted_points(_CLOUDS[cloud]())
         for frag in _link_fragments(arr, 0.18, 0.08):
-            rows = arr[frag].tolist()
+            rows, fits = arr[frag].tolist(), []
             for apex in _apexes([row[2] for row in rows], 2 * resid_tol):
                 got = _grow_flight(rows, apex, 0, 2 * resid_tol, resid_tol, _exact_margin(arr[frag]))
                 expected = _ref_grow_flight(rows, apex, 0, 2 * resid_tol, resid_tol)
                 assert got == expected, (cloud, apex)
                 grown += expected is not None
+                fits.append((apex, expected and fit_arc(arr[frag][expected[0] : expected[1] + 1])))
+            assert list(_apex_fits(arr[frag], resid_tol)) == fits, cloud
     assert grown > 20
 
 

@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 
 def _apex_fits(rows: np.ndarray, resid_tol: float) -> Iterator[tuple[int, Arc | None]]:
-    """Each top in one fragment, with the fit of the flight `_grow_flight` finds there."""
+    """Each top in one fragment, with the fit of the flight `_grow_flight` finds there, or None."""
     points, swing = rows.tolist(), 2 * resid_tol
     tops = _apexes([y for _, _, y, _ in points], swing)
     if not tops:
