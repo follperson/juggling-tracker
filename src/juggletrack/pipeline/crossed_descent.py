@@ -85,3 +85,62 @@ def refit_crossed_descent(
     if catches and path[1].t <= catches[0].t <= path[0].t:
         return catches[0], trial
     return None
+
+
+def opening_descent(
+    arc: Arc, hand: float, launches: list[Arc], detections: list[Detection], cfg: AnalyzeConfig,
+) -> tuple[CatchEvent, Arc] | None:
+    """Check whether a new fit joined the second launch to the first landing."""
+    if (len(launches) < 2 or not isinstance(arc, SupportedArc)
+            or not all(isinstance(a, SupportedArc) for a in launches)):
+        return None
+    first, second = launches[:2]
+    if not (first.t_start < second.t_start == arc.t_start < first.apex_t()
+            < arc.apex_t() < second.apex_t() < arc.t_end == first.t_end < second.t_end
+            and first.bx * second.bx < 0 and first.rmse < arc.rmse
+            and first._members.isdisjoint(second._members)):
+        return None
+
+    # Every sample must belong to one of the two throws, with a single
+    # switch from the rising second ball to the descending first one.
+    rise = arc._members & second._members
+    descent = arc._members & first._members
+    if (rise | descent != arc._members
+            or min(len({t for t, _, _ in leg}) for leg in (rise, descent)) < max(3, cfg.min_points)
+            or max(rise)[0] >= min(descent)[0]
+            or not _turns_in_x([list(p) for p in sorted(arc._members)], cfg.resid_tol)):
+        return None
+
+    # Require both balls through the crossing. The fits may assign both
+    # centers to one throw for a frame, so check their combined support.
+    known = set().union(*(a._members for a in launches))
+    pair = {p for p in first._members | second._members if p[0] <= first.t_end}
+    counts = Counter(t for t, _, _ in pair)
+    path = []
+    for d in detections:
+        if not first.t_start <= d.t <= first.t_end or d.confidence <= 0:
+            continue
+        key = (d.t, d.x, d.y)
+        if key not in known or counts[d.t] != (2 if d.t >= second.t_start else 1):
+            return None
+        if key in pair:
+            path.append(d)
+    if (len(path) != len(pair)
+            or any(b.frame_idx > a.frame_idx + 1 or b.t - a.t > cfg.link_max_dt
+                   for a, b in pairwise(path))):
+        return None
+
+    landing = [d for d in path if (d.t, d.x, d.y) in descent]
+    if (len(landing) != len(descent) or not landing[-2].y < hand <= landing[-1].y
+            or any(b.frame_idx != a.frame_idx + 1 for a, b in pairwise(landing))):
+        return None
+    for p in landing[-2:]:
+        if any(d.t == p.t and d is not p and d.confidence > 0
+               and hypot(d.x - p.x, d.y - p.y) <= 2 * cfg.resid_tol for d in detections):
+            return None
+
+    trial = first.model_copy(update={"id": arc.id})
+    _, catches = derive_events([trial], hand)
+    if catches and landing[-2].t <= catches[0].t <= landing[-1].t:
+        return catches[0], trial
+    return None
