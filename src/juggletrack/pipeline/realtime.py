@@ -1309,7 +1309,8 @@ class RealtimeAnalyzer:
 
     def _crossing_centers(
         self, others: list[SupportedArc], whole: SupportedArc, tail: SupportedArc,
-        descent: dict[float, tuple[float, float]],
+        descent: dict[float, tuple[float, float]], history: list[_CatchObservation] | None,
+        following: SupportedArc | None,
     ) -> set[tuple[float, float, float]]:
         """Follow one opposing flight from below the descent to above it."""
         opposing = [a for a in others if a.bx * whole.bx < 0
@@ -1326,8 +1327,8 @@ class RealtimeAnalyzer:
             return set()
         if min(samples)[2] <= descent[tail.t_start][1] or max(samples)[2] >= descent[tail.t_end][1]:
             return set()
-        if tail.t_start <= whole.apex_t():
-            if not self._shared_peak(whole, tail, opposing[0], descent, samples):
+        if history is not None:
+            if not self._shared_peak(whole, tail, opposing[0], descent, samples, history, following):
                 return set()
         elif not any(hypot(x - descent[t][0], y - descent[t][1]) <= self.cfg.analyze.resid_tol
                      for t, x, y in samples):
@@ -1337,13 +1338,13 @@ class RealtimeAnalyzer:
     def _shared_peak(
         self, whole: SupportedArc, tail: SupportedArc, rise: SupportedArc,
         path: dict[float, tuple[float, float]], samples: set[tuple[float, float, float]],
+        history: list[_CatchObservation], following: SupportedArc | None,
     ) -> bool:
-        """The shorter fit starts just before the peak. Trace both balls through it."""
+        """Trace a split near the peak through a crossing with the other ball."""
         cfg = self.cfg.analyze
         # Check from the preceding launch. A second ball can approach
         # outside the short fit or before either fit has a first sample.
-        history = sorted(self._issued_flights["catch"], key=lambda o: o.event.t)
-        recent = [o.arc for o in history[-3:]]
+        recent = [o.arc for o in sorted(history, key=lambda o: o.event.t)[-3:]]
         if len(recent) < 3 or not all(isinstance(a, SupportedArc) for a in recent):
             return False
         previous = recent[-1]
@@ -1353,6 +1354,19 @@ class RealtimeAnalyzer:
         if any((d.t, d.x, d.y) not in known for d in self._buffer
                if previous.t_start <= d.t < tail.t_start and d.confidence > 0):
             return False
+
+        if following is not None:
+            # With no reliable long-fit endpoint, account for every center
+            # through the last frame, even outside the linking radius.
+            incoming = whole._members | tail._members
+            path_dets = [d for d in self._buffer if d.confidence > 0 and (d.t, d.x, d.y) in incoming]
+            if (len(path_dets) != len(incoming)
+                    or any(not self._linked_centers(a, b) for a, b in pairwise(path_dets))):
+                return False
+            known = known | tail._members | following._members
+            if any((d.t, d.x, d.y) not in known for d in self._buffer
+                   if tail.t_start <= d.t <= tail.t_end and d.confidence > 0):
+                return False
 
         # A pair on the way up must fill a gap in the previous descent.
         paired = set()
@@ -1399,6 +1413,7 @@ class RealtimeAnalyzer:
     def _one_landing_before_return(
         self, fragment: _CatchObservation, full: _CatchObservation,
         flights: list[_CatchObservation], throws: list[_CatchObservation] | None = None,
+        *, pending: list[_CatchObservation],
     ) -> bool:
         """Two fits straddle one last sample before a throw from the same hand."""
         tail, whole = fragment.arc, full.arc
@@ -1408,8 +1423,7 @@ class RealtimeAnalyzer:
         if not (isinstance(whole, SupportedArc) and isinstance(tail, SupportedArc)
                 and whole.bx * tail.bx > 0
                 and (crossed or whole.t_end < full.event.t < tail.t_end < fragment.event.t)
-                and abs(fragment.event.x - full.event.x) <= cfg.resid_tol
-                and self._regular_cascade_support(full, history)):
+                and abs(fragment.event.x - full.event.x) <= cfg.resid_tol):
             return False
         peak = whole.t_start < tail.t_start <= whole.apex_t() < tail.apex_t() < whole.t_end
         if peak:
@@ -1440,9 +1454,24 @@ class RealtimeAnalyzer:
         elif not (before < full.event.t and fragment.event.t - end <= end - before
                   and 0 < full.hand_line - y <= cfg.resid_tol):
             return False
-        if any(abs(x - o.event.x) > cfg.resid_tol or abs(y - o.arc.y_at(end)) > cfg.resid_tol
-               for o in (full, fragment)):
+        if (any(abs(x - o.event.x) > cfg.resid_tol for o in (full, fragment))
+                or abs(y - tail.y_at(end)) > cfg.resid_tol):
             return False
+
+        # A long fit can project below the hand while the observed ball
+        # is still above it. Require a continuous, jointly fitted descent
+        # from the peak, the opposing ball and a release back across the line.
+        overshoot = abs(y - whole.y_at(end)) > cfg.resid_tol
+        if overshoot and (crossed or peak or not throws or whole.y_at(end) <= full.hand_line
+                          or not self._same_apex(full, fragment, _SAME_APEX_TIME)):
+            return False
+        if not self._regular_cascade_support(full, history):
+            if not overshoot:
+                return False
+            landing = self._pending_landing(full, self._issued_flights["throw"], pending, history)
+            if landing is None:
+                return False
+            history = [*history, landing]
 
         # The short fit could have come from a second ball hidden
         # during the descent. Check its earlier path for a separate center.
@@ -1461,8 +1490,22 @@ class RealtimeAnalyzer:
         others = [o.arc for o in flights if isinstance(o.arc, SupportedArc)
                   and o.arc.t_start < o.arc.apex_t() < o.arc.t_end
                   and abs(o.event.x - x) > cfg.link_max_dist]
-        if crossed or peak:
-            other = self._crossing_centers(others, whole, tail, centers)
+        following = None
+        if overshoot:
+            # The next throw toward this hand is already rising. Wait for
+            # its own landing so its first samples cannot hide a second ball.
+            behind = [o.arc for o in flights if isinstance(o.arc, SupportedArc) and o.arc._members
+                      and o.arc.bx * whole.bx > 0 and tail.t_start < o.arc.t_start < end
+                      and end < o.arc.apex_t() < o.arc.t_end and end < o.event.t <= self._now
+                      and abs(max(o.arc._members)[2] - full.hand_line) <= cfg.resid_tol]
+            if len(behind) != 1:
+                return False
+            following = behind[0]
+        trace = peak or overshoot
+        if crossed or trace:
+            other = self._crossing_centers(
+                others, whole, tail, centers, history if trace else None, following,
+            )
             if not other:
                 return False
         else:
@@ -1489,7 +1532,7 @@ class RealtimeAnalyzer:
         # Before the next beat, see a single launch from this hand.
         # Preserve both reports if another ball could have arrived there.
         beat = full.event.t - max(o.event.t for o in history)
-        if peak and throws:
+        if trace and throws:
             # The release check only considers centers within linking
             # distance. A fall can reappear below the hand beyond it.
             if any(end < d.t < end + beat and d.confidence > 0 and d.y >= full.hand_line
@@ -1655,7 +1698,7 @@ class RealtimeAnalyzer:
         if both_in_fragment:
             catches = self._issued_flights["catch"]
             if not self._regular_cascade_support(full, catches):
-                if not use_pending or not self._preview_catch_rhythm(full, previous, flights, catches):
+                if not use_pending or not self._pending_landing(full, [previous], flights, catches):
                     return False
         if not self._regular_cascade_support(launch, throws[:-3]):
             # An earlier launch can be observed only on its rise. Allow
@@ -1703,30 +1746,32 @@ class RealtimeAnalyzer:
             fragment, full, flights, contact, beat, crossed=True, throws=throws, landing_x=landing_x,
         )
 
-    def _preview_catch_rhythm(
-        self, full: _CatchObservation, previous: _CatchObservation,
+    def _pending_landing(
+        self, full: _CatchObservation, launches: list[_CatchObservation],
         flights: list[_CatchObservation], history: list[_CatchObservation],
-    ) -> bool:
+    ) -> _CatchObservation | None:
         """Bridge one unconfirmed beat with the preceding throw's observed landing."""
         if not history:
-            return False
+            return None
         last_landing = max(o.event.t for o in history)
         before = [o for o in flights if last_landing < o.event.t < full.event.t]
         if len(before) != 1:
-            return False
+            return None
         landing = before[0]
         arc = landing.arc
-        if not (isinstance(arc, SupportedArc) and self._same_members(previous.arc, arc)
+        if not (isinstance(arc, SupportedArc) and any(self._same_members(o.arc, arc) for o in launches)
                 and self._regular_cascade_support(landing, history)
                 and self._regular_cascade_support(full, [*history, landing])):
-            return False
+            return None
         descent = sorted(p for p in arc._members if arc.apex_t() < p[0])
         if len(descent) < 2:
-            return False
+            return None
         earlier, later = descent[-2:]
-        return (earlier[0] <= landing.event.t <= later[0]
+        if (earlier[0] <= landing.event.t <= later[0]
                 and 0 < later[0] - earlier[0] <= self.cfg.analyze.link_max_dt
-                and earlier[2] < landing.hand_line <= later[2])
+                and earlier[2] < landing.hand_line <= later[2]):
+            return landing
+        return None
 
     def _crossing_between_frames(
         self, fragment: _CatchObservation, full: _CatchObservation, rise: SupportedArc,
@@ -2073,7 +2118,7 @@ class RealtimeAnalyzer:
                 or self._one_landing_after_overlap(observations[i], observations[j])
                 or self._one_terminal_descent(observations[i], observations[j])
                 or self._one_landing_before_return(
-                    observations[i], observations[j], observations, current_throws,
+                    observations[i], observations[j], observations, current_throws, pending=caught,
                 )
                 or self._one_landing_past_throw(
                     observations[i], observations[j], observations, current_throws,

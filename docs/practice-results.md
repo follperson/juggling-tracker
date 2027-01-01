@@ -1441,6 +1441,30 @@ The default still counted both landings twice. A fully hidden second
 arrival can still go undetected. These simulations establish no gain
 on a new camera or performer.
 
+### When the longer fit reaches the hand too soon
+
+In experimental `paired` mode, a ball can switch between two fitted
+paths several times on the way down. The longer fit can put it below
+the hand while the camera still shows it just above. The tracker now
+checks for an uninterrupted path, follows the other ball through the
+crossing and waits for the next ball headed to that hand to land.
+It also checks for a single throw back from the hand. If that evidence
+agrees, it keeps the catch from the longer fit.
+
+In 24 simulated cascades (60 throws each, 30 fps, noise 0.008,
+seeds 831049–831072), one duplicate disappeared. All 1,348 matches
+kept their trajectories, estimates and confirmation frames. There
+were still 92 misses and three unsupported reports. A further 24
+simulations (seeds 831073–831096) were unchanged, including one
+duplicate in 831078.
+
+In seed 831070 the counter went from 53 to 52 and the extra preview
+lasted 24 frames instead of 42. Both estimates referred to the same
+15.550 s landing. The retained path was closer to the scripted flight
+(1.7 vs 3.6 pixels median error), but its time was 34 ms early.
+The discarded estimate was only 6 ms early. The default still counts
+both. No counts changed on 22 familiar recordings in either mode.
+
 ### When two different colors land close together
 
 If the last throw of a streak disappears into a neighboring flight, try
