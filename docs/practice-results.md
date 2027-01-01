@@ -1659,6 +1659,35 @@ reports and the displayed counts stayed the same. The default mode
 kept both errors. No change appeared on the 22 familiar recordings
 in either mode.
 
+### When a rising ball contributes one point to a catch
+
+One frame can put a rising ball on the fitted path of a falling
+ball. The experimental live paired matcher checks both balls for
+two steps on each side of that frame. The rise must pass above the
+descent. The two incoming fits must keep switching along one
+uninterrupted approach and predict the catch in the same interval
+at the hand. A gap in the rise or a continuation below the hand
+leaves both reports in place.
+
+In a 60-throw simulation (seed 901411, 30 fps, noise 0.008), the
+counter used to add two catches at frame 350. It now adds one.
+The final total fell from 56 to 55. All 55 matched flights kept their
+paths and confirmation times. Five catches were still missing.
+The extra hint disappeared from all 33 frames that showed it.
+
+For the 10.150 s catch, the retained fit had a median position error
+of 1.1 pixels over 28 frames at 640 × 480. The discarded fit had
+4.9 pixels over 12 frames. The retained estimate was 28 ms early,
+compared with 18 ms early for the discarded estimate.
+
+The same correction removed one of the two duplicates in the 24
+early stops above (seeds 901401–901424). The other, in 901418,
+remained. A further 24 full simulations (916525–916548) kept
+1,326 of 1,440 matches, two duplicates and six unsupported
+reports. The default matcher and both modes on 22 familiar
+recordings were unchanged. These tests used supplied detections.
+Accuracy on new jugglers remains unmeasured.
+
 ### When a catch falls between frames
 
 In simulated cascade `831113`, two balls passed each other near the

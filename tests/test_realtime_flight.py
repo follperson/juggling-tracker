@@ -541,6 +541,53 @@ def test_paired_follows_two_balls_through_one_shared_frame(
         assert window == sorted(window)
 
 
+@pytest.mark.parametrize("case", ["clear", "shift", "gap", "continuation", "default"])
+def test_short_fit_borrows_a_center_from_an_opposing_throw(case):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(n_throws=60, noise=.008, seed=901411)
+    shift = int(case == "shift")
+    frames = defaultdict(list)
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        # At frame 295 the rising ball contributes one point to the
+        # short fit. Without the next point its path is uncertain.
+        if case == "gap" and ball == 3 and d.frame_idx == 296:
+            continue
+        i = d.frame_idx + shift
+        frames[i].append(d.model_copy(update={"frame_idx": i, "t": i / 30}))
+    if case == "continuation":
+        frames[305].append(Detection(frame_idx=305, t=305 / 30, x=.404, y=.674))
+
+    mode = "flight" if case == "default" else "paired"
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching=mode))
+    tracker.preview_catches = True
+    target = sim.catch_times[19] + shift / 30
+    reports = []
+
+    def record(event, arc, hand_line):
+        if abs(event.t - target) < .14:
+            reports.append((frame, event.t, arc.t_start))
+
+    tracker.on_catch_confirmed = record
+    hints = []
+    for frame in range(357):
+        tracker.feed(frames[frame], frame / 30)
+        hints.append(sum(abs(t - target) < .14 for t in tracker.pending_catch_times))
+
+    if case in ("clear", "shift"):
+        assert len(reports) == 1
+        estimate = 10.155343 if shift else 10.121934
+        assert reports[0] == pytest.approx((350, estimate, (272 + shift) / 30))
+        # A one-frame shift changes which earlier beats are pending.
+        # Neither alignment should show two hints until the decision.
+        assert hints[311:350] == [1] * 39
+    else:
+        assert len(reports) == 2
+        assert hints[347] == 2
+
+
 @pytest.mark.parametrize("case", ["extended", "held", "fall"])
 def test_paired_preserves_other_motion_near_a_shared_frame(case):
     from collections import defaultdict
