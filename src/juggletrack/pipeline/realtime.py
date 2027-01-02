@@ -37,6 +37,7 @@ from juggletrack.events.carry import held_after_loss
 from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.events.missed import mark_missed_flights
 from juggletrack.pipeline.crossed_descent import (
+    finish_short_descent,
     opening_descent,
     refit_crossed_descent,
     relink_crossing_gap,
@@ -643,7 +644,10 @@ class RealtimeAnalyzer:
                     accepted.extend(range(len(caught), len(caught) + len(extra)))
                     caught.extend(extra)
                     accepted.sort(key=lambda i: caught[i].event.t)
-                    session.arcs.extend(o.arc for o in extra)
+                    # A longer descent replaces its own short fit. A
+                    # previously missing flight has a new window ID.
+                    by_id.update((o.arc.id, o.arc) for o in extra)
+                    session.arcs = list(by_id.values())
             if self.preview_catches:
                 pending = [
                     o for o in caught if o.event.t > self._now - freeze + _CLOCK_EPS_S
@@ -848,9 +852,7 @@ class RealtimeAnalyzer:
             return []
 
         # A gap in the rhythm alone is not a reason to count anything.
-        # An earlier window must have seen an approach that has since vanished.
-        lost = [a for a in self._paired_approaches if start < a.t_end < end]
-        if not lost or following.arc.id not in run.arc_ids or not any(
+        if following.arc.id not in run.arc_ids or not any(
             o.arc.id in run.arc_ids and self._same_members(previous.arc, o.arc) for o in caught
         ):
             return []
@@ -860,20 +862,46 @@ class RealtimeAnalyzer:
         ):
             return []
         hand = session.hand_line_y
-        token = record_members.set(True)
-        try:
-            additions = relink_crossing_gap(session, self._buffer, start, end, self.cfg.analyze, run=run)
-        finally:
-            record_members.reset(token)
-        if len(additions) != beats - 1 or not all(self._ends_at_hand(a, hand) for a in additions):
-            return []
-        # An issued throw can still get its ordinary landing in a later
-        # window. Do not replace that fit or move its confirmation earlier.
-        if any(self._same_members(a, o.arc) for a in additions for o in self._issued_flights["throw"]):
-            return []
-        first = min(additions, key=lambda a: a.t_end)
-        if not any(self._same_members(first, old) and first.t_end == old.t_end for old in lost):
-            return []
+        lost = [a for a in self._paired_approaches if start < a.t_end < end]
+        if lost:
+            token = record_members.set(True)
+            try:
+                additions = relink_crossing_gap(session, self._buffer, start, end, self.cfg.analyze, run=run)
+            finally:
+                record_members.reset(token)
+            if len(additions) != beats - 1 or not all(self._ends_at_hand(a, hand) for a in additions):
+                return []
+            # An issued throw can still get its ordinary landing in a later
+            # window. Do not replace that fit or move its confirmation earlier.
+            if any(self._same_members(a, o.arc) for a in additions for o in self._issued_flights["throw"]):
+                return []
+            first = min(additions, key=lambda a: a.t_end)
+            if not any(self._same_members(first, old) and first.t_end == old.t_end for old in lost):
+                return []
+        else:
+            # With no earlier sighting at the hand, require an issued
+            # launch whose own fit broke off well before the landing.
+            if beats != 2:
+                return []
+            short = [
+                a for a in session.arcs
+                if isinstance(a, SupportedArc) and a.id in run.arc_ids and a.missed_fall_t is None
+                and a.t_start < a.apex_t() < a.t_end
+                and (roots := hand_line_crossings(a, hand)) and start < roots[1] < end
+                and roots[1] - a.t_end > self.cfg.analyze.link_max_dt
+                and any(o.arc.t_end == a.t_end and self._same_members(a, o.arc)
+                        for o in self._issued_flights["throw"])
+            ]
+            if len(short) != 1:
+                return []
+            token = record_members.set(True)
+            try:
+                extended = finish_short_descent(session, self._buffer, short[0], self.cfg.analyze)
+            finally:
+                record_members.reset(token)
+            if extended is None:
+                return []
+            additions = [extended]
         extra = self._confirm_gap_receptions(
             additions, hand, start, end, following, history, horizon, confirm_launches=False,
         )

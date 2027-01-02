@@ -1583,3 +1583,76 @@ def test_a_vanished_landing_with_an_issued_throw_keeps_its_ordinary_confirmation
     arrival, = [(frame, t) for frame, t in reports if abs(t - sim.catch_times[18]) < .14]
     assert arrival[0] == 368
     assert arrival[1] == pytest.approx(9.69321, abs=1e-5)
+
+
+@pytest.mark.parametrize("case", ["clean", "withdrawn", "slip", "deflected", "occluded", "video-veto"])
+def test_issued_throw_with_an_unlinked_descent(case):
+    from collections import defaultdict
+
+    from juggletrack.sim import scheduled_flight, simulate_cascade
+
+    sim = simulate_cascade(60, noise=.008, seed=901411)
+    frames = defaultdict(list)
+    origins = {}
+    for d, ball in zip(sim.detections, sim.ball_ids, strict=True):
+        if case == "withdrawn" and d.frame_idx == 574 and ball == 1:
+            continue
+        frames[d.frame_idx].append(d)
+        origins[d.t, d.x, d.y] = ball
+    if case in ("slip", "deflected"):
+        # A spare is about to leave the hand. Even one more glimpse of
+        # the original ball below the hand must veto recovery.
+        last, = [d for d in frames[574] if origins[d.t, d.x, d.y] == 1]
+        dx = .012 if case == "slip" else .1
+        frames[575].append(last.model_copy(update={
+            "frame_idx": 575, "t": 575 / 30, "x": last.x + dx, "y": last.y + .028,
+        }))
+
+    if case == "occluded":
+        # After five blank frames a single center reveals the falling ball.
+        fall = scheduled_flight(sim.params, 39, sim.throw_times[39], caught=False)
+        x, y = fall.pos(580 / 30, sim.params)
+        frames[580].append(frames[574][0].model_copy(update={
+            "frame_idx": 580, "t": 580 / 30, "x": x, "y": y,
+        }))
+
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    if case == "video-veto":
+        tracker.check_fall = lambda arc, t: abs(t - sim.catch_times[39]) < .14
+    reports = []
+    tracker.on_catch_confirmed = lambda e, a, hand: reports.append((i, e.t, a))
+    for i in range(636):
+        state = tracker.feed(frames[i], i / 30)
+    arrival = [(frame, t, a) for frame, t, a in reports if abs(t - sim.catch_times[39]) < .14]
+    assert state.catches_total == len(reports)
+    if case != "clean":
+        assert not arrival
+        return
+
+    (frame, t, arc), = arrival
+    assert frame == 635 and abs(t - sim.catch_times[39]) < .01
+    assert {origins[p] for p in arc._members} == {1}
+    assert [round(t * 30) for t, _, _ in sorted(arc._members) if t > 568 / 30] == list(range(569, 575))
+    assert [a for a in state.window_arcs if a.id == arc.id] == [arc]
+    assert [t for i, t, _ in reports if i == frame] == pytest.approx([19.143547, 19.5866], abs=1e-4)
+
+
+@pytest.mark.parametrize("seed,frame", [(901420, 359), (901424, 440)])
+def test_a_reversal_at_the_hand_waits_for_the_original_landing(seed, frame):
+    from collections import defaultdict
+
+    from juggletrack.sim import simulate_cascade
+
+    sim = simulate_cascade(60, noise=.008, seed=seed)
+    frames = defaultdict(list)
+    for d in sim.detections:
+        frames[d.frame_idx].append(d)
+    tracker = realtime.RealtimeAnalyzer(realtime.RealtimeConfig(catch_matching="paired"))
+    reports = []
+    tracker.on_catch_confirmed = lambda e, a, hand: reports.append((i, e.t))
+    for i in range(500):
+        tracker.feed(frames[i], i / 30)
+
+    # The short fit could be extended at frame 311, but the last
+    # center turns back. The ordinary fit returns in a later window.
+    assert [i for i, t in reports if abs(t - sim.catch_times[15]) < .14] == [frame]

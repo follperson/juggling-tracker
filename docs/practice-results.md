@@ -1740,6 +1740,32 @@ still credited the slipped ball. The default mode and the 22 familiar
 recordings were unchanged. These gains used simulated detections.
 Performance on new jugglers remains unmeasured.
 
+### When the tracker sees the throw but loses the last few frames
+
+In the same simulated cascade (`901411`), the tracker confirmed a
+throw and stopped following it six frames short of the hand. The
+ball was still visible. Experimental `live --catch-matching paired`
+can now follow that throw through a single missing beat. It requires
+one unused center in each remaining frame, a finish just above the
+hand and a separate rethrow. A reversal or evidence that the ball
+kept falling can veto the catch.
+
+Matches rose from 57 to 58 of 60. The estimated catch at 19.144 s was
+6 ms early. The counter updated 2.02 s after the catch, on frame 635
+with the following confirmation. All 57 previous matches kept their
+paths, times and confirmation frames. Throws 42 and 47 (counting from
+zero) still went uncredited. Starting the replay at frame 500 also
+left the new catch uncredited.
+
+Across 48 other simulated cascades (`916501`–`916548`), matches rose
+from 2,646 to 2,647 of 2,880. Two duplicate and 21 unsupported reports
+remained. Across 24 simulations run after the final change was fixed
+(`982601`–`982624`), both versions matched 1,357 of 1,440 with two
+duplicates and seven unsupported reports. The 15 simulated losses and
+withdrawals added no credit for the missing ball. The default mode
+and both modes on 22 familiar recordings were unchanged. These tests
+used supplied detections. Gains on new jugglers remain unmeasured.
+
 ### When a catch falls between frames
 
 In simulated cascade `831113`, two balls passed each other near the

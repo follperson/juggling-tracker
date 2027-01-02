@@ -9,12 +9,12 @@ from math import hypot
 
 import numpy as np
 
-from juggletrack.analyze import AnalyzeConfig, _events_from_arcs
+from juggletrack.analyze import AnalyzeConfig, _events_from_arcs, _restore_truncated_flights
 from juggletrack.arcs.extract import _GRAVITY_BAND, _turns_in_x, extract_arcs
 from juggletrack.arcs.fit import SupportedArc, fit_arc, points_array, record_members
 from juggletrack.arcs.recover import recover_relinked_flights, stable_cohort
 from juggletrack.detect.cluster import cluster_detections
-from juggletrack.events.catches import derive_events
+from juggletrack.events.catches import derive_events, hand_line_crossings
 from juggletrack.events.missed import mark_missed_flights
 from juggletrack.types import Arc, CatchEvent, Detection, Run, SessionResult
 
@@ -240,3 +240,55 @@ def relink_crossing_gap(
             or set(combined.runs[0].arc_ids) != expected):
         return []
     return added
+
+
+def finish_short_descent(
+    session: SessionResult, raw: list[Detection], arc: SupportedArc, cfg: AnalyzeConfig,
+) -> Arc | None:
+    """Follow a previously launched ball through unclaimed frames to its hand."""
+    hand = session.hand_line_y
+    roots = hand_line_crossings(arc, hand)
+    if roots is None:
+        return None
+    points = cluster_detections(raw, merge_dist=cfg.cluster_merge_dist)
+    path = [p for p in points if (p.t, p.x, p.y) in arc._members]
+    if len({p.t for p in path}) != arc.n_points or len(path) != arc.n_points:
+        return None
+    path.sort(key=lambda p: p.t)
+    used = {m for a in session.arcs if isinstance(a, SupportedArc) for m in a._members}
+    # Keep the original launch and apex. Follow only a single free
+    # center per frame up to the original prediction of hand contact.
+    for p in points:
+        if not arc.t_end < p.t <= roots[1]:
+            continue
+        if hypot(p.x - arc.x_at(p.t), p.y - arc.y_at(p.t)) > 2 * cfg.resid_tol:
+            continue
+        if (p.frame_idx != path[-1].frame_idx + 1 or not 0 < p.t - path[-1].t <= cfg.link_max_dt
+                or (p.t, p.x, p.y) in used):
+            return None
+        path.append(p)
+    # Stop on the near side of the hand line. Even one more low
+    # observation can be a slip followed by the launch of a spare.
+    last = path[-1]
+    if last.t <= arc.t_end or not hand - cfg.resid_tol <= last.y < hand:
+        return None
+    # The final observation must be furthest down and across toward
+    # the receiving hand. Leave a reversal to ordinary tracking.
+    if any(p.y >= last.y or (last.x - p.x) * arc.bx <= 0 for p in path[arc.n_points - 1:-1]):
+        return None
+    if any(last.t < p.t <= last.t + cfg.link_max_dt
+           and (p.y >= hand - cfg.resid_tol or hypot(p.x - last.x, p.y - last.y) <= cfg.link_max_dist)
+           for p in raw):
+        return None
+    # A brief occlusion can hide the first part of a fall. As with a
+    # vanished approach, even one deep observation vetoes the repair.
+    if any(p.t > last.t and p.y > hand + 2 * cfg.resid_tol for p in raw):
+        return None
+    trial = fit_arc(points_array(path), arc.id)
+    # Reuse the offline checks for a distinct rethrow, stable geometry and no fall.
+    result = _restore_truncated_flights(
+        session, points, session.meta["t_last"], cfg, lambda: [trial], join_short_falls=True,
+    )
+    if result is session or not any(a.id == arc.id and a == trial for a in result.arcs):
+        return None
+    return trial
