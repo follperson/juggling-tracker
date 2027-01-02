@@ -605,6 +605,28 @@ def test_live_motion_uses_pending_ascent_after_two_reversed_returns(mirror, reve
     assert not any(labels[end:203 if wobble is None else None])
 
 
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("pan", [False, True])
+def test_live_motion_when_the_low_return_finishes_at_the_high_apex(mirror, pan):
+    fps, cut = 32, round(4.16 * 32)
+    points = [p for p in sequence(fps=fps, mirror=mirror) if p.frame_idx < cut]
+    after = sequence(fps=fps, mirror=not mirror, fast=True)
+    # The second low reaches the hand on frame 72 of the new direction.
+    # The high crosses the apex before the next low appears.
+    top = min(p.y for p in after if p.frame_idx == after[0].frame_idx + 72)
+    for p in after:
+        i = p.frame_idx - after[0].frame_idx
+        if i > 76:
+            break
+        y = top if pan and i > 72 else p.y
+        points.append(p.model_copy(update={"frame_idx": i + cut, "t": (i + cut) / fps, "y": y}))
+
+    labels = _live_directions(points, fps, cut + 77)
+    new = "High right, low left" if mirror else "High left, low right"
+    assert labels[cut + 70:cut + 73] == [new] * 3
+    assert labels[cut + 73:] == [None if pan else new] * 4
+
+
 @pytest.mark.parametrize("delay", [1, 2])
 def test_live_motion_follows_a_reversal_through_a_longer_dwell(delay):
     points = [p for p in sequence() if p.frame_idx < 120]
