@@ -2474,7 +2474,7 @@ from 1.67 to 1.34 s for 16 first seen in flight. The same 264 of
 7,560 frames still showed the old direction. All 392 catch
 confirmations kept their original timing.
 
-The cue can blink. In 32 more simulations with a faster, varying
+The cue initially blinked. In 32 more simulations with a faster, varying
 rhythm, the sustained label started 0.09–0.11 s earlier. In all
 32 it first appeared briefly, went blank for one or two frames,
 then stayed on. Fresh starts were unchanged. With up to one pixel
@@ -2483,6 +2483,37 @@ only 0.02–0.05 s earlier. A level camera pan can match a throw for
 one frame at its apex. The familiar recording still had no cue on
 the 26 marked mixed-height frames. Faster recognition on new
 performers remains unverified.
+
+### Keeping the direction visible as the low return reaches the hand
+
+In the faster rhythm above, the low ball reached the hand just as the
+high ball crossed its apex. Only the high ball was visible for the
+next few frames. The preview briefly went blank while the juggler
+kept going.
+
+With `live --pattern-motion`, the preview now checks the last step of
+the low return into the hand and the continuing vertical motion of
+the high ball. The deadline for the next launch stays the same.
+The cue still describes the last two exchanges. At this point a
+juggler who is about to stop can look identical to one who will
+throw again.
+
+In the same 32 faster switches, the new direction stayed visible
+from its first appearance in all 32. The first half-second of
+uninterrupted feedback started 0.15–0.22 s earlier. The preview
+showed the correct direction on 2,968 of 6,360 frames, up from
+2,916. The same 216 still showed the old direction. Starting
+at the switch gave the same results as before.
+
+In 48 further simulations after the change was fixed, interruptions
+fell from 48 switches to four. All four were at 58 fps, where two
+samples straddling the apex had the same height. A horizontal camera
+pan can look the same. The eight earlier jitter tests still blinked.
+In 48 tests replacing the high throw with a level pan as the low
+ball arrived, both versions stayed blank after the stop. These
+simulations used supplied detections. The familiar recording still
+had no cue on the 26 marked mixed-height frames. The effect on
+other performers remains unknown.
 
 ### Clearing the old direction during a switch
 

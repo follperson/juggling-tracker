@@ -79,6 +79,7 @@ class MotionPreview:
     previous_top: float = 1.0
     paused_at: float | None = None
     possible_hold: tuple[Detection, ...] = ()
+    earlier_points: tuple[Detection, ...] = ()
     older_points: tuple[Detection, ...] = ()
     previous_points: tuple[Detection, ...] = ()
     reversal_arc: Arc | None = None
@@ -91,7 +92,8 @@ class MotionPreview:
     ) -> str | None:
         tol = cfg.resid_tol
         previous = self.previous_top
-        older, prior = self.older_points, self.previous_points
+        earlier, older, prior = self.earlier_points, self.older_points, self.previous_points
+        self.earlier_points = older
         self.older_points, self.previous_points = prior, tuple(points)
         held, self.possible_hold = self.possible_hold, ()
         # A refit can stop describing the launch as solitary on the
@@ -109,7 +111,7 @@ class MotionPreview:
             if (cue.visible(t, points, tol) and cue.hand_y is not None
                     and _still_exchanging(
                         self.reversal_arc, cue.hand_y, older, prior, points, cfg,
-                        next_launch_t=cue.next_launch_t,
+                        next_launch_t=cue.next_launch_t, earlier=earlier,
                     )):
                 return cue.label
             return None
@@ -225,6 +227,7 @@ def _rising_like_launch(a: Detection, b: Detection, arc: Arc) -> bool:
 def _still_exchanging(
     arc: Arc, hand: float, older: tuple[Detection, ...], prior: tuple[Detection, ...],
     points: list[Detection], cfg: AnalyzeConfig, *, next_launch_t: float | None = None,
+    earlier: tuple[Detection, ...] = (),
 ) -> bool:
     """Check the high throw and the low return on consecutive display frames."""
     crossings = hand_line_crossings(arc, hand)
@@ -277,6 +280,18 @@ def _still_exchanging(
         def at_hand(p: Detection) -> bool:
             return hypot(p.x - hand_x, p.y - hand) <= min((right - left) / 6, cfg.link_max_dist)
 
+        def returned_to_hand() -> bool:
+            # A low ball can finish at the launch hand just as the
+            # high throw goes over the top. Look for the final step
+            # of that return in the last two or three frames.
+            before, last = (earlier, older) if len(prior) == 1 else (older, prior)
+            launch_x = arc.x_at(crossings[0])
+            return len(last) == 2 and any(
+                p.y > q.y and p.y >= middle and step(q, p)
+                and hypot(p.x - launch_x, p.y - hand) <= min((right - left) / 6, cfg.link_max_dist)
+                for q in before for p in last
+            )
+
         for a, b in high_steps:
             if not (step(a, b, check_pan=True) and any(step(p, a, check_pan=True) for p in older)):
                 continue
@@ -284,6 +299,10 @@ def _still_exchanging(
                 if b.t < arc.apex_t() and low_steps:
                     return True
                 if len(points) == 1 and (b.t < arc.apex_t() or len(prior) == len(older) == 1):
+                    return True
+                # A level pan can match horizontal travel at the apex.
+                if (len(points) == 1 and (b.y - a.y) * (arc.y_at(b.t) - arc.y_at(a.t)) > 0
+                        and returned_to_hand()):
                     return True
             # The next return can start slightly early or late.
             # Check its arrival at the hand, then its first step.
