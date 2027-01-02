@@ -1971,6 +1971,28 @@ hid a slip. The earlier 200 pairs, the 22 familiar recordings and the
 default matcher showed no change. We haven't verified a gain on new
 jugglers.
 
+A ball that glances off a hand between frames can change direction
+before the next picture. Extrapolating its fall back to hand height
+can make it look like a different ball. In paired mode the two paths
+can also meet on the first picture at or below hand height. The incoming
+fit must use a detection inside the one visible patch of the right color.
+Both fits, the detection and the patch center must agree within the usual
+distance limit. Even a thin moving finger beside the ball can rule out
+this extra check. The ball must still fall out of view and stay out.
+
+In [a simulated restart](../tests/test_paired_landing.py) at 30 fps,
+one of three glances had earned a catch. None did after this change.
+All three matched saves kept their catches. The corrected streak went
+from 14 to 13. The extra catch would have appeared 1.57 seconds after
+contact. In a longer version the ten catches after pickup kept their
+estimates and confirmation frames.
+
+These are variations of one throw. An earlier point from another
+ball still appears in the incoming fit. With the full lead-in, both versions
+missed all three saves. On twelve more simulated pairs both credited
+three slips and nine saves. The default matcher is unchanged. We have
+no evidence of a gain on new performers.
+
 ### When the ball falls out of the side of the picture
 
 A throw can look complete to the detector even as the juggler watches the
