@@ -532,9 +532,55 @@ def _setup_view(
     return view
 
 
+def _setup_read(cap) -> tuple[bool, np.ndarray | None]:
+    """Some camera backends raise on disconnect instead of returning False."""
+    try:
+        return cap.read()
+    except cv2.error:
+        return False, None
+
+
+def _reconnect_camera(cap, source: int, stop: SessionStop | None) -> None:
+    """Reopen the same index only on request. The user checks the new view before practice."""
+    if stop is not None and stop.requested:
+        raise SetupCancelled("Setup cancelled")
+    cap.release()
+    title = "juggletrack live"
+    prompt = np.zeros((176, 640, 3), np.uint8)
+    lines = (f"Camera {source} stopped", "Reconnect it and press C to try again",
+             "Q to quit   Closes after 30 seconds")
+    for row, line in enumerate(lines):
+        cv2.putText(prompt, line, (24, 48 + 48 * row), cv2.FONT_HERSHEY_SIMPLEX,
+                    .85, (235, 235, 235), 2, cv2.LINE_AA)
+    try:
+        cv2.imshow(title, prompt)
+        # Pump window events and check for a stop signal while the device is gone.
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            key = _wait_key(100)
+            if (key in (ord("q"), ord("Q"), _ESCAPE) or (stop is not None and stop.requested)
+                    or cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1):
+                raise SetupCancelled("Setup cancelled")
+            if key in (ord("c"), ord("C")):
+                with suppress(cv2.error):
+                    if cap.open(source):
+                        return
+                cap.release()
+                if stop is not None and stop.requested:
+                    raise SetupCancelled("Setup cancelled")
+                prompt[:64] = 0
+                cv2.putText(prompt, f"Camera {source} still unavailable", (24, 48),
+                            cv2.FONT_HERSHEY_SIMPLEX, .85, (160, 230, 255), 2, cv2.LINE_AA)
+                cv2.imshow(title, prompt)
+    except cv2.error as exc:
+        raise SetupCancelled("Camera stopped during setup") from exc
+    raise SetupCancelled("Camera stopped during setup")
+
+
 def _camera_setup(
     cap, detector: BallDetector, stop: SessionStop | None = None, *, allow_resize: bool = True,
-) -> None:
+) -> bool:
+    """Return True on Space, False if the camera stops sending pictures."""
     from juggletrack.pipeline.framing import SETUP_REPLAY_S, FramingCheck
 
     # Change the same detector that will count practice. Fixed exports and
@@ -555,12 +601,12 @@ def _camera_setup(
     while True:
         if stop is not None and stop.requested:
             raise SetupCancelled("Setup cancelled")
-        ok, frame = cap.read()
+        ok, frame = _setup_read(cap)
         if not ok:
             if read_retries_left > 0:
                 read_retries_left -= 1
                 continue
-            raise SetupCancelled("Camera stopped during setup")
+            return False
         read_retries_left = _WEBCAM_READ_RETRIES
         t = time.monotonic() - start
         if replay:
@@ -608,7 +654,7 @@ def _camera_setup(
         except cv2.error as exc:
             raise SetupCancelled("Camera setup requires a working display") from exc
         if key == ord(" "):
-            return
+            return True
         if key in (ord("q"), ord("Q"), 27):
             raise SetupCancelled("Setup cancelled")
         if key in (ord("z"), ord("Z")):
@@ -875,13 +921,14 @@ def run_live(
     # corruption, not a transient hiccup.
     read_retries_left = _WEBCAM_READ_RETRIES
     screen = _keep_screen_on() if display and not is_file and sys.platform == "darwin" else None
+    setting_up = check_framing
     try:
-        if check_framing:
-            try:
-                _camera_setup(cap, detector, stop, allow_resize=calibration_detector is None)
-            except KeyboardInterrupt as exc:
-                raise SetupCancelled("Setup cancelled") from exc
         while True:
+            if setting_up:
+                if not _camera_setup(cap, detector, stop, allow_resize=calibration_detector is None):
+                    _reconnect_camera(cap, source, stop)
+                    continue
+                setting_up = False
             if stop is not None and stop.requested:
                 if not frame_ts:
                     raise SetupCancelled("Stopped before the first picture")
@@ -893,10 +940,19 @@ def run_live(
             # A read that fails and is tried again is part of the wait.
             if read_retries_left == _WEBCAM_READ_RETRIES:
                 asked = perf_counter()
-            ok, frame = cap.read()
+            ok, frame = _setup_read(cap) if check_framing and not frame_ts else cap.read()
+            if check_framing and not frame_ts and stop is not None and stop.requested:
+                raise SetupCancelled("Stopped before the first picture")
             if not ok:
                 if not is_file and read_retries_left > 0:
                     read_retries_left -= 1
+                    continue
+                if check_framing and not frame_ts:
+                    # Space ended setup, but no practice picture arrived.
+                    # A new camera view needs a fresh preview and another Space.
+                    _reconnect_camera(cap, source, stop)
+                    read_retries_left = _WEBCAM_READ_RETRIES
+                    setting_up = True
                     continue
                 stream_ended = True
                 break
@@ -1104,7 +1160,9 @@ def run_live(
                     stop_reason = "quit_key"
                     break
             idx += 1
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as exc:
+        if check_framing and t_wall0 is None:
+            raise SetupCancelled("Setup cancelled") from exc
         stop_reason = "keyboard_interrupt"
     except Exception as exc:
         if stop is None or not frame_ts:

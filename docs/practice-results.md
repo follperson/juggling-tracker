@@ -294,6 +294,27 @@ cases and no gap in 32 touching or clipped cases. In eight separate
 fast passes the ball traveled 84 pixels during four missed detections
 and left the original crop every time.
 
+### Reconnecting a camera before the first practice frame
+
+With `live 0 --check-framing`, losing the camera during warm-up or
+replay used to end setup. Losing it just after Space could save an
+empty session. Press **C** to retry the same camera index. A fresh
+preview clears the old replay and advice. Check the view and press
+Space again to start. Once practice has started, a disconnect still
+ends the take.
+
+We scripted four failed reads at each of those three points, using two
+views of one familiar recording and two detector sizes. The first retry
+failed and the second succeeded. **0 of 12 starts before and 12 of 12
+after** captured all 340 practice frames without relaunching. Each
+recovered take matched a clean start at that size and view, including
+catch times and drops. All 11 failed or cancelled starts left the prior
+session files untouched.
+
+The same 414 framing checks and 22 familiar session replays gave
+unchanged results. These checks measure recovery under scripted
+failures. We haven't measured recovery time on physical devices.
+
 ### Trying a second detector size during setup
 
 A close ball can fill much more of the detector input after a change

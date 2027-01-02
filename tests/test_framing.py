@@ -1015,6 +1015,10 @@ def test_setup_survives_a_camera_hiccup(monkeypatch, reads):
 
 @pytest.mark.parametrize("before", [[], [True]])
 def test_setup_ends_when_the_camera_stops(monkeypatch, before):
+    # Let the reconnect prompt time out without opening a window.
+    ticks = iter([0., 0., 0., 31., 62.])
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=ticks.__next__))
+    monkeypatch.setattr(live.cv2, "getWindowProperty", lambda *_: 1)
     reads = before + [False] * 4
     made = []
     with pytest.raises(live.SetupCancelled, match="Camera stopped during setup"):
@@ -1026,6 +1030,79 @@ def test_setup_ends_when_the_camera_stops(monkeypatch, before):
 def test_setup_can_be_quit_after_a_hiccup(monkeypatch, key):
     with pytest.raises(live.SetupCancelled, match="Setup cancelled"):
         _setup_session(monkeypatch, [False] * 3, [key])
+
+
+@pytest.mark.parametrize("first_key", [ord("p"), ord(" ")])
+def test_reconnect_restarts_setup_before_counting(monkeypatch, first_key):
+    reads = iter([11, None, None, None, None, 22, 33, 44])
+    keys = iter([first_key, ord(" "), ord("c"), ord("C"), ord("p"), ord(" "), -1])
+    opened, previews, practice = [], [], []
+
+    def reopen(index):
+        opened.append(index)
+        if first_key == ord("p") and len(opened) == 1:
+            raise live.cv2.error("not connected")
+        return len(opened) == 2
+
+    def read():
+        value = next(reads)
+        if value is None:
+            if first_key == ord(" "):
+                raise live.cv2.error("disconnected")
+            return False, None
+        return True, np.full((240, 320, 3), value, np.uint8)
+
+    camera = SimpleNamespace(isOpened=lambda: True, read=read, get=lambda _: 30,
+                             release=lambda: None, open=reopen)
+    monkeypatch.setattr(live.cv2, "VideoCapture", lambda _: camera)
+    monkeypatch.setattr(live.cv2, "imshow", lambda _, frame: previews.append(int(frame[0, 0, 0])))
+    monkeypatch.setattr(live.cv2, "waitKeyEx", lambda _: next(keys))
+    monkeypatch.setattr(live.cv2, "getWindowProperty", lambda *_: 1)
+    monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
+    recording = SimpleNamespace(
+        error=None, add=lambda f, i, t, wait: practice.append((i, t, int(f[0, 0, 0]), wait)),
+    )
+    live.run_live(7, FakeDetector([]), check_framing=True, max_frames=1, recording=recording)
+    assert opened == [7, 7]  # Space during the outage cannot reopen the camera.
+    assert previews[-3:-1] == [22, 22]  # Replay starts in the new view.
+    assert practice == [(0, 0., 44, False)]
+
+
+@pytest.mark.parametrize("mode", ["q", "close", "stop"])
+def test_no_first_picture_preserves_previous_session(monkeypatch, tmp_path, mode):
+    old = {name: b"previous" for name in ("live_session.json", "raw.mp4", "frames.csv", "drops.json")}
+    for name, data in old.items():
+        (tmp_path / name).write_bytes(data)
+    keys = iter([ord(" "), ord("q") if mode == "q" else ord("c")])
+    stop = live.SessionStop()
+    monkeypatch.setattr(live, "SessionStop", lambda: stop)
+    first = True
+
+    def read():
+        nonlocal first
+        if first:
+            first = False
+            return True, np.zeros((240, 320, 3), np.uint8)
+        if mode == "stop":
+            stop.requested = True  # Signal while waiting for the first practice frame.
+            return True, np.zeros((240, 320, 3), np.uint8)
+        return False, None
+
+    camera = SimpleNamespace(isOpened=lambda: True, read=read, get=lambda _: 30, release=lambda: None)
+    monkeypatch.setattr(live.cv2, "VideoCapture", lambda _: camera)
+    monkeypatch.setattr(live.cv2, "imshow", lambda *_: None)
+    monkeypatch.setattr(live.cv2, "waitKeyEx", lambda _: next(keys))
+    monkeypatch.setattr(live.cv2, "getWindowProperty", lambda *_: int(mode != "close"))
+    monkeypatch.setattr(live.cv2, "destroyAllWindows", lambda: None)
+    detector = SimpleNamespace(imgsz=640, detect=FakeDetector([]).detect)
+    monkeypatch.setattr("juggletrack.detect.yolo.YOLODetector", lambda **_: detector)
+    result = CliRunner().invoke(app, [
+        "live", "0", "--check-framing", "--model", "unused.pt", "--out", str(tmp_path),
+        "--drop-timeline", str(tmp_path / "drops.json"),
+    ])
+    assert result.exit_code == 1
+    assert "No practice session saved" in result.output
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == old
 
 
 @pytest.mark.parametrize("ok,message", [

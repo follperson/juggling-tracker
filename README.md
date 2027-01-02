@@ -163,6 +163,12 @@ Press Space even during replay to start counting from the next fresh
 camera frame, or `q` to cancel. Warm-up throws stay out of the session
 and the frame limit. This requires a display and a webcam index.
 
+If the camera stops during setup or before the first practice frame,
+reconnect it and press **C** within 30 seconds to retry the same camera
+index. Check the new preview in case the index now points to a different
+camera. Your detector size stays selected. Press Space again to start,
+or **Q** to quit and leave the previous session untouched.
+
 To fix a score between runs, focus the live window.
 
 - Type the number of catches that you counted, such as `47`, and press Enter.
