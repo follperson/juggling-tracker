@@ -269,3 +269,83 @@ def test_only_the_incoming_ball_falling_out_the_bottom_cancels_a_catch(
         assert replay("rise_with_hand") == held
         assert replay("rise") == [e for e in held if e not in contact_events]
     assert replay("slip") == [e for e in held if e not in contact_events]
+
+
+def test_measured_contact_can_join_a_slip_after_the_fitted_crossing(monkeypatch):
+    from juggletrack.sim import simulate_cascade
+
+    fps = 30
+    scene = simulate_cascade(60, noise=.008, seed=916524)
+    start = 348
+    contact = round(scene.catch_times[26] * fps)
+    end, = [p for p, ball in zip(scene.detections, scene.ball_ids, strict=True)
+            if p.frame_idx == contact and ball == 3]
+    image_count = 567 - start
+    frames = [[] for _ in range(image_count)]
+    boxes = []
+    for p, ball in zip(scene.detections, scene.ball_ids, strict=True):
+        i = p.frame_idx - start
+        if 0 <= i < image_count:
+            frames[i].append((p, ball))
+            boxes.append(p.model_copy(update={"frame_idx": i, "t": i / fps}))
+
+    def branch(step):
+        # The brush occurs two thirds of a source frame after contact.
+        pre = 2 / 90
+        dt = step / fps - pre
+        return (end.x + .17902212 * pre + .36 * dt,
+                end.y + .95347291 * pre + pre**2 + .48 * dt + dt**2)
+
+    for step in (1, 3, 5):
+        i = contact + step - start
+        x, y = branch(step)
+        boxes.append(end.model_copy(update={"frame_idx": i, "t": i / fps, "x": x, "y": y}))
+    boxes.sort(key=lambda p: p.frame_idx)
+
+    def replay(kind):
+        background = np.full((480, 640, 3), 212, np.uint8)
+        background[::20, :] = 179
+        background[:, ::24] = 179
+        colors = ((0, 0, 0), (50, 210, 70), (60, 70, 230), (220, 180, 40), (235, 70, 180))
+        images = []
+        for i, props in enumerate(frames):
+            image = background.copy()
+            step = start + i - contact
+
+            def draw(x, y, ball):
+                cv2.circle(image, (round(x * 640), round(y * 480)), 8, colors[ball], -1)
+
+            for p, ball in props:
+                if step == 0 and ball == 3 and kind in ("absence", "nearby"):
+                    if kind == "nearby":
+                        # The displaced patch passes the distance gate, but
+                        # its foreground does not contain the measured member.
+                        cv2.circle(image, (round(p.x * 640) - 8, round(p.y * 480)),
+                                   5, colors[ball], -1)
+                    continue
+                draw(p.x, p.y, 4 if step > 0 and ball == 3 else ball)
+            if 0 < step <= 16 and kind != "hold":
+                x, y = branch(step)
+                if kind == "carry":
+                    # A thin, low-contrast finger follows the ball out.
+                    u, v = round(x * 640), round(y * 480)
+                    cv2.line(image, (u - 19, v + 9), (u - 7, v - 3), (192, 192, 192), 2)
+                draw(x, y, 4 if kind == "spare" else 3)
+            if 0 < step < 8 and kind in ("hold", "spare"):
+                draw(end.x, end.y, 3)
+            if step == 0 and kind == "ambiguous":
+                draw(end.x - .04, end.y, 3)
+            images.append(image)
+        return _play(monkeypatch, images, boxes, fps, "paired", False)
+
+    held = replay("spare")
+    observed_contact = (contact - start) / fps
+    landing, = [event for event in held if abs(event["estimated_event_t"] - observed_contact) < .1]
+    assert 0 < observed_contact - landing["estimated_event_t"] < 1 / fps
+    assert observed_contact <= landing["fit"]["t_end"]
+    assert replay("hold") == held
+    assert replay("absence") == held
+    assert replay("ambiguous") == held
+    assert replay("nearby") == held
+    assert replay("carry") == held
+    assert replay("slip") == [event for event in held if event is not landing]

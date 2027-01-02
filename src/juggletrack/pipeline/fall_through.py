@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from collections import deque
-from itertools import pairwise
-from math import hypot
+from itertools import combinations, pairwise
+from math import dist, hypot
 from statistics import median
 from typing import NamedTuple
 
@@ -590,6 +590,7 @@ def bottom_exit(
         return False
     height, width = samples[0][1].shape
     path = []
+    contact = None
     used_patch = False
     disturbances = []
     prev = None
@@ -618,10 +619,26 @@ def bottom_exit(
                 return False
         prev = (x, y)
         if t >= crossing:
+            if not path:
+                # Require a unique incoming detection on the colored
+                # component before using this picture as a join.
+                seen = [(u, v) for s, u, v in arc._members if abs(s - t) <= .001]
+                if len(seen) == 1:
+                    u, v = seen[0]
+                    if 0 <= u < 1 and 0 <= v < 1 and labels[int(v * height), int(u * width)] == j:
+                        contact = (u, v)
             # A palm moving with the ball can carry it out of view.
             # Look for moving detail just outside the colored patch.
             box = left, top, w, h
             change = _surround_change(frames, i, *box)
+            if contact is not None:
+                # With no agreement at the hand line, even a thin
+                # fingertip moving beside the ball can mean a carry.
+                # Keep connected detail before erosion removes it.
+                weak = (change >= _CONTRAST / 4).astype(np.uint8)
+                _, _, detail, _ = cv2.connectedComponentsWithStats(weak)
+                if np.any(detail[1:, cv2.CC_STAT_AREA] >= _MIN_AREA):
+                    contact = None
             if _moving_detail(change):
                 disturbances.append((i, box, change))
             path.append((t, x, y, 1.))
@@ -644,10 +661,20 @@ def bottom_exit(
         return False
     tail = fit_arc(np.array(path))
     if (tail.vy_at(crossing) <= 0 or abs(tail.ay - arc.ay) > _GRAVITY_BAND * arc.ay
-            or hypot(tail.x_at(crossing) - arc.x_at(crossing),
-                     tail.y_at(crossing) - arc.y_at(crossing)) > cfg.resid_tol
             or any(hypot(tail.x_at(s) - u, tail.y_at(s) - v) > cfg.resid_tol for s, u, v, _ in path)):
         return False
+    if hypot(tail.x_at(crossing) - arc.x_at(crossing),
+             tail.y_at(crossing) - arc.y_at(crossing)) > cfg.resid_tol:
+        # A graze between pictures can change the velocity before
+        # the first visible point below the hand. Check continuity on
+        # that picture instead of extrapolating through the deflection.
+        if contact is None:
+            return False
+        when, u, v, _ = path[0]
+        points = [contact, (u, v), (arc.x_at(when), arc.y_at(when)),
+                  (tail.x_at(when), tail.y_at(when))]
+        if any(dist(a, b) > cfg.resid_tol for a, b in combinations(points, 2)):
+            return False
     # The center can leave one frame before the trailing edge. Only
     # follow a shrinking patch on the predicted path. At most half the
     # disk should remain once its center is below the picture.
