@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from itertools import groupby, pairwise
 from math import hypot
 from typing import TYPE_CHECKING
@@ -11,8 +11,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from juggletrack.arcs.extract import (
-    _GRAVITY_BAND, _Moments, _exact_margin, _flights_distorted_by_two_apex_merge, _link_fragments, _same_flight,
-    _shared_gravity, assign_detections, crosses_too_fast, dedup_parallel_arcs, filter_static_detections, picture_shape,
+    _GRAVITY_BAND, _apexes, _exact_margin, _flights_distorted_by_two_apex_merge, _grow_flight,
+    _link_fragments, _same_flight, _shared_gravity, assign_detections, crosses_too_fast,
+    dedup_parallel_arcs, filter_static_detections, picture_shape,
 )
 from juggletrack.arcs.fit import fit_arc, points_array
 from juggletrack.events import CATCH_EXTRAPOLATION_MARGIN, catch_witness_margin
@@ -23,74 +24,19 @@ if TYPE_CHECKING:
     from juggletrack.analyze import AnalyzeConfig
 
 
-def _apexes(ys: np.ndarray, swing: float) -> list[int]:
-    top = low = 0
-    climbing = None
-    found = []
-    for i, y in enumerate(ys):
-        if y < ys[top]:
-            top = i
-        if y > ys[low]:
-            low = i
-        if climbing is not False and y - ys[top] >= swing:
-            if climbing:
-                found.append(top)
-            climbing, low = False, i
-        elif climbing is not True and ys[low] - y >= swing:
-            climbing, top = True, i
-    return found
-
-
-def _grow(rows: np.ndarray, apex: int, tol: float, *, exact: bool = False) -> Arc | None:
-    lo = hi = apex
-    ceiling = rows[apex, 2] + 2 * tol
-    while lo > 0 and rows[lo - 1, 2] <= ceiling:
-        lo -= 1
-    while hi + 1 < len(rows) and rows[hi + 1, 2] <= ceiling:
-        hi += 1
-    if hi - lo < 3:
-        return None
+def _apex_fits(rows: np.ndarray, resid_tol: float) -> Iterator[tuple[int, Arc | None]]:
+    """Each top in one fragment, with the fit of the flight `_grow_flight` finds there, or None."""
+    points, swing = rows.tolist(), 2 * resid_tol
+    tops = _apexes([y for _, _, y, _ in points], swing)
+    if not tops:
+        return
     margin = _exact_margin(rows)
-    moments = _Moments.of(rows[lo:hi + 1])
-    try:
-        fit = moments.solve()
-        grew = True
-        while grew:
-            grew = False
-            for nxt in (hi + 1, lo - 1):
-                if not 0 <= nxt < len(rows):
-                    continue
-                t, x, y, _ = rows[nxt]
-                if fit is not None and not exact:
-                    ay, by, cy, bx, cx = fit
-                    dt = t - moments.t0
-                    ry = abs((ay * dt + by) * dt + cy - y)
-                    rx = abs(bx * dt + cx - x)
-                else:
-                    ry = rx = float("nan")
-                # Borderline or ill-conditioned fast decisions defer to the
-                # existing exact weighted fit, including extreme-clock inputs.
-                if exact or fit is None or abs(ry - tol) <= margin or abs(rx - 2 * tol) <= margin:
-                    fitted = fit_arc(rows[lo:hi + 1])
-                    ry, rx = abs(fitted.y_at(t) - y), abs(fitted.x_at(t) - x)
-                if ry > tol or rx > 2 * tol:
-                    continue
-                lo, hi = min(lo, nxt), max(hi, nxt)
-                moments.add(*rows[nxt])
-                fit = moments.solve()
-                grew = True
-        # Stored geometry always comes from fit_arc on the accepted samples.
-        arc = fit_arc(rows[lo:hi + 1])
-    except ValueError:
-        return None
-    if arc.ay <= 0:
-        return None
-    reach = min(arc.apex_t() - arc.t_start, arc.t_end - arc.apex_t())
-    if reach <= 0 or arc.ay * reach**2 < 2 * tol:
-        return None
-    if any(abs(arc.x_at(t) - x) > 2 * tol for t, x, _, _ in rows[lo:hi + 1]):
-        return None
-    return arc
+    for apex in tops:
+        try:
+            run = _grow_flight(points, apex, 0, swing, resid_tol, margin)
+        except ValueError:  # fit_arc cannot fit points without confidence
+            run = None
+        yield apex, fit_arc(rows[run[0]:run[1] + 1]) if run else None
 
 
 def propose_apex_flights(
@@ -103,14 +49,10 @@ def propose_apex_flights(
     if len(arr) < 4:
         return []
     arr = arr[np.lexsort((arr[:, 3], arr[:, 2], arr[:, 1], arr[:, 0]))]
-    proposals = []
-    for fragment in _link_fragments(arr, link_max_dt, link_max_dist):
-        rows = arr[fragment]
-        for apex in _apexes(rows[:, 2], 2 * resid_tol):
-            arc = _grow(rows, apex, resid_tol)
-            if arc is not None:
-                proposals.append(arc)
-    return proposals
+    return [
+        arc for fragment in _link_fragments(arr, link_max_dt, link_max_dist)
+        for _, arc in _apex_fits(arr[fragment], resid_tol) if arc is not None
+    ]
 
 
 def stable_cohort(
